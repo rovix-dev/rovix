@@ -4,15 +4,15 @@ import { RovixAccountAbi } from '@contracts/abi';
 import { feeFor, parseUsd } from '@/lib/money';
 import { useAction, useLoad, useRovix, type Agent } from './state';
 import { History } from './money';
-import { Busy, Dialog, Field, Money, usd, when } from './ui';
+import { Busy, Dialog, Field, Halves, Money, usd, when } from './ui';
 
 export function Credits() {
   const { data } = useRovix(), t = data!.totals, [open, setOpen] = useState<'buy' | 'redeem' | 'give' | Agent | null>(null), { busy, run } = useAction(), { tx } = useRovix();
   const { data: pub } = useLoad<any>('/transparency'), holders = data!.agents.filter((a) => a.credits !== '0' || a.creditRelease), live = data!.agents.filter((a) => a.status !== 'disabled');
   return (
     <>
-      <div className="head"><h1 className="d d2">Credits</h1></div>
-      <p className="lede">For agents that make many tiny payments. One credit is one dollar, held one for one in USDC.</p>
+      <div className="head"><h1 className="d d2">Money</h1><Halves at="credits" /></div>
+      <p className="lede">Credits are for agents that make many tiny payments. One credit is one dollar, held one for one in USDC.</p>
       <dl className="reads"><div><dt>Free credits</dt><dd>{usd(t.creditsFree)}</dd></div><div><dt>With agents</dt><dd>{usd(t.creditsWithAgents)}</dd></div><div><dt>USDC in the whole reserve</dt><dd>{pub ? usd(pub.reserve.held) : <span className="skel" />}</dd></div><div><dt>Credits owed by it</dt><dd>{pub ? usd(pub.reserve.owed) : <span className="skel" />}</dd></div></dl>
       <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setOpen('buy')} disabled={t.free === '0'}>Buy credits</button><button type="button" className="btn quiet" onClick={() => setOpen('give')} disabled={t.creditsFree === '0' || !live.length}>Give to an agent</button><button type="button" className="btn quiet" onClick={() => setOpen('redeem')} disabled={t.creditsFree === '0'}>Redeem for USDC</button></div>
       {t.free === '0' && t.creditsFree === '0' && <p className="hint">You need free money in your account before you can buy credits.</p>}

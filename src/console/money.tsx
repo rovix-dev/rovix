@@ -6,7 +6,7 @@ import { parseUsd } from '@/lib/money';
 import { STOCKS } from '@/lib/network';
 import { useAction, useLoad, useRovix } from './state';
 import { NETWORK, chainReader } from './wallet';
-import { Addr, Busy, Copy, Dialog, Field, Money, Skeleton, usd, when } from './ui';
+import { Addr, Busy, Copy, Dialog, Field, Halves, Money, Skeleton, usd, useAsked, when } from './ui';
 
 export const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']);
 interface Entry { id: string; type: string; agentName: string | null; amount: string; received: string | null; fee: string; counterparty: string | null; txHash: string | null; createdAt: string }
@@ -22,18 +22,18 @@ export function History({ types }: { types: string }) {
 }
 
 export function MoneyPage() {
-  const { data, health, wallet } = useRovix(), [open, setOpen] = useState<'add' | 'out' | null>(null), t = data!.totals, account = data!.account.address;
+  const { data, health, wallet } = useRovix(), [add, setAdd] = useAsked('add'), [out, setOut] = useAsked('withdraw'), t = data!.totals, account = data!.account.address;
   return (
     <>
-      <div className="head"><h1 className="d d2">Money</h1></div>
+      <div className="head"><h1 className="d d2">Money</h1><Halves at="usdc" /></div>
       <dl className="reads"><div><dt>In the account</dt><dd>{usd(t.inAccount)}</dd></div><div><dt>Free to withdraw</dt><dd>{usd(t.free)}</dd></div><div><dt>Put in, all time</dt><dd>{usd(t.funded)}</dd></div><div><dt>Taken out, all time</dt><dd>{usd(t.withdrawn)}</dd></div></dl>
-      <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setOpen('add')}>Add USDC</button><button type="button" className="btn quiet" onClick={() => setOpen('out')} disabled={t.free === '0'}>Withdraw</button></div>
+      <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setAdd(true)}>Add USDC</button><button type="button" className="btn quiet" onClick={() => setOut(true)} disabled={t.free === '0'}>Withdraw</button></div>
       <section className="block" aria-labelledby="where"><h2 id="where" className="d d3">Account address</h2><p style={{ margin: '10px 0 14px' }}>Send USDC on {NETWORK.name} here from any wallet. It shows up once the network confirms it. Do not send anything else.</p><div className="row"><code className="m addr">{account}</code><Copy text={account} label="Copy address" /></div></section>
-      <section className="block" aria-labelledby="stocks"><h2 id="stocks" className="d d3">Tokenized stocks</h2><p style={{ margin: '10px 0 14px', maxWidth: '44em' }}>Selling stock tokens for USDC is built but not switched on. The tokens exist only on Base mainnet{NETWORK.id === 8453 ? ', and this deployment has no conversion contract yet' : `, and this is ${NETWORK.name}`}.</p>
-        <div className="scroll" tabIndex={0}><table className="rows"><thead><tr><th scope="col">Token</th><th scope="col">Address on Base</th><th scope="col">Status</th></tr></thead><tbody>{STOCKS.map((s) => <tr key={s.symbol}><th scope="row">{s.symbol}</th><td className="m">{s.address}</td><td>Waiting for mainnet</td></tr>)}</tbody></table></div></section>
+      <section className="block" aria-labelledby="stocks"><h2 id="stocks" className="d d3">Tokenized stocks</h2><p style={{ margin: '10px 0 14px', maxWidth: '44em' }}>Selling stock tokens for USDC is built and not switched on yet. These are the only two tokens it will accept, matched by address.</p>
+        <div className="scroll" tabIndex={0}><table className="rows"><thead><tr><th scope="col">Token</th><th scope="col">Address on Base</th><th scope="col">Status</th></tr></thead><tbody>{STOCKS.map((s) => <tr key={s.symbol}><th scope="row">{s.symbol}</th><td className="m">{s.address}</td><td>Not switched on yet</td></tr>)}</tbody></table></div></section>
       <section className="block" aria-labelledby="hist"><h2 id="hist" className="d d3" style={{ marginBottom: 12 }}>History</h2><History types="deposit,conversion,withdrawal,allocation" /></section>
-      {open === 'add' && <AddMoney usdc={health.contracts?.usdc} wallet={wallet} account={account} onClose={() => setOpen(null)} />}
-      {open === 'out' && <Withdraw onClose={() => setOpen(null)} />}
+      {add && <AddMoney usdc={health.contracts?.usdc} wallet={wallet} account={account} onClose={() => setAdd(false)} />}
+      {out && <Withdraw onClose={() => setOut(false)} />}
     </>
   );
 }

@@ -23,7 +23,7 @@ interface Me { wallet: Address; account: { address: Address } | null; provider: 
 
 interface Ctx {
   stage: Stage; health: any; me?: Me; wallet?: Address; wallets: WalletOption[]; data?: Account; version: number; note?: { ok: boolean; text: string };
-  connect(w: WalletOption): Promise<void>; signIn(): Promise<void>; signOut(): Promise<void>; refresh(sync?: boolean): Promise<void>; say(ok: boolean, text: string): void;
+  connect(w: WalletOption): Promise<void>; signIn(as?: Address): Promise<void>; signOut(): Promise<void>; refresh(sync?: boolean): Promise<void>; say(ok: boolean, text: string): void;
   tx(t: { address: Address; abi: any; functionName: string; args?: readonly unknown[] }): Promise<Hex>;
 }
 const C = createContext<Ctx | null>(null);
@@ -66,21 +66,23 @@ export function RovixState({ children }: { children: React.ReactNode }) {
 
   const attach = useCallback(async (w: WalletOption, quiet: boolean) => {
     const p = await w.open(), [a] = (await p.request({ method: quiet ? 'eth_accounts' : 'eth_requestAccounts' })) as string[];
-    if (!a) { if (quiet) return; throw new Error('The wallet did not share an address.'); }
+    if (!a) { if (quiet) return undefined; throw new Error('The wallet did not share an address.'); }
     provider.current = p; setWallet(getAddress(a)); remember(w.id);
     p.on?.('accountsChanged', (x: string[]) => { if (x[0]) setWallet(getAddress(x[0])); else { provider.current = undefined; setWallet(undefined); } });
     setStage((s) => (s === 'connect' ? 'signin' : s));
+    return getAddress(a);
   }, []);
   // Come back to the wallet used last time, without a prompt.
   useEffect(() => { if (tried.current || !wallets.length) return; const w = wallets.find((x) => x.id === recall()); if (w && w.id !== 'walletconnect' && w.id !== 'base') { tried.current = true; void attach(w, true).catch(() => {}); } }, [wallets, attach]);
 
-  const signIn = useCallback(async () => {
-    const p = provider.current; if (!p || !wallet) throw new Error('Connect a wallet first.');
-    const { message } = await call('POST', '/auth/start', { address: wallet });
-    const signature = await signerFor(p, wallet).signMessage({ message });
+  const signIn = useCallback(async (as?: Address) => {
+    const p = provider.current, who = as ?? wallet; if (!p || !who) throw new Error('Connect a wallet first.');
+    const { message } = await call('POST', '/auth/start', { address: who });
+    const signature = await signerFor(p, who).signMessage({ message });
     await call('POST', '/auth/finish', { message, signature }); await refresh(true);
   }, [wallet, refresh]);
-  const connect = useCallback((w: WalletOption) => attach(w, false), [attach]);
+  // Connecting and signing in are one decision, so they are one tap.
+  const connect = useCallback(async (w: WalletOption) => { const a = await attach(w, false); if (a && stage !== 'ready' && stage !== 'open') await signIn(a); }, [attach, signIn, stage]);
   const signOut = useCallback(async () => { await call('POST', '/auth/end').catch(() => {}); await provider.current?.disconnect?.().catch(() => {}); provider.current = undefined; remember(); setWallet(undefined); setMe(undefined); setData(undefined); setStage('connect'); }, []);
 
   const tx = useCallback(async (t: Parameters<Ctx['tx']>[0]) => {

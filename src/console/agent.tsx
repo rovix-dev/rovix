@@ -20,7 +20,7 @@ export function AgentPage({ id }: { id: string }) {
   const [f, setF] = useState<LimitForm | null>(null), [open, setOpen] = useState<'share' | 'key' | 'close' | 'name' | 'move' | null>(null);
   const start = useMemo(() => (a ? formOf(a) : null), [a && JSON.stringify([a.limits, a.payees, a.categories])]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setF(start); }, [start]);
-  if (!a) return <Empty title="No agent here"><p>This link does not match one of your agents.</p><Link className="btn quiet" href="/app">Back to the desk</Link></Empty>;
+  if (!a) return <Empty title="No agent here"><p>This link does not match one of your agents.</p><Link className="btn quiet" href="/app/agents">All agents</Link></Empty>;
   if (!f || !start) return null;
 
   const acct = { address: data!.account.address, abi: RovixAccountAbi }, idn = BigInt(a.number), closed = a.status === 'disabled';
@@ -39,7 +39,7 @@ export function AgentPage({ id }: { id: string }) {
 
   return (
     <>
-      <p><Link className="link" href="/app">Back to the desk</Link></p>
+      <p><Link className="link" href="/app/agents">All agents</Link></p>
       <header className="agent-top">
         <Gauge left={Number(a.available) + Number(a.credits)} whole={Math.max(Number(a.allocated) + Number(a.credits), 1)} used={day ? Number(a.spentToday) / day : 0} off={a.status !== 'active'} />
         <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={a.status} /><span className="m">Agent {a.number}, key <Addr value={a.signer} /></span></p></div>

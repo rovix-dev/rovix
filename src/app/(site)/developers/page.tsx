@@ -51,7 +51,7 @@ export const GET = rovix.protect(async (req, receipt) => {
 }`}</Code>
       </section>
       <section className="sec paper" aria-labelledby="more"><h2 id="more" className="d d2">Everything else</h2><div className="facts" style={{ marginTop: 40 }}>
-        {[['API reference', 'Every endpoint, with its inputs and errors.', '/docs/api'], ['Test environment', 'Base Sepolia, with free test USDC from Circle. Or run the whole system on your own machine with one command.', '/docs/getting-started'], ['HTTP 402', 'How Rovix fits with the x402 standard, and how agents pay services that have never heard of Rovix.', '/docs/http-402'], ['Source', 'Contracts, server, SDK and this site are all in one repository.', 'https://github.com/rovix-dev/rovix']].map(([t, b, h]) => <div key={t}><h3 className="d d3">{t}</h3><div><p className="lede">{b}</p><p><Link className="link" href={h}>Open {t}</Link></p></div></div>)}
+        {[['API reference', 'Every endpoint, with its inputs and errors.', '/docs/api'], ['Run it locally', 'The whole system on your own machine with one command, with pretend USDC to play with.', '/docs/getting-started#local'], ['HTTP 402', 'How Rovix fits with the x402 standard, and how agents pay services that have never heard of Rovix.', '/docs/http-402'], ['Source', 'Contracts, server, SDK and this site are all in one repository.', 'https://github.com/rovix-dev/rovix']].map(([t, b, h]) => <div key={t}><h3 className="d d3">{t}</h3><div><p className="lede">{b}</p><p><Link className="link" href={h}>Open {t}</Link></p></div></div>)}
       </div></section>
     </>
   );

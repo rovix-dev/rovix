@@ -19,7 +19,7 @@ export function Transparency() {
   return (
     <div>
       <table className="rows" aria-busy={state === 'loading'}><caption className="sr">Revenue and reserves</caption><tbody>{rows.map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td className="num">{v === undefined ? <span className="skel" /> : formatUsd(v)}</td></tr>)}</tbody></table>
-      <p className="m" style={{ marginTop: 16, minHeight: 22 }}>{d ? `${d.network}${d.testnet ? ', test money' : ''}. Read ${new Date(d.at).toLocaleTimeString()}.` : ''}</p>
+      <p className="m" style={{ marginTop: 16, minHeight: 22 }}>{d ? `${d.network}${d.testnet ? ', not real money' : ''}. Read ${new Date(d.at).toLocaleTimeString()}.` : ''}</p>
     </div>
   );
 }

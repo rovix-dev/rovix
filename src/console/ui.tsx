@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useEffect, useId, useRef, useState } from 'react';
 import { formatUsd, parseUsd } from '@/lib/money';
 import { RING } from '@/components/mark';
@@ -55,3 +56,15 @@ export const Tag = ({ s }: { s: string }) => <span className={`tag ${TAGS[s]?.[0
 export const Skeleton = ({ rows = 4 }: { rows?: number }) => <div role="status" className="skels"><span className="sr">Loading</span>{Array.from({ length: rows }, (_, i) => <span key={i} className="skel" style={{ width: `${92 - (i % 3) * 14}%` }} />)}</div>;
 export const Empty = ({ title, children }: { title: string; children: React.ReactNode }) => <div className="empty"><h3 className="d d3">{title}</h3><div className="lede">{children}</div></div>;
 export const Busy = ({ on, children, busy }: { on: string | null; busy: string; children: React.ReactNode }) => <>{on === busy ? <><span className="spin" aria-hidden="true" />{busy}</> : children}</>;
+
+/** A form another page can open with a link, such as /app/money?do=add. */
+export function useAsked(what: string): [boolean, (v: boolean) => void] {
+  const [open, set] = useState(false);
+  useEffect(() => { const u = new URL(location.href); if (u.searchParams.get('do') !== what) return; u.searchParams.delete('do'); window.history.replaceState(window.history.state, '', u); set(true); }, [what]);
+  return [open, set];
+}
+
+/** Two halves of one place. */
+export function Halves({ at }: { at: 'usdc' | 'credits' }) {
+  return <nav className="halves" aria-label="Kinds of money"><Link href="/app/money" aria-current={at === 'usdc' ? 'page' : undefined}>USDC</Link><Link href="/app/credits" aria-current={at === 'credits' ? 'page' : undefined}>Credits</Link></nav>;
+}

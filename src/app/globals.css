@@ -3,13 +3,13 @@
   --plaster: #dcdbd4; --plaster-2: #d0cfc7; --paper: #eceae4; --ink: #0d0f13; --ink-2: #1a1d23; --concrete: #aaa99f; --dim: #56574f;
   --blue: #0052ff; --blue-deep: #003cbb; --orange: #d65a32; --orange-ink: #a43c18;
   --rule: color-mix(in srgb, currentColor 26%, transparent);
-  --rail: 84px; --gut: clamp(18px, 3.4vw, 56px);
+  --top: 72px; --gut: clamp(18px, 3.4vw, 56px);
   --cut: 48.4deg; /* The angle of the notch in the mark. Every diagonal uses it. */
   --display: var(--font-display), 'Arial Narrow', sans-serif; --body: var(--font-body), system-ui, sans-serif; --mono: var(--font-mono), ui-monospace, monospace;
   --move: cubic-bezier(.7, 0, .15, 1);
 }
 *, *::before, *::after { box-sizing: border-box; }
-html { background: var(--plaster); color: var(--ink); -webkit-text-size-adjust: 100%; scroll-padding-top: 24px; }
+html { background: var(--plaster); color: var(--ink); -webkit-text-size-adjust: 100%; scroll-padding-top: calc(var(--top) + 20px); }
 body { margin: 0; font: 400 17px/1.55 var(--body); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; overflow-x: clip; }
 h1, h2, h3, p, ul, ol, dl, dd, figure, pre, table, fieldset { margin: 0; padding: 0; }
 ul, ol { list-style: none; } fieldset { border: 0; min-width: 0; }
@@ -46,37 +46,33 @@ code, pre { font: inherit; font-family: var(--mono); font-stretch: 75%; }
 .btn:focus-visible { clip-path: none; }
 .link { font-weight: 600; } .link:hover { text-decoration-thickness: 3px; }
 
-/* Shell: a rail on the side, a bar under the thumb on small screens */
-.shell { padding-left: var(--rail); min-height: 100dvh; display: flex; flex-direction: column; } .shell > main { flex: 1; }
-.rail { position: fixed; inset: 0 auto 0 0; width: var(--rail); z-index: 40; background: var(--ink); color: var(--paper); display: flex; flex-direction: column; align-items: center; }
-.rail-home { width: 100%; height: 84px; display: grid; place-items: center; flex: none; }
-.rail nav { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; gap: clamp(10px, 3.2vh, 34px); }
-.rail nav a { writing-mode: vertical-rl; transform: rotate(180deg); text-decoration: none; font: 700 17px/1 var(--display); font-stretch: 92%; padding: 10px 14px; border-right: 4px solid transparent; }
-.rail nav a:hover { color: var(--concrete); } .rail nav a[aria-current=page] { border-color: var(--blue); }
-.rail-app { width: 100%; height: 132px; flex: none; background: var(--blue); display: grid; place-items: center; text-decoration: none; clip-path: polygon(0 0, 72% 0, 100% 20px, 100% 100%, 0 100%); font: 700 17px/1 var(--display); font-stretch: 92%; }
-.rail-app span { writing-mode: vertical-rl; transform: rotate(180deg); } .rail-app:hover { background: var(--paper); color: var(--ink); }
-.bar { display: none; }
-.sheet { position: fixed; inset: 0; z-index: 60; background: var(--ink); color: var(--paper); padding: 26px var(--gut) 96px; display: flex; flex-direction: column; overflow: auto; border: 0; width: 100%; height: 100%; max-width: none; max-height: none; }
-.sheet:not([open]) { display: none; } .sheet::backdrop { background: var(--ink); }
-.sheet > nav { margin-top: auto; }
-.sheet a { font: 800 clamp(44px, min(17vw, 11.5vh), 92px)/.92 var(--display); font-stretch: 66%; text-decoration: none; padding: 5px 0; }
-.sheet .m a { font: inherit; }
+/* Shell: one line across the top. On a phone the stops move under the thumb. */
+.shell { min-height: 100dvh; display: flex; flex-direction: column; } .shell > main { flex: 1; min-width: 0; }
+.top { position: sticky; top: 0; z-index: 40; height: var(--top); background: var(--plaster); border-bottom: 3px solid var(--ink); display: flex; align-items: stretch; padding-left: var(--gut); }
+.home { display: flex; align-items: center; gap: 13px; text-decoration: none; flex: none; } .home .wide { font-size: 23px; line-height: 1; }
+.track { position: relative; flex: 1; display: flex; justify-content: center; align-items: stretch; gap: clamp(4px, 1.4vw, 26px); min-width: 0; }
+.track a, .track button { display: grid; place-items: center; padding: 0 clamp(10px, 1.1vw, 18px); text-decoration: none; font: 700 19px/1 var(--display); font-stretch: 88%; white-space: nowrap; position: relative; }
+.track a::after, .track button::after { content: ''; position: absolute; left: 50%; bottom: 0; width: 3px; height: 9px; margin-left: -1.5px; background: var(--ink); transition: height .16s; } .track a:hover::after, .track button:hover::after { height: 17px; }
+.ball { position: absolute; left: -11px; bottom: -12.5px; width: 22px; height: 22px; border-radius: 50%; background: var(--blue); transition: transform .52s var(--move), opacity .2s; pointer-events: none; z-index: 2; } .ball.off { opacity: 0; }
+.top-go { background: var(--blue); color: var(--paper); display: grid; place-items: center; padding: 0 clamp(18px, 2vw, 34px); text-decoration: none; font: 700 19px/1 var(--display); font-stretch: 88%; white-space: nowrap; clip-path: polygon(20px 0, 100% 0, 100% 100%, 0 100%, 0 23px); flex: none; } .top-go:hover { background: var(--ink); } .top-go:focus-visible { clip-path: none; outline-offset: -5px; }
+.sheet { position: fixed; inset: auto 0 0 0; z-index: 60; background: var(--paper); color: var(--ink); padding: 10px var(--gut) calc(18px + env(safe-area-inset-bottom)); border: 0; border-top: 3px solid var(--ink); width: 100%; max-width: none; max-height: 80dvh; margin: auto 0 0; overflow: auto; } .sheet::backdrop { background: rgb(13 15 19 / .6); }
+.sheet a, .sheet button { display: flex; width: 100%; align-items: center; min-height: 58px; border-bottom: 1.5px solid var(--rule); text-decoration: none; font: 700 23px/1 var(--display); font-stretch: 86%; text-align: left; } .sheet :last-child { border: 0; }
 @media (max-width: 899px) {
-  :root { --rail: 0px; }
-  .shell { padding-left: 0; padding-bottom: calc(64px + env(safe-area-inset-bottom)); }
-  .rail { display: none; }
-  .bar { display: grid; grid-template-columns: 74px 1fr 1fr; position: fixed; inset: auto 0 0 0; z-index: 50; height: calc(64px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); background: var(--ink); color: var(--paper); }
-  .bar > * { display: grid; place-items: center; text-decoration: none; font: 700 18px/1 var(--display); font-stretch: 88%; }
-  .bar > :last-child { background: var(--blue); clip-path: polygon(16px 0, 100% 0, 100% 100%, 0 100%, 0 18px); }
+  :root { --top: 60px; }
+  .shell { padding-bottom: calc(62px + env(safe-area-inset-bottom)); }
+  .home .wide { font-size: clamp(16px, 5.2vw, 20px); } .top-go { margin-left: auto; font-size: 18px; }
+  .track { position: fixed; inset: auto 0 0 0; z-index: 45; height: calc(62px + env(safe-area-inset-bottom)); padding: 0 6px env(safe-area-inset-bottom); background: var(--plaster); border-top: 3px solid var(--ink); gap: 0; }
+  .track a, .track button { flex: 1 1 0; min-width: 0; padding: 4px 2px 0; font-size: clamp(14.5px, 4.2vw, 18px); font-stretch: 78%; } .track a::after, .track button::after { bottom: auto; top: 0; }
+  .ball { bottom: auto; top: -12.5px; left: -11px; }
 }
-@media (max-height: 560px) and (min-width: 900px) { .rail nav { gap: 0; } .rail nav a { font-size: 14px; padding: 6px 12px; } .rail-app { height: 92px; } .rail-home { height: 60px; } }
+@media (max-height: 460px) and (max-width: 899px) { .top { position: static; } }
 
 /* Footer */
 .foot { background: var(--ink); color: var(--paper); padding: clamp(48px, 7vw, 110px) var(--gut) 0; overflow: clip; }
 .foot-top { display: flex; flex-wrap: wrap; gap: 32px clamp(32px, 7vw, 120px); } .foot-top ul { display: grid; gap: 4px; align-content: start; } .foot-top a { text-decoration: none; display: inline-block; padding: 6px 0; } .foot-top a:hover { text-decoration: underline; }
 .foot-say { flex: 1 1 320px; max-width: 30em; }
 .foot-end { display: flex; flex-wrap: wrap; gap: 6px 28px; margin-top: clamp(36px, 5vw, 70px); color: var(--concrete); }
-.foot .wide { font-size: calc((100vw - var(--rail)) / 4.72); margin: 30px 0 -.13em calc(var(--gut) * -.6); white-space: nowrap; user-select: none; }
+.foot .wide { font-size: calc(100vw / 4.72); margin: 30px 0 -.13em calc(var(--gut) * -.6); white-space: nowrap; user-select: none; }
 
 /* Status words */
 .tag { font-family: var(--mono); font-stretch: 75%; font-size: 13px; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }

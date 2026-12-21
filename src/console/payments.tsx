@@ -15,15 +15,15 @@ export function Payments() {
     <PaymentTable agent={agent} status={status} /></>;
 }
 
-export function PaymentTable({ agent = '', status = '' }: { agent?: string; status?: string }) {
-  const q = `/payments?limit=50&agent=${agent}&status=${status}`, { data, error } = useLoad<{ payments: P[] }>(q), [more, setMore] = useState<P[]>([]), [end, setEnd] = useState(false), [open, setOpen] = useState<P | null>(null);
+export function PaymentTable({ agent = '', status = '', limit = 50 }: { agent?: string; status?: string; limit?: number }) {
+  const q = `/payments?limit=${limit}&agent=${agent}&status=${status}`, { data, error } = useLoad<{ payments: P[] }>(q), [more, setMore] = useState<P[]>([]), [end, setEnd] = useState(false), [open, setOpen] = useState<P | null>(null);
   useEffect(() => { setMore([]); setEnd(false); }, [q]);
   if (error && !data) return <p className="err" role="alert">{error}</p>;
   if (!data) return <Skeleton rows={6} />;
   const rows = [...data.payments, ...more.filter((m) => !data.payments.some((p) => p.id === m.id))];
   if (!rows.length) return <Empty title={agent || status ? 'Nothing matches' : 'No payments yet'}><p>{agent || status ? 'Try a different filter.' : 'They appear here as your agents spend.'} {!agent && !status && <Link href="/docs/sdk">See how an agent pays</Link>}</p></Empty>;
   return <><ul className="pays">{rows.map((p) => <li key={p.id}><button type="button" onClick={() => setOpen(p)}><span className="pay-who"><b>{p.serviceName ?? p.payeeName ?? short(p.payee)}</b><span>{p.agentName}</span></span><Tag s={p.status} /><span className="m pay-when">{when(p.createdAt)}</span><span className="m pay-amt">{usd(p.amount)}</span></button></li>)}</ul>
-    {!end && rows.length >= 50 && <button type="button" className="btn small quiet" style={{ marginTop: 18 }} onClick={async () => { const r = await call<{ payments: P[] }>('GET', `${q}&before=${encodeURIComponent(rows.at(-1)!.createdAt)}`); setMore([...more, ...r.payments]); if (r.payments.length < 50) setEnd(true); }}>Show older payments</button>}
+    {!end && limit === 50 && rows.length >= 50 && <button type="button" className="btn small quiet" style={{ marginTop: 18 }} onClick={async () => { const r = await call<{ payments: P[] }>('GET', `${q}&before=${encodeURIComponent(rows.at(-1)!.createdAt)}`); setMore([...more, ...r.payments]); if (r.payments.length < 50) setEnd(true); }}>Show older payments</button>}
     {open && <PaymentDialog p={open} onClose={() => setOpen(null)} />}</>;
 }
 

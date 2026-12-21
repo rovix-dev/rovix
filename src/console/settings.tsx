@@ -3,7 +3,6 @@ import { useState } from 'react';
 import { getAddress, isAddress } from 'viem';
 import { RovixAccountAbi } from '@contracts/abi';
 import { call, useAction, useLoad, useRovix } from './state';
-import { NETWORK } from './wallet';
 import { Addr, Busy, Copy, Dialog, Field, Skeleton, usd, when } from './ui';
 
 const ACTIONS: Record<string, string> = { signed_in: 'Signed in', agent_updated: 'Agent details changed', agent_held: 'Agent put on hold', agent_hold_lifted: 'Hold lifted', provider_saved: 'Provider profile saved', api_key_created: 'API key created', api_key_revoked: 'API key revoked' };
@@ -27,7 +26,7 @@ export function Settings() {
       <section className="block" aria-labelledby="act"><div className="head"><h2 id="act" className="d d3">Recent changes</h2><button type="button" className="btn small quiet" onClick={() => run('Signing out', async () => { await call('POST', '/sessions/end-all'); await signOut(); })}>Sign out everywhere</button></div>
         {!log.data ? <Skeleton rows={3} /> : <table className="rows"><tbody>{log.data.events.slice(0, 12).map((e, i) => <tr key={i}><th scope="row">{ACTIONS[e.action] ?? e.action}</th><td className="num">{when(e.createdAt)}</td></tr>)}</tbody></table>}</section>
       {open === 'key' && <NewKey onClose={() => { setOpen(null); keys.reload(); }} />}{open === 'owner' && <NewOwner onClose={() => setOpen(null)} />}
-      <p className="hint" style={{ marginTop: 26 }}>Signed in as {me?.wallet}. {NETWORK.testnet && 'This is a test network. Nothing here has real value.'}</p>
+      <p className="hint" style={{ marginTop: 26 }}>Signed in as {me?.wallet}. </p>
     </>
   );
 }
