@@ -1,0 +1,53 @@
+<img src="public/logo.png" width="88" alt="Rovix">
+
+# Rovix
+
+Spending accounts for AI agents on Base. You fund an account with USDC and set the limits. Each agent pays for APIs, models and tools by itself, and stops where you told it to.
+
+> **Testing only.** The contracts have not had an independent security review. Use Base Sepolia and test USDC.
+
+## Try it on your machine
+
+Needs Node 22 or later. Starts a local chain, deploys the contracts, creates test USDC and opens the site.
+
+```sh
+npm install
+npm run dev:local
+```
+
+The terminal prints a test wallet. Import its key into a browser wallet, open http://localhost:3000/app, and add `http://127.0.0.1:8545` (chain 31337) if the wallet asks.
+
+## Put it online
+
+1. Import this repository into Vercel and deploy it. The website and documentation work straight away.
+2. Create a Postgres database (Neon or Supabase) and set `DATABASE_URL`.
+3. Open `/setup` on the site and connect a wallet with Base Sepolia ETH. It deploys the contracts in one transaction, makes the server's key, and gives you the settings to paste.
+4. Redeploy. Open `/app`.
+
+Every setting is described in [.env.example](.env.example). To deploy the contracts from a terminal instead, run `npm run contracts:deploy`.
+
+## What is here
+
+| Folder | Contents |
+|---|---|
+| `contracts/src` | Accounts, credit reserve, settlement, revenue, stock conversion, buyback |
+| `src/server` | Ledger, payment engine, chain sync, reconciliation, API |
+| `src/console` | The owner's console |
+| `src/app`, `src/components`, `src/content` | Website and documentation |
+| `packages/sdk` | SDK for agents and for services |
+| `packages/mcp` | MCP server |
+| `docs` | [Architecture](docs/ARCHITECTURE.md) and decisions |
+
+## Tests
+
+```sh
+npm test             # contracts, ledger, payments, API, SDK, MCP
+npm run test:e2e     # the built site in Chrome, against a local chain
+npm run test:setup   # first-run setup and the served packages
+```
+
+The system test runs on an embedded Postgres. Set `TEST_DATABASE_URL` to an empty database to use a real server.
+
+## Status
+
+What works, what is waiting on something outside, and what is planned is listed at `/docs/status` and in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#status).

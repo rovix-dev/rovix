@@ -1,0 +1,23 @@
+# Security
+
+The contracts have not had an independent security review. Do not hold real money in them.
+
+Report anything exploitable through [private reporting](https://github.com/rovix-dev/rovix/security/advisories/new), not a public issue.
+
+## Roles
+
+| Role | Held by | Can | Cannot |
+|---|---|---|---|
+| Account owner | The customer's wallet | Everything on their own account | Affect other accounts |
+| Agent signer | The customer's agent | Sign payments within its limits | Change limits, withdraw |
+| Operator | The Rovix server | Submit signed payments and credit totals, set a fee up to 1.5% | Create a payment, change a limit, withdraw |
+| Protocol admin | The deployer's wallet | Name operators, set the fee up to 1.5%, pause payments, record deductions, set each revenue destination once | Move or freeze customer money, block withdrawals or redemptions |
+
+No contract is upgradeable. Accounts are minimal proxies to a fixed implementation.
+
+## If something goes wrong
+
+1. **Contract problem:** the admin calls `setPaused(true)`. Payments and credit claims stop. Withdrawals and redemptions continue.
+2. **Operator key leaked:** the admin calls `setOperator(old, false)`, then approves a new one and replaces `ROVIX_OPERATOR_KEY`.
+3. **Ledger mismatch:** the affected account is put on hold automatically. Compare `GET /account/reconciliation` with the chain. Correct the ledger with a new entry. Entries cannot be edited.
+4. **Database lost:** restore the latest backup. Chain events after it are read again automatically. Credit payments that were accepted but not collected exist only in the database, so keep point-in-time recovery on.
