@@ -28,9 +28,11 @@ export async function feeBpsFor(q: Query, wallet: string): Promise<number> {
       await q('insert into token_snapshots (wallet, balance) values ($1,$2) on conflict do nothing', [wallet, balance.toString()]);
       await q("delete from token_snapshots where wallet = $1 and taken_at < now() - interval '3 days'", [wallet]);
     }
-    const [r] = await q(`select min(balance)::text as low, min(taken_at) as first from token_snapshots where wallet = $1
-      and taken_at >= coalesce((select max(taken_at) from token_snapshots where wallet = $1 and taken_at <= now() - interval '24 hours'), now())`, [wallet]);
-    if (!r?.low) return base;
+    // No reading from a day ago means no proof of holding for a day, so no discount.
+    const [old] = await q("select max(taken_at) as at from token_snapshots where wallet = $1 and taken_at <= now() - interval '24 hours'", [wallet]);
+    if (!old?.at) return base;
+    const [r] = await q(`select min(balance)::text as low from token_snapshots where wallet = $1 and taken_at >=
+      (select max(taken_at) from token_snapshots where wallet = $1 and taken_at <= now() - interval '24 hours')`, [wallet]);
     const decimals = await pub().readContract({ address: token.address, abi: erc20, functionName: 'decimals' });
     const tier = token.tiers.find((t) => BigInt(r.low) >= t.min * 10n ** BigInt(decimals));
     return tier ? Math.min(tier.bps, base) : base;

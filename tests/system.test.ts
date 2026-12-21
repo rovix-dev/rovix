@@ -367,7 +367,8 @@ describe('keeping it honest', () => {
     Object.assign(process.env, { ROVIX_TOKEN_ADDRESS: token, ROVIX_FEE_TIERS: '1000:100,10000:50,100000:0' }); resetEnv();
     const snap = (hours: number, whole: number) => q("insert into token_snapshots (wallet, taken_at, balance) values ($1, now() - make_interval(hours => $2), $3)", [wallet, hours, (BigInt(whole) * 10n ** 18n).toString()]);
     await c.write(d.admin, token, TestToken.abi, 'mint', [user(14).address, 20_000n * 10n ** 18n]);
-    expect(await feeBpsFor(q, wallet)).toBe(150); // Bought just now.
+    for (let i = 0; i < 20; i++) expect(await feeBpsFor(q, wallet)).toBe(150); // Bought just now.
+    await snap(0, 20_000); await snap(23, 20_000); expect(await feeBpsFor(q, wallet)).toBe(150); // Not a full day yet.
     await snap(25, 20_000); expect(await feeBpsFor(q, wallet)).toBe(50);
     await snap(12, 1_500); expect(await feeBpsFor(q, wallet)).toBe(100); // Dipped during the day.
     await snap(6, 0); expect(await feeBpsFor(q, wallet)).toBe(150);
