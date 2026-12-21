@@ -1,0 +1,13 @@
+{
+  "name": "@rovix/sdk",
+  "version": "0.1.0",
+  "description": "Give an AI agent its own spending account on Base, or charge agents for your API.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
+  "files": ["dist", "README.md"],
+  "sideEffects": false,
+  "engines": { "node": ">=20" },
+  "dependencies": { "viem": "^2.58.0" }
+}
