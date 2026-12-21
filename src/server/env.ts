@@ -1,0 +1,67 @@
+import { isAddress, isHex, type Address, type Hex } from 'viem';
+import { networkFor, type Network } from '@/lib/network';
+
+/** Everything read from the environment, checked once. Secrets never leave this module's callers. */
+export interface Env {
+  network: Network;
+  rpcUrl: string;
+  protocol: Address | null;
+  databaseUrl: string | null;
+  operatorKey: Hex | null;
+  receiptKey: Hex | null;
+  cronSecret: string | null;
+  confirmations: number;
+  logRange: number;
+  token: { address: Address; tiers: { min: bigint; bps: number }[] } | null;
+  converter: Address | null;
+}
+
+const key = (name: string): Hex | null => {
+  const v = process.env[name]?.trim();
+  if (!v) return null;
+  const hex = (v.startsWith('0x') ? v : `0x${v}`) as Hex;
+  if (!isHex(hex) || hex.length !== 66) throw new Error(`${name} must be a 32-byte hex private key`);
+  return hex;
+};
+const addr = (name: string): Address | null => {
+  const v = process.env[name]?.trim();
+  if (!v) return null;
+  if (!isAddress(v)) throw new Error(`${name} is not a valid address`);
+  return v;
+};
+
+let cached: Env | undefined;
+export function env(): Env {
+  if (cached) return cached;
+  const network = networkFor(process.env.NEXT_PUBLIC_ROVIX_CHAIN);
+  const token = addr('ROVIX_TOKEN_ADDRESS');
+  // "1000:100,10000:50" means 1,000 tokens for a 1.00% fee, 10,000 for 0.50%.
+  const tiers = (process.env.ROVIX_FEE_TIERS ?? '').split(',').filter(Boolean).map((t) => {
+    const m = /^(\d+):(\d+)$/.exec(t.trim());
+    if (!m || Number(m[2]) > 150) throw new Error('ROVIX_FEE_TIERS must look like 1000:100,10000:50,100000:0');
+    return { min: BigInt(m[1]), bps: Number(m[2]) };
+  }).sort((a, b) => (a.min < b.min ? 1 : -1));
+  return (cached = {
+    network,
+    rpcUrl: process.env.ROVIX_RPC_URL?.trim() || network.rpcUrl,
+    protocol: addr('NEXT_PUBLIC_ROVIX_PROTOCOL'),
+    databaseUrl: process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || null,
+    operatorKey: key('ROVIX_OPERATOR_KEY'),
+    receiptKey: key('ROVIX_RECEIPT_KEY') ?? key('ROVIX_OPERATOR_KEY'),
+    cronSecret: process.env.CRON_SECRET?.trim() || null,
+    confirmations: Number(process.env.ROVIX_CONFIRMATIONS ?? network.confirmations),
+    logRange: Number(process.env.ROVIX_LOG_RANGE ?? 2000),
+    token: token && tiers.length ? { address: token, tiers } : null,
+    converter: addr('NEXT_PUBLIC_ROVIX_CONVERTER'),
+  });
+}
+export const resetEnv = () => { cached = undefined; };
+
+/** What still has to be set before the app can move money. Safe to show anyone. */
+export function missingSetup(): { name: string; what: string }[] {
+  const e = env(), out: { name: string; what: string }[] = [];
+  if (!e.protocol) out.push({ name: 'NEXT_PUBLIC_ROVIX_PROTOCOL', what: 'Address of the deployed Rovix protocol contract' });
+  if (!e.databaseUrl && process.env.NODE_ENV === 'production') out.push({ name: 'DATABASE_URL', what: 'Postgres database for the ledger' });
+  if (!e.operatorKey) out.push({ name: 'ROVIX_OPERATOR_KEY', what: 'Key that submits signed payments and pays their gas' });
+  return out;
+}

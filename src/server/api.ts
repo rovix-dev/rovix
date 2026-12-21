@@ -1,0 +1,426 @@
+import { formatUnits, getAddress, isAddress, isHash, parseAbi, parseEventLogs, type Hex } from 'viem';
+import { z } from 'zod';
+import { RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi, RovixSettlementAbi } from '@contracts/abi';
+import { CATEGORIES } from '@/lib/policy';
+import { STOCKS } from '@/lib/network';
+import { SESSION_COOKIE, audit, createApiKey, endSession, finishSignIn, keyDeveloper, rateLimit, sessionDeveloper, signedAgent, startSignIn } from './auth';
+import { NotDeployed, getContracts, lower, operator, protocolAddress, pub, receiptSigner } from './chain';
+import { NotReady, db, newId, type Row } from './db';
+import { env, missingSetup } from './env';
+import { ApiError, notFound } from './errors';
+import { feeBpsFor } from './fees';
+import { L, balance, post } from './ledger';
+import { authorize, collectCredits, quote, waitForPayment } from './payments';
+import { receiptWithProof } from './receipts';
+import { reconcileAccount, reconcileReserve } from './reconcile';
+import { sync, syncTo } from './sync';
+import { PAYMENT_SELECT, agentViews, overview, paymentView } from './views';
+
+interface Ctx { req: Request; url: URL; params: string[]; body: string; dev?: Row; agent?: Row; account?: Row; ip: string; origin: string; cookies: string[] }
+type Auth = 'public' | 'session' | 'read' | 'provider' | 'agent';
+type Handler = (c: Ctx) => Promise<unknown>;
+const routes: { method: string; parts: string[]; auth: Auth; run: Handler }[] = [];
+const on = (method: string, path: string, auth: Auth, run: Handler) => routes.push({ method, parts: path.split('/').filter(Boolean), auth, run });
+
+const json = (v: unknown, status = 200, headers: HeadersInit = {}) =>
+  new Response(JSON.stringify(v, (_, x) => (typeof x === 'bigint' ? x.toString() : x)), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers } });
+
+function read<T extends z.ZodType>(c: Ctx, schema: T): z.infer<T> {
+  let raw: unknown;
+  try { raw = c.body ? JSON.parse(c.body) : {}; } catch { throw new ApiError(400, 'invalid_json', 'The request body is not valid JSON.'); }
+  const r = schema.safeParse(raw);
+  if (!r.success) { const i = r.error.issues[0]; throw new ApiError(400, 'invalid_request', `${i.path.length ? `${i.path.join('.')}: ` : ''}${i.message}`); }
+  return r.data;
+}
+const amount = z.string().regex(/^[1-9]\d{0,17}$/, 'Send a whole number of USDC base units as text. "1000000" is $1.');
+const address = z.string().refine((v) => isAddress(v, { strict: false }), 'This is not a valid address.');
+const bytes32 = z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'This must be 32 bytes of hex.');
+const hex = z.string().regex(/^0x[0-9a-fA-F]+$/, 'This must be hex.').max(8192);
+const text = (max: number) => z.string().trim().max(max);
+
+async function accountOf(dev: Row): Promise<Row> {
+  const [a] = await (await db()).query('select * from accounts where developer_id = $1', [dev.id]);
+  if (!a) throw new ApiError(409, 'no_account', 'Open a Rovix account first.');
+  return a;
+}
+const accountView = (a: Row) => ({ address: getAddress(a.address), owner: getAddress(a.owner), frozen: a.frozen, hold: a.hold, openedTx: a.opened_tx, reconciledAt: a.reconciled_at, createdAt: a.created_at });
+
+// ------------------------------------------------------------------ status
+
+on('GET', '/health', 'public', async () => {
+  const missing = missingSetup(), { network, protocol, converter, token } = env();
+  const out: Record<string, unknown> = { ok: missing.length === 0, missing, network: { id: network.id, name: network.name, testnet: network.testnet, explorer: network.explorer }, protocol, converter, token: token?.address ?? null };
+  if (protocol) {
+    try {
+      const c = await getContracts();
+      out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue };
+      if (env().operatorKey) {
+        const [gas, allowed, paused] = await Promise.all([pub().getBalance({ address: operator().address }), pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'isOperator', args: [operator().address] }), pub().readContract({ address: protocolAddress(), abi: RovixProtocolAbi, functionName: 'paused' })]);
+        out.operator = { address: operator().address, allowed, gas: formatUnits(gas, 18), low: gas < 200_000_000_000_000n };
+        out.paused = paused;
+        out.receiptSigner = receiptSigner().address;
+        out.ok = missing.length === 0 && allowed && gas > 0n && !paused;
+      }
+    } catch (e) { out.ok = false; out.chainError = 'The network could not be reached.'; console.error('health:', (e as Error).message); }
+  }
+  return out;
+});
+
+let transparency: { at: number; value: unknown } | undefined;
+on('GET', '/transparency', 'public', async () => {
+  if (transparency && Date.now() - transparency.at < 15_000) return transparency.value;
+  const c = await getContracts(), d = await db();
+  const rev = (functionName: any) => pub().readContract({ address: c.revenue, abi: RovixRevenueAbi, functionName }) as Promise<bigint>;
+  const [backing, unsplit, buybackShare, liquidityShare, deducted, toBuyback, toLiquidity, batches] = await Promise.all([
+    pub().readContract({ address: c.reserve, abi: RovixReserveAbi, functionName: 'backing' }), rev('unsplit'), rev('buybackShare'), rev('liquidityShare'), rev('totalDeducted'), rev('totalToBuyback'), rev('totalToLiquidity'),
+    pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'receiptBatches' })]);
+  const inc = Object.fromEntries((await d.query("select id, abs(balance) as v from ledger_accounts where id like 'income:%'")).map((r) => [r.id.slice(7), r.v as bigint]));
+  const [n] = await d.query("select count(*) filter (where status in ('settled','accepted'))::int as payments, coalesce(sum(amount) filter (where status in ('settled','accepted')), 0)::text as volume, (select count(*) from agents)::int as agents from payments");
+  const income = { payments: inc.payments ?? 0n, redemptions: inc.redemptions ?? 0n, conversions: inc.conversions ?? 0n };
+  const total = income.payments + income.redemptions + income.conversions;
+  const value = {
+    network: env().network.name, testnet: env().network.testnet, contracts: { protocol: protocolAddress(), reserve: c.reserve, revenue: c.revenue, settlement: c.settlement },
+    reserve: { held: backing[0], owed: backing[1] }, revenue: { total, ...income, deducted, net: total - deducted, waitingToSplit: unsplit, buybackWaiting: buybackShare, liquidityWaiting: liquidityShare, sentToBuyback: toBuyback, sentToLiquidity: toLiquidity },
+    activity: { payments: n.payments, volume: BigInt(n.volume), agents: n.agents }, receiptBatches: batches, tokenLive: !!env().token, at: new Date(),
+  };
+  transparency = { at: Date.now(), value };
+  return value;
+});
+
+on('GET', '/services', 'public', async (c) => {
+  const cat = c.url.searchParams.get('category');
+  const rows = await (await db()).query(`select s.*, p.name as provider, p.website, p.payout from services s join providers p on p.id = s.provider_id where s.listed and s.active and ($1::text is null or s.category = $1) order by s.created_at desc limit 200`, [cat]);
+  return { services: rows.map((s) => ({ ...serviceView(s), provider: s.provider, website: s.website, payee: getAddress(s.payout) })) };
+});
+
+// ------------------------------------------------------------------ sign in
+
+on('POST', '/auth/start', 'public', async (c) => ({ message: await startSignIn(read(c, z.object({ address })).address, c.origin) }));
+on('POST', '/auth/finish', 'public', async (c) => {
+  const b = read(c, z.object({ message: z.string().max(4000), signature: hex }));
+  const { token, maxAge } = await finishSignIn(b.message, b.signature as Hex, c.origin);
+  c.cookies.push(`${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${c.origin.startsWith('https:') ? '; Secure' : ''}`);
+  return { ok: true };
+});
+on('POST', '/auth/end', 'public', async (c) => {
+  const t = cookie(c.req); if (t) await endSession(t);
+  c.cookies.push(`${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  return { ok: true };
+});
+on('GET', '/me', 'session', async (c) => {
+  const d = await db(), [a] = await d.query('select * from accounts where developer_id = $1', [c.dev!.id]);
+  const [p] = await d.query('select * from providers where developer_id = $1', [c.dev!.id]);
+  return { wallet: getAddress(c.dev!.wallet), account: a ? accountView(a) : null, provider: p ? providerView(p) : null };
+});
+
+// ------------------------------------------------------------------ account
+
+on('GET', '/account', 'read', async (c) => {
+  const a = await accountOf(c.dev!), d = await db();
+  return { account: accountView(a), feeBps: await feeBpsFor(d.query, a.owner), ...(await overview(a.address)) };
+});
+
+/** Called after the owner signs something in their wallet, and when the console opens. */
+on('POST', '/account/sync', 'session', async (c) => {
+  await rateLimit(`sync:${c.dev!.id}`, 40, 60);
+  const { txHash } = read(c, z.object({ txHash: z.string().refine((v) => isHash(v), 'This is not a transaction hash.').optional() }));
+  let result;
+  if (txHash) {
+    const r = await pub().waitForTransactionReceipt({ hash: txHash as Hex, timeout: 30_000 }).catch(() => null);
+    if (!r) throw new ApiError(504, 'not_confirmed', 'The network has not confirmed this transaction yet. It will show up here once it does.');
+    if (r.status !== 'success') throw new ApiError(409, 'transaction_failed', 'The network rejected this transaction. Nothing changed.');
+    result = await syncTo(r.blockNumber);
+  } else result = await sync();
+  const [a] = await (await db()).query('select *, reconciled_at is null or reconciled_at < now() - interval \'60 seconds\' as due from accounts where developer_id = $1', [c.dev!.id]);
+  const rec = a && (txHash || a.due) && result.behind < 50n ? await reconcileAccount(a.address) : null;
+  return { behind: result.behind, account: a ? getAddress(a.address) : null, reconciled: rec ? rec.ok : null };
+});
+
+on('GET', '/account/reconciliation', 'read', async (c) => {
+  const a = await accountOf(c.dev!);
+  const [r] = await (await db()).query('select * from reconciliations where scope = $1 order by id desc limit 1', [a.address]);
+  return r ? { ok: r.ok, block: r.block, checks: r.detail, at: r.created_at } : { ok: null };
+});
+
+const MONEY_TYPES = ['deposit', 'conversion', 'withdrawal', 'credit_issue', 'credit_redemption', 'credit_allocation', 'credit_release', 'allocation'];
+on('GET', '/account/money', 'read', async (c) => {
+  const a = await accountOf(c.dev!), kinds = (c.url.searchParams.get('type') ?? '').split(',').filter((t) => MONEY_TYPES.includes(t));
+  const rows = await (await db()).query(
+    `select e.id, e.type, e.agent_id, g.name as agent_name, e.tx_hash, e.memo, e.created_at, (select sum(amount) from ledger_lines where entry_id = e.id and amount > 0)::text as gross,
+      (select sum(amount) from ledger_lines where entry_id = e.id and ledger_account = 'vault:' || e.account)::text as vault, (select -sum(amount) from ledger_lines where entry_id = e.id and ledger_account like 'income:%')::text as fee,
+      (select -sum(amount) from ledger_lines where entry_id = e.id and ledger_account = 'agent:' || e.agent_id)::text as to_agent
+     from ledger_entries e left join agents g on g.id = e.agent_id where e.account = $1 and e.type = any($2) order by e.id desc limit 200`, [a.address, kinds.length ? kinds : MONEY_TYPES]);
+  return { entries: rows.map((r) => ({ id: r.id, type: r.type, agentId: r.agent_id, agentName: r.agent_name, amount: r.type === 'allocation' ? BigInt(r.to_agent ?? -BigInt(r.gross)) : r.type === 'credit_redemption' ? BigInt(r.vault ?? 0) + BigInt(r.fee ?? 0) : r.type === 'credit_issue' ? -BigInt(r.vault) : BigInt(r.gross), received: r.type === 'credit_redemption' ? BigInt(r.vault ?? 0) : null, fee: r.fee ? BigInt(r.fee) : 0n, counterparty: r.memo, txHash: r.tx_hash, createdAt: r.created_at })) };
+});
+
+on('GET', '/account/ledger', 'read', async (c) => {
+  const a = await accountOf(c.dev!), before = c.url.searchParams.get('before'), payment = c.url.searchParams.get('payment');
+  const rows = await (await db()).query(
+    `select e.*, (select json_agg(json_build_object('account', l.ledger_account, 'amount', l.amount::text) order by l.amount desc) from ledger_lines l where l.entry_id = e.id) as lines
+     from ledger_entries e where e.account = $1 and ($2::bigint is null or e.id < $2) and ($3::text is null or e.payment_id = $3) order by e.id desc limit 50`, [a.address, before && /^\d+$/.test(before) ? before : null, payment]);
+  return { entries: rows.map((e) => ({ id: e.id, type: e.type, agentId: e.agent_id, paymentId: e.payment_id, txHash: e.tx_hash, createdAt: e.created_at, lines: e.lines })) };
+});
+
+// ------------------------------------------------------------------ agents
+
+on('GET', '/agents', 'read', async (c) => ({ agents: await agentViews((await accountOf(c.dev!)).address) }));
+on('GET', '/agents/:id', 'read', async (c) => {
+  const [a] = await agentViews((await accountOf(c.dev!)).address, c.params[0]);
+  if (!a) throw notFound('That agent');
+  return { agent: a };
+});
+on('PATCH', '/agents/:id', 'session', async (c) => {
+  const a = await accountOf(c.dev!), d = await db();
+  const b = read(c, z.object({ name: text(40).min(1, 'Give the agent a name.').optional(), purpose: text(140).optional(), categories: z.array(z.enum(CATEGORIES)).max(CATEGORIES.length).nullable().optional(), held: z.boolean().optional() }));
+  const [g] = await d.query('select * from agents where id = $1 and account = $2', [c.params[0], a.address]);
+  if (!g) throw notFound('That agent');
+  await d.query('update agents set name = coalesce($2, name), purpose = coalesce($3, purpose), categories = case when $4 then $5::text[] else categories end, held = coalesce($6, held) where id = $1',
+    [g.id, b.name ?? null, b.purpose ?? null, b.categories !== undefined, b.categories?.length ? b.categories : null, b.held ?? null]);
+  await audit(d.query, c.dev!.id, c.dev!.wallet, b.held === undefined ? 'agent_updated' : b.held ? 'agent_held' : 'agent_hold_lifted', { agent: g.id, ...b });
+  return { agent: (await agentViews(a.address, g.id))[0] };
+});
+
+// ------------------------------------------------------------------ payments
+
+on('GET', '/payments', 'read', async (c) => {
+  const a = await accountOf(c.dev!), s = c.url.searchParams, before = s.get('before');
+  const rows = await (await db()).query(
+    `${PAYMENT_SELECT} where p.account = $1 and ($2::text is null or p.agent_id = $2) and ($3::text is null or p.status = $3) and ($4::timestamptz is null or p.created_at < $4) order by p.created_at desc, p.id limit $5`,
+    [a.address, s.get('agent') || null, s.get('status') || null, before && !Number.isNaN(Date.parse(before)) ? before : null, Math.min(Number(s.get('limit')) || 50, 100)]);
+  return { payments: rows.map(paymentView) };
+});
+on('GET', '/payments/export', 'read', async (c) => {
+  const a = await accountOf(c.dev!);
+  const rows = (await (await db()).query(`${PAYMENT_SELECT} where p.account = $1 order by p.created_at desc limit 10000`, [a.address])).map(paymentView);
+  // A leading quote stops spreadsheets from running text that looks like a formula.
+  const cell = (v: unknown) => { const t = String(v ?? ''); return `"${(/^[=+\-@\t\r]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
+  const lines = rows.map((p) => [p.id, p.createdAt.toISOString(), p.agentName, p.payee, p.serviceName, p.category, p.rail, p.status, formatUnits(p.amount, 6), formatUnits(p.fee, 6), formatUnits(p.refunded, 6), p.txHash, p.receiptId].map(cell).join(','));
+  return new Response(['id,date,agent,payee,service,category,paid from,status,amount usdc,fee usdc,refunded usdc,transaction,receipt', ...lines].join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="rovix-payments.csv"', 'cache-control': 'no-store' } });
+});
+
+const target = { rail: z.enum(['account', 'credits']).default('account'), requestId: z.string().max(40).optional(), payee: address.optional(), amount: amount.optional(), ref: bytes32.optional() };
+on('POST', '/quotes', 'agent', async (c) => quote(c.agent!, read(c, z.object(target))));
+on('POST', '/payments', 'agent', async (c) => {
+  const b = read(c, z.object({ ...target, maxFee: z.string().regex(/^\d{1,18}$/).optional(), nonce: z.string().regex(/^\d{1,78}$/).optional(), deadline: z.number().int().optional(), voucher: z.object({ amount, fee: z.string().regex(/^\d{1,18}$/) }).optional(), signature: hex, idempotencyKey: z.string().min(1).max(100).optional(), wait: z.boolean().default(true) }));
+  const { payment, repeated } = await authorize(c.agent!.id, b as any);
+  if (b.wait && ['authorized', 'submitted'].includes(payment.status)) await waitForPayment(payment.id, 20_000);
+  return { payment: await onePayment(payment.id), repeated };
+});
+on('GET', '/payments/:id', 'read', async (c) => {
+  const a = await accountOf(c.dev!), p = await onePayment(c.params[0], a.address);
+  return { payment: p };
+});
+async function onePayment(id: string, account?: string) {
+  const d = await db(), [p] = await d.query(`${PAYMENT_SELECT} where p.id = $1 and ($2::text is null or p.account = $2)`, [id, account ?? null]);
+  if (!p) throw notFound('That payment');
+  const receipt = p.receipt_id ? (await receiptWithProof(d.query, p.receipt_id))?.receipt : null;
+  return { ...paymentView(p), receipt };
+}
+
+// What an agent can see about itself.
+on('GET', '/agent', 'agent', async (c) => {
+  const [a] = await agentViews(c.agent!.account, c.agent!.id);
+  const left = (limit: bigint, spent: bigint) => (limit > spent ? limit - spent : 0n);
+  return { agent: { ...a, account: getAddress(c.agent!.account), leftToday: left(a.limits.daily, a.spentToday), leftThisMonth: left(a.limits.monthly, a.spentThisMonth) } };
+});
+on('GET', '/agent/payments', 'agent', async (c) => ({ payments: (await (await db()).query(`${PAYMENT_SELECT} where p.agent_id = $1 order by p.created_at desc limit 100`, [c.agent!.id])).map(paymentView) }));
+on('GET', '/agent/payments/:id', 'agent', async (c) => {
+  const p = await onePayment(c.params[0], c.agent!.account);
+  if (p.agentId !== c.agent!.id) throw notFound('That payment');
+  if (['authorized', 'submitted'].includes(p.status)) await waitForPayment(p.id, 3_000);
+  return { payment: await onePayment(p.id) };
+});
+
+// ------------------------------------------------------------------ receipts
+
+on('GET', '/receipts/:id', 'public', async (c) => {
+  const r = await receiptWithProof((await db()).query, c.params[0]);
+  if (!r) throw notFound('That receipt');
+  return { ...r, settlement: (await getContracts()).settlement };
+});
+/** A provider spends a receipt once, so the same payment cannot buy two deliveries. */
+on('POST', '/receipts/:id/consume', 'provider', async (c) => {
+  const b = read(c, z.object({ serviceId: z.string().max(40).optional(), quantity: z.union([z.number(), z.string()]).default(1) })), d = await db(), p = await providerOf(c.dev!);
+  const [r] = await d.query(`select r.id, pay.service_id, pay.status, pay.refunded, pay.amount, s.provider_id, s.unit_price from receipts r join payments pay on pay.id = r.payment_id left join services s on s.id = pay.service_id where r.id = $1`, [c.params[0]]);
+  if (!r || r.provider_id !== p.id || (b.serviceId && r.service_id !== b.serviceId)) throw notFound('A receipt for this service');
+  // A receipt for a small order cannot be used to collect a large one.
+  if (r.amount < priceOf(r.unit_price, b.quantity)) throw new ApiError(402, 'paid_too_little', 'This receipt does not cover the quantity asked for.');
+  if (r.refunded > 0n) throw new ApiError(409, 'refunded', 'This payment was refunded.');
+  const [used] = await d.query('update receipts set consumed_at = now(), consumed_by = $2 where id = $1 and consumed_at is null returning data', [r.id, p.id]);
+  if (!used) throw new ApiError(409, 'receipt_used', 'This receipt has already been used.');
+  return { ok: true, receipt: used.data };
+});
+
+// ------------------------------------------------------------------ providers
+
+const providerView = (p: Row) => ({ id: p.id, name: p.name, website: p.website, payout: getAddress(p.payout), createdAt: p.created_at });
+const serviceView = (s: Row) => ({ id: s.id, name: s.name, description: s.description, category: s.category, url: s.url, pricing: s.pricing, unitPrice: s.unit_price, unit: s.unit, acceptsCredits: s.accepts_credits, listed: s.listed, active: s.active, createdAt: s.created_at });
+async function providerOf(dev: Row): Promise<Row> {
+  const [p] = await (await db()).query('select * from providers where developer_id = $1', [dev.id]);
+  if (!p) throw new ApiError(409, 'not_a_provider', 'Set up a provider profile first.');
+  return p;
+}
+const url = z.string().max(300).refine((v) => { try { return ['https:', 'http:'].includes(new URL(v).protocol); } catch { return false; } }, 'Enter a full web address, starting with https://');
+
+on('GET', '/provider', 'provider', async (c) => {
+  const p = await providerOf(c.dev!), d = await db();
+  const [t] = await d.query(`select count(*) filter (where status in ('settled','accepted'))::int as payments, coalesce(sum(amount - refunded) filter (where status in ('settled','accepted','refunded')), 0)::text as earned, coalesce(sum(refunded), 0)::text as refunded from payments where payee = $1`, [p.payout]);
+  return {
+    provider: providerView(p), services: (await d.query('select * from services where provider_id = $1 order by created_at desc', [p.id])).map(serviceView),
+    totals: { payments: t.payments, earned: BigInt(t.earned), refunded: BigInt(t.refunded), waiting: await balance(d.query, L.owed(p.payout)) },
+    payments: (await d.query(`${PAYMENT_SELECT} where p.payee = $1 and p.status <> 'failed' order by p.created_at desc limit 100`, [p.payout])).map((x) => ({ ...paymentView(x), agentName: `Agent ${x.agent_id.slice(-4)}`, agentId: undefined })),
+  };
+});
+on('PUT', '/provider', 'session', async (c) => {
+  const b = read(c, z.object({ name: text(60).min(1, 'Enter a name.'), website: z.union([url, z.literal('')]).optional(), payout: address })), d = await db();
+  await d.query('insert into providers (id, developer_id, name, website, payout) values ($1,$2,$3,$4,$5) on conflict (developer_id) do update set name = excluded.name, website = excluded.website, payout = excluded.payout', [newId('prv'), c.dev!.id, b.name, b.website || null, lower(b.payout)]);
+  await audit(d.query, c.dev!.id, c.dev!.wallet, 'provider_saved', b);
+  return { provider: providerView(await providerOf(c.dev!)) };
+});
+const serviceBody = z.object({ name: text(60).min(1, 'Enter a name.'), description: text(280).default(''), category: z.enum(CATEGORIES), url: z.union([url, z.literal('')]).optional(), pricing: z.enum(['fixed', 'metered']), unitPrice: amount, unit: text(24).min(1).default('request'), acceptsCredits: z.boolean().default(true), listed: z.boolean().default(true), active: z.boolean().default(true) });
+on('POST', '/provider/services', 'provider', async (c) => {
+  const p = await providerOf(c.dev!), b = read(c, serviceBody), d = await db();
+  const [s] = await d.query('insert into services (id, provider_id, name, description, category, url, pricing, unit_price, unit, accepts_credits, listed, active) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *',
+    [newId('svc'), p.id, b.name, b.description, b.category, b.url || null, b.pricing, b.unitPrice, b.unit, b.acceptsCredits, b.listed, b.active]);
+  return { service: serviceView(s) };
+});
+on('PUT', '/provider/services/:id', 'provider', async (c) => {
+  const p = await providerOf(c.dev!), b = read(c, serviceBody);
+  const [s] = await (await db()).query('update services set name=$3, description=$4, category=$5, url=$6, pricing=$7, unit_price=$8, unit=$9, accepts_credits=$10, listed=$11, active=$12 where id=$1 and provider_id=$2 returning *',
+    [c.params[0], p.id, b.name, b.description, b.category, b.url || null, b.pricing, b.unitPrice, b.unit, b.acceptsCredits, b.listed, b.active]);
+  if (!s) throw notFound('That service');
+  return { service: serviceView(s) };
+});
+on('POST', '/provider/collect', 'provider', async (c) => {
+  await rateLimit(`collect:${c.dev!.id}`, 6, 60);
+  const p = await providerOf(c.dev!);
+  return { collected: await collectCredits({ payee: p.payout, minimum: 1n }), waiting: await balance((await db()).query, L.owed(p.payout)) };
+});
+
+/** Rounded up to the smallest unit of USDC. */
+function priceOf(unitPrice: bigint, quantity: string | number): bigint {
+  const m = /^(\d{1,12})(?:\.(\d{1,6}))?$/.exec(String(quantity));
+  const micro = m ? BigInt(m[1]) * 1_000_000n + BigInt((m[2] ?? '').padEnd(6, '0')) : 0n;
+  if (micro === 0n) throw new ApiError(400, 'invalid_quantity', 'The quantity must be a positive number with at most six decimals.');
+  return (unitPrice * micro + 999_999n) / 1_000_000n;
+}
+
+on('POST', '/payment-requests', 'provider', async (c) => {
+  const p = await providerOf(c.dev!), d = await db();
+  const b = read(c, z.object({ serviceId: z.string().max(40), quantity: z.union([z.number(), z.string()]).default(1), memo: text(200).optional(), expiresIn: z.number().int().min(60).max(86_400).default(900) }));
+  const [s] = await d.query('select * from services where id = $1 and provider_id = $2 and active', [b.serviceId, p.id]);
+  if (!s) throw notFound('An open service with that ID');
+  const total = priceOf(s.unit_price, b.quantity);
+  if (s.pricing === 'fixed' && total !== s.unit_price) throw new ApiError(400, 'invalid_quantity', 'This service has a fixed price. Leave the quantity out.');
+  const [r] = await d.query('insert into payment_requests (id, service_id, quantity, amount, memo, expires_at) values ($1,$2,$3,$4,$5, now() + make_interval(secs => $6)) returning *', [newId('req'), s.id, String(b.quantity), total, b.memo ?? null, b.expiresIn]);
+  return { request: await requestView(r.id) };
+});
+async function requestView(id: string) {
+  const [r] = await (await db()).query('select r.*, s.name as service, s.unit, s.accepts_credits, p.name as provider, p.payout, r.expires_at < now() as expired from payment_requests r join services s on s.id = r.service_id join providers p on p.id = s.provider_id where r.id = $1', [id]);
+  if (!r) throw notFound('That payment request');
+  return { id: r.id, serviceId: r.service_id, service: r.service, provider: r.provider, payee: getAddress(r.payout), quantity: Number(r.quantity), unit: r.unit, amount: r.amount, memo: r.memo, status: r.status === 'open' && r.expired ? 'expired' : r.status, acceptsCredits: r.accepts_credits, paymentId: r.payment_id, expiresAt: r.expires_at, createdAt: r.created_at, network: `eip155:${env().network.id}`, asset: (await getContracts()).usdc };
+}
+on('GET', '/payment-requests/:id', 'public', async (c) => ({ request: await requestView(c.params[0]) }));
+
+on('POST', '/refunds', 'provider', async (c) => {
+  const b = read(c, z.object({ paymentId: z.string().max(40), amount: amount.optional(), txHash: bytes32.optional(), reason: text(200).optional() }));
+  const provider = await providerOf(c.dev!), d = await db();
+  const [seen] = await d.query('select * from payments where id = $1 and payee = $2', [b.paymentId, provider.payout]);
+  if (!seen) throw notFound('That payment');
+  if (seen.rail === 'account') {
+    // The money has left Rovix, so a refund is a USDC transfer the provider makes. We confirm it.
+    if (!b.txHash) throw new ApiError(400, 'transfer_required', `Send the USDC back to ${getAddress(seen.account)}, then submit the transaction hash.`);
+    const r = await pub().getTransactionReceipt({ hash: b.txHash as Hex }).catch(() => null);
+    const sent = r?.status === 'success' ? (parseEventLogs({ abi: parseAbi(['event Transfer(address indexed from, address indexed to, uint256 value)']), logs: r.logs.filter((l) => lower(l.address) === lower(usdcCache!)), eventName: 'Transfer' }) as any[]).filter((e) => lower(e.args.from) === provider.payout && lower(e.args.to) === seen.account).reduce((s, e) => s + BigInt(e.args.value), 0n) : 0n;
+    if (sent === 0n) throw new ApiError(400, 'transfer_not_found', 'That transaction does not send USDC from your payout address to the customer account.');
+    b.amount = sent.toString();
+  }
+  const refund = await d.tx(async (q) => {
+    const [p] = await q('select * from payments where id = $1 for update', [seen.id]);
+    if (!['settled', 'accepted'].includes(p.status)) throw new ApiError(409, 'not_refundable', 'Only completed payments can be refunded.');
+    const value: bigint = b.amount ? BigInt(b.amount) : BigInt(p.amount) - BigInt(p.refunded);
+    if (value <= 0n || value > p.amount - p.refunded) throw new ApiError(400, 'refund_too_large', 'The refund is more than what is left of this payment.');
+    let fee: bigint = 0n;
+    if (p.rail === 'credits') {
+      const [v] = await q('select * from vouchers where account = $1 and signer = $2 and payee = $3 for update', [p.account, p.signer, p.payee]);
+      if (p.status !== 'accepted' || v.due_amount - v.claimed_amount < value) throw new ApiError(409, 'already_collected', 'You have already collected this payment, so it cannot be returned as credits.');
+      fee = (BigInt(p.fee) * value) / BigInt(p.amount);
+      const openFee = BigInt(v.due_fee) - BigInt(v.claimed_fee); if (fee > openFee) fee = openFee;
+      await q('update vouchers set due_amount = due_amount - $4, due_fee = due_fee - $5, updated_at = now() where account = $1 and signer = $2 and payee = $3', [p.account, p.signer, p.payee, value, fee]);
+      const [first] = await q("select id from ledger_entries where payment_id = $1 and type = 'payment_accepted'", [p.id]), to = L.agentCredits(p.account, p.signer);
+      await post(q, { type: 'refund', account: p.account, agentId: p.agent_id, paymentId: p.id, reverses: first?.id, memo: b.reason, moves: [[L.owed(p.payee), to, value], [L.accrued, to, fee]] });
+    }
+    const all = p.refunded + value === p.amount;
+    await q('update payments set refunded = refunded + $2, status = case when $3 then \'refunded\' else status end where id = $1', [p.id, value, all]);
+    const [r] = await q('insert into refunds (id, payment_id, amount, fee, tx_hash, reason) values ($1,$2,$3,$4,$5,$6) on conflict (tx_hash) do nothing returning *', [newId('ref'), p.id, value, fee, b.txHash ?? null, b.reason ?? null]);
+    if (!r) throw new ApiError(409, 'transfer_already_used', 'That transaction was already used for a refund.');
+    return r;
+  });
+  return { refund: { id: refund.id, paymentId: refund.payment_id, amount: refund.amount, fee: refund.fee, txHash: refund.tx_hash } };
+});
+let usdcCache: string | undefined;
+
+// ------------------------------------------------------------------ settings
+
+on('GET', '/api-keys', 'session', async (c) => ({ keys: (await (await db()).query('select id, name, hint, scopes, created_at as "createdAt", last_used_at as "lastUsedAt" from api_keys where developer_id = $1 and revoked_at is null order by created_at desc', [c.dev!.id])) }));
+on('POST', '/api-keys', 'session', async (c) => {
+  const b = read(c, z.object({ name: text(40).min(1, 'Name this key.'), scopes: z.array(z.enum(['read', 'provider'])).min(1, 'Choose at least one permission.') }));
+  return createApiKey(c.dev!, b.name, [...new Set(b.scopes)]);
+});
+on('DELETE', '/api-keys/:id', 'session', async (c) => {
+  const d = await db(), [k] = await d.query('update api_keys set revoked_at = now() where id = $1 and developer_id = $2 and revoked_at is null returning id', [c.params[0], c.dev!.id]);
+  if (!k) throw notFound('That API key');
+  await audit(d.query, c.dev!.id, c.dev!.wallet, 'api_key_revoked', { id: k.id });
+  return { ok: true };
+});
+on('GET', '/audit', 'session', async (c) => ({ events: await (await db()).query('select action, detail, created_at as "createdAt" from audit_log where developer_id = $1 order by id desc limit 50', [c.dev!.id]) }));
+on('POST', '/sessions/end-all', 'session', async (c) => { await (await db()).query('delete from sessions where developer_id = $1', [c.dev!.id]); c.cookies.push(`${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`); return { ok: true }; });
+on('GET', '/assets', 'public', async () => ({ assets: STOCKS, active: !!env().converter && env().network.id === 8453, converter: env().converter }));
+
+// ------------------------------------------------------------------ dispatch
+
+const cookie = (req: Request) => req.headers.get('cookie')?.split(/;\s*/).find((x) => x.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
+
+export async function handle(req: Request): Promise<Response> {
+  const u = new URL(req.url), parts = u.pathname.replace(/^\/api\/v1\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  try {
+    const hits = routes.filter((r) => r.parts.length === parts.length && r.parts.every((p, i) => p.startsWith(':') || p === parts[i]));
+    // Exact paths win over ones with a parameter.
+    const r = hits.filter((x) => x.method === req.method).sort((a, b) => a.parts.filter((p) => p[0] === ':').length - b.parts.filter((p) => p[0] === ':').length)[0];
+    if (!r) throw hits.length ? new ApiError(405, 'method_not_allowed', `Use ${hits.map((h) => h.method).join(' or ')} here.`) : new ApiError(404, 'unknown_endpoint', 'There is no endpoint at this path.');
+    const host = req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? u.host, proto = req.headers.get('x-forwarded-proto')?.split(',')[0] ?? u.protocol.replace(':', '');
+    const c: Ctx = { req, url: u, params: parts.filter((_, i) => r.parts[i].startsWith(':')), body: req.method === 'GET' ? '' : await limited(req), ip: req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? 'local', origin: `${proto}://${host}`, cookies: [] };
+
+    if (parts[0] !== 'health') await rateLimit(`ip:${c.ip}`, 3000, 60);
+    if (parts[0] === 'auth') await rateLimit(`auth:${c.ip}`, 30, 60);
+    if (r.auth === 'agent') { c.agent = await signedAgent(req.headers, req.method, u.pathname + u.search, c.body); await rateLimit(`agent:${c.agent.id}`, 1200, 60); }
+    else if (r.auth !== 'public') {
+      const bearer = /^Bearer (rvx_\w+_[\w-]+)$/.exec(req.headers.get('authorization') ?? '')?.[1];
+      if (bearer) {
+        if (r.auth === 'session') throw new ApiError(403, 'sign_in_required', 'API keys cannot do this. Sign in with the owner wallet.');
+        c.dev = await keyDeveloper(bearer, r.auth);
+      } else {
+        const from = req.headers.get('origin');
+        if (req.method !== 'GET' && from && new URL(from).host !== host) throw new ApiError(403, 'wrong_origin', 'This request came from another site.');
+        c.dev = (await sessionDeveloper(cookie(req))) ?? undefined;
+        if (!c.dev) throw new ApiError(401, 'sign_in_required', 'Sign in with your wallet, or send an API key.');
+      }
+    }
+    if (parts[0] === 'refunds') usdcCache = (await getContracts()).usdc;
+    const out = await r.run(c);
+    const res = out instanceof Response ? out : json(out, req.method === 'POST' && ['payment-requests', 'api-keys'].includes(parts[0]) ? 201 : 200);
+    for (const k of c.cookies) res.headers.append('set-cookie', k);
+    return res;
+  } catch (e) {
+    if (e instanceof ApiError) return json({ error: { code: e.code, message: e.message, ...e.detail } }, e.status, e.status === 429 ? { 'retry-after': String(e.detail?.retryAfter ?? 60) } : {});
+    if (e instanceof NotReady || e instanceof NotDeployed) return json({ error: { code: 'not_set_up', message: 'This Rovix deployment is not connected yet.', missing: missingSetup() } }, 503);
+    const id = newId('err', 8);
+    console.error(id, req.method, u.pathname, e);
+    return json({ error: { code: 'internal_error', message: `Something went wrong on our side. Quote ${id} if it keeps happening.` } }, 500);
+  }
+}
+async function limited(req: Request) {
+  const t = await req.text();
+  if (t.length > 64_000) throw new ApiError(413, 'too_large', 'The request body is too large.');
+  return t;
+}

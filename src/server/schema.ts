@@ -1,0 +1,137 @@
+/**
+ * Database schema, applied in order on first use. Rules that protect money live in the
+ * database itself, so no code path can skip them:
+ *   - every ledger entry balances to zero
+ *   - no ledger account can pass zero into the wrong sign
+ *   - ledger entries can be added, never edited or deleted
+ */
+export const MIGRATIONS: string[] = [
+  /* 1 */ `
+  create table developers (
+    id text primary key, wallet text not null unique, created_at timestamptz not null default now()
+  );
+  create table accounts (
+    address text primary key, developer_id text not null unique references developers(id), owner text not null,
+    frozen boolean not null default false, hold text, opened_block bigint not null, opened_tx text not null,
+    reconciled_at timestamptz, created_at timestamptz not null default now()
+  );
+  create table agents (
+    id text primary key, account text not null references accounts(address), chain_id_num bigint not null, signer text not null,
+    name text not null, purpose text not null default '', status text not null default 'active' check (status in ('active','suspended','disabled')),
+    held boolean not null default false, per_payment bigint not null default 0, daily bigint not null default 0, monthly bigint not null default 0,
+    approved_only boolean not null default false, categories text[], created_at timestamptz not null default now(),
+    unique (account, chain_id_num)
+  );
+  create index on agents (signer);
+  create table agent_payees (agent_id text not null references agents(id), address text not null, label text, primary key (agent_id, address));
+
+  create table ledger_accounts (
+    id text primary key, side text not null check (side in ('debit','credit')), owner text, balance bigint not null default 0,
+    constraint never_past_zero check (case when side = 'debit' then balance >= 0 else balance <= 0 end)
+  );
+  create index on ledger_accounts (owner);
+  create table ledger_entries (
+    id bigint generated always as identity primary key, type text not null, account text, agent_id text, payment_id text,
+    tx_hash text, memo text, reverses bigint references ledger_entries(id), created_at timestamptz not null default now()
+  );
+  create index on ledger_entries (account, id desc);
+  create index on ledger_entries (payment_id);
+  create table ledger_lines (
+    entry_id bigint not null references ledger_entries(id), ledger_account text not null references ledger_accounts(id),
+    amount bigint not null check (amount <> 0), primary key (entry_id, ledger_account)
+  );
+  create index on ledger_lines (ledger_account);
+
+  create function ledger_apply() returns trigger language plpgsql as $$
+  begin update ledger_accounts set balance = balance + new.amount where id = new.ledger_account; return new; end $$;
+  create trigger ledger_apply after insert on ledger_lines for each row execute function ledger_apply();
+
+  create function ledger_balanced() returns trigger language plpgsql as $$
+  begin
+    if (select sum(amount) from ledger_lines where entry_id = new.entry_id) <> 0 then raise exception 'ledger entry % does not balance', new.entry_id; end if;
+    return null;
+  end $$;
+  create constraint trigger ledger_balanced after insert on ledger_lines deferrable initially deferred for each row execute function ledger_balanced();
+
+  create function ledger_append_only() returns trigger language plpgsql as $$ begin raise exception 'the ledger is append only'; end $$;
+  create trigger no_edit before update or delete on ledger_entries for each row execute function ledger_append_only();
+  create trigger no_edit before update or delete on ledger_lines for each row execute function ledger_append_only();
+  create trigger no_truncate before truncate on ledger_entries for each statement execute function ledger_append_only();
+  create trigger no_truncate before truncate on ledger_lines for each statement execute function ledger_append_only();
+
+  create table chain_state (key text primary key, value bigint not null);
+  create table chain_events (
+    tx_hash text not null, log_index int not null, block bigint not null, address text not null, name text not null, args jsonb not null,
+    primary key (tx_hash, log_index)
+  );
+
+  create table providers (
+    id text primary key, developer_id text not null unique references developers(id), name text not null, website text, payout text not null,
+    created_at timestamptz not null default now()
+  );
+  create index on providers (payout);
+  create table services (
+    id text primary key, provider_id text not null references providers(id), name text not null, description text not null default '',
+    category text not null, url text, pricing text not null check (pricing in ('fixed','metered')), unit_price bigint not null check (unit_price > 0),
+    unit text not null default 'request', accepts_credits boolean not null default true, listed boolean not null default true,
+    active boolean not null default true, created_at timestamptz not null default now()
+  );
+  create table payment_requests (
+    id text primary key, service_id text not null references services(id), quantity numeric(38,6) not null default 1, amount bigint not null check (amount > 0),
+    memo text, status text not null default 'open' check (status in ('open','paid')), payment_id text, expires_at timestamptz not null, created_at timestamptz not null default now()
+  );
+
+  create table payments (
+    id text primary key, rail text not null check (rail in ('account','credits')), account text not null references accounts(address), agent_id text not null references agents(id),
+    signer text not null, payee text not null, service_id text references services(id), request_id text references payment_requests(id), category text,
+    amount bigint not null check (amount > 0), fee bigint not null check (fee >= 0), max_fee bigint not null, nonce numeric(78,0), deadline bigint, ref text not null, signature text,
+    status text not null check (status in ('authorized','submitted','settled','accepted','failed','refunded')), direct boolean not null default false,
+    failure_code text, failure text, tx_hash text, idempotency_key text, refunded bigint not null default 0,
+    created_at timestamptz not null default now(), settled_at timestamptz
+  );
+  create unique index payments_nonce on payments (agent_id, nonce) where nonce is not null;
+  create unique index payments_idem on payments (agent_id, idempotency_key) where idempotency_key is not null;
+  create index on payments (account, created_at desc);
+  create index on payments (agent_id, created_at);
+  create index on payments (payee, created_at desc);
+  create index on payments (status) where status in ('authorized','submitted','accepted');
+
+  create table vouchers (
+    account text not null, signer text not null, payee text not null, signed_amount bigint not null default 0, signed_fee bigint not null default 0,
+    signature text, due_amount bigint not null default 0, due_fee bigint not null default 0, claimed_amount bigint not null default 0, claimed_fee bigint not null default 0,
+    collect_requested boolean not null default false, updated_at timestamptz not null default now(), primary key (account, signer, payee)
+  );
+  create table credit_releases (account text not null, signer text not null, amount bigint not null, release_at timestamptz not null, primary key (account, signer));
+
+  create table settlement_txs (
+    hash text primary key, kind text not null, raw text not null, payload jsonb not null, status text not null default 'sent' check (status in ('sent','mined','dropped')),
+    created_at timestamptz not null default now()
+  );
+  create table receipts (
+    id text primary key, payment_id text not null unique references payments(id), data jsonb not null, hash text not null, batch int, position int,
+    consumed_at timestamptz, consumed_by text, created_at timestamptz not null default now()
+  );
+  create index on receipts (batch, position);
+  create table refunds (
+    id text primary key, payment_id text not null references payments(id), amount bigint not null, fee bigint not null default 0, tx_hash text unique, reason text, created_at timestamptz not null default now()
+  );
+
+  create table api_keys (
+    id text primary key, developer_id text not null references developers(id), name text not null, hint text not null, hash text not null unique,
+    scopes text[] not null, created_at timestamptz not null default now(), last_used_at timestamptz, revoked_at timestamptz
+  );
+  create table sessions (hash text primary key, developer_id text not null references developers(id), expires_at timestamptz not null, created_at timestamptz not null default now());
+  create table auth_nonces (nonce text primary key, expires_at timestamptz not null);
+  create table rate_limits (key text primary key, window_start bigint not null, hits int not null);
+  create table leases (name text primary key, holder text not null, until timestamptz not null);
+  create table audit_log (
+    id bigint generated always as identity primary key, developer_id text, actor text not null, action text not null, detail jsonb not null default '{}', created_at timestamptz not null default now()
+  );
+  create index on audit_log (developer_id, id desc);
+  create table reconciliations (
+    id bigint generated always as identity primary key, scope text not null, ok boolean not null, block bigint not null, detail jsonb not null, created_at timestamptz not null default now()
+  );
+  create index on reconciliations (scope, id desc);
+  create table token_snapshots (wallet text not null, taken_at timestamptz not null default now(), balance numeric(78,0) not null, primary key (wallet, taken_at));
+  `,
+];
