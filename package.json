@@ -1,0 +1,50 @@
+{
+  "name": "rovix",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent accounts, spending limits and settlement on Base.",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "contracts:build": "node scripts/compile.mjs",
+    "contracts:deploy": "node scripts/deploy.mjs",
+    "chain": "node node_modules/@foundry-rs/anvil/bin.mjs --chain-id 31337 --block-time 1",
+    "dev:local": "node scripts/dev-local.mjs",
+    "test": "vitest run",
+    "sdk:build": "npm run build --workspaces --if-present"
+  },
+  "dependencies": {
+    "@base-org/account": "^2.6.0",
+    "@electric-sql/pglite": "^0.6.4",
+    "next": "^16.5.3",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "viem": "^2.58.15",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@foundry-rs/anvil": "^1.7.1",
+    "@openzeppelin/contracts": "^5.6.1",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "playwright-core": "^1.66.1",
+    "solc": "^0.8.30",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
