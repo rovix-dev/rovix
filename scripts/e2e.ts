@@ -1,0 +1,118 @@
+// Drives the built site in a real browser against a local chain. Usage: npm run test:e2e
+import { spawn } from 'node:child_process';
+import { mkdirSync, rmSync } from 'node:fs';
+import { chromium, type Page } from 'playwright-core';
+import AxeBuilder from '@axe-core/playwright';
+import { createWalletClient, http, toHex, numberToHex } from 'viem';
+import { Rovix, RovixProvider } from '../packages/sdk/src/index';
+import { startChain, deployProtocol, usd, user, TestUSDC } from '../tests/chain';
+
+const PORT = 3222, URL_ = `http://localhost:${PORT}`, OUT = process.env.E2E_OUT ?? '/tmp/rovix-e2e';
+rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
+const c = await startChain({ port: 8545, blockTime: 1 }), d = await deployProtocol(c), owner = user(2), seller = user(3);
+await c.write(d.admin, d.usdc, TestUSDC.abi, 'mint', [owner.address, usd(5000)]);
+rmSync('/tmp/rovix-e2e-db', { recursive: true, force: true });
+const web = spawn('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(PORT)], { env: { ...process.env, NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_EMBEDDED_DB: '/tmp/rovix-e2e-db', DATABASE_URL: process.env.TEST_DATABASE_URL ?? '', ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), CRON_SECRET: 's3cret' } as any, stdio: ['ignore', 'inherit', 'inherit'] });
+const problems: string[] = [], ok = (m: string) => console.log('  ok', m), fail = (m: string) => { problems.push(m); console.log('  XX', m); };
+const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const finish = async () => { await browser.close(); web.kill(); c.stop(); };
+
+async function context(who: typeof owner | null, viewport = { width: 1440, height: 900 }) {
+  const ctx = await browser.newContext({ viewport, hasTouch: viewport.width < 900, isMobile: viewport.width < 900, permissions: ['clipboard-read', 'clipboard-write'] });
+  if (who) {
+    const w = createWalletClient({ account: who, chain: c.chain, transport: http(c.rpcUrl) });
+    await ctx.exposeFunction('__wallet', async (m: string, p: any[]) => {
+      if (m === 'eth_accounts' || m === 'eth_requestAccounts') return [who.address];
+      if (m === 'eth_chainId') return numberToHex(31337);
+      if (m === 'personal_sign') return who.signMessage({ message: { raw: p[0] } });
+      if (m === 'eth_sendTransaction') return w.sendTransaction({ to: p[0].to, data: p[0].data, value: p[0].value ? BigInt(p[0].value) : undefined } as any);
+      return c.pub.request({ method: m, params: p } as any);
+    });
+    // Plain text, because the TypeScript runner adds helpers the page does not have.
+    await ctx.addInitScript({ content: 'window.ethereum = { request: (a) => window.__wallet(a.method, a.params || []), on() {}, removeListener() {} };' });
+  }
+  const page = await ctx.newPage();
+  page.on('console', (m) => { if (m.type() === 'error' && !/401 \(|status of 404/.test(m.text())) fail(`console on ${page.url()}: ${m.text().slice(0, 240)}`); });
+  page.on('pageerror', (e) => fail(`page error on ${page.url()}: ${e.message}`));
+  return page;
+}
+async function look(page: Page, name: string, full = true) {
+  await page.waitForTimeout(350);
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  if (wide > 1) fail(`${name}: page scrolls sideways by ${wide}px`);
+  const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']).analyze();
+  for (const v of axe.violations) fail(`${name}: accessibility ${v.id} (${v.nodes.length}) ${v.nodes[0].target} ${v.nodes[0].failureSummary?.split('\n')[1]?.trim().slice(0, 180) ?? ''}`);
+  await page.screenshot({ path: `${OUT}/${name}.png`, fullPage: full });
+}
+
+try {
+  for (let i = 0; i < 60; i++) { try { if ((await fetch(`${URL_}/api/v1/health`)).ok) break; } catch {} await new Promise((r) => setTimeout(r, 300)); }
+  console.log('Console'); const page = await context(owner), dlg = page.getByRole('dialog'), done = (t: string | RegExp) => page.getByRole('status').getByText(t).waitFor({ timeout: 30_000 });
+  await page.goto(`${URL_}/app`); await page.getByRole('heading', { name: 'Your wallet owns the account' }).waitFor(); await look(page, 'c1-connect');
+  await page.getByRole('button', { name: 'Wallet in this browser' }).click(); await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('heading', { name: 'Open your account' }).waitFor(); await look(page, 'c2-open'); await page.getByRole('button', { name: 'Open account' }).click();
+  await page.getByRole('heading', { name: 'Add some USDC, then an agent' }).waitFor({ timeout: 30_000 }); ok('signed in and opened an account'); await look(page, 'c3-empty');
+
+  await page.getByRole('link', { name: 'Add USDC' }).click(); await page.getByRole('button', { name: 'Add USDC' }).click(); await dlg.getByLabel('Amount').fill('9999'); await dlg.getByText('The most you can use here').waitFor(); await dlg.getByLabel('Amount').fill('500'); await look(page, 'c4-add', false);
+  await dlg.getByRole('button', { name: 'Add $500.00' }).click(); await done('$500.00 added'); ok('added USDC');
+
+  const agents: Record<string, Record<string, string>> = {};
+  const addAgent = async (name: string, per: string, day: string, month: string, share: string, shot?: boolean) => {
+    await page.goto(`${URL_}/app`); await page.getByRole('button', { name: /Add an agent/ }).click();
+    await dlg.getByRole('button', { name: 'Next' }).click(); await dlg.getByText('Give the agent a name.').waitFor();
+    await dlg.getByLabel('Name').fill(name); await dlg.getByLabel('What it is for').fill('Finds and reads papers'); await dlg.getByRole('button', { name: 'Next' }).click();
+    await dlg.getByLabel('One payment', { exact: true }).fill(per); await dlg.getByLabel('One day', { exact: true }).fill(day); await dlg.getByLabel('30 days', { exact: true }).fill(month); await dlg.getByLabel('Set aside for this agent').fill(share); if (shot) await look(page, 'c5-limits', false);
+    await dlg.getByRole('button', { name: 'Next' }).click(); if (shot) await look(page, 'c6-key', false);
+    const env = await dlg.locator('pre').innerText(); agents[name] = Object.fromEntries(env.split('\n').map((l) => l.split(/=(.*)/s).slice(0, 2)));
+    await dlg.getByLabel('I have saved the key').check(); await dlg.getByRole('button', { name: 'Create agent' }).click(); await page.getByRole('link', { name, exact: true }).waitFor({ timeout: 30_000 });
+  };
+  await addAgent('Research', '10', '40', '300', '120', true); await addAgent('Coding', '25', '80', '600', '180'); await addAgent('Market data', '2', '10', '100', '45'); ok('created three agents');
+
+  console.log('Seller'); const shop = await context(seller), sd = shop.getByRole('dialog');
+  await shop.goto(`${URL_}/app`); await shop.getByRole('button', { name: 'Wallet in this browser' }).click(); await shop.getByRole('button', { name: 'Sign in' }).click(); await shop.getByRole('button', { name: 'Open account' }).click(); await shop.getByRole('heading', { name: 'Add some USDC, then an agent' }).waitFor({ timeout: 30_000 });
+  await shop.goto(`${URL_}/app/selling`); await shop.getByRole('button', { name: 'Start selling' }).click(); await sd.getByLabel('Name').fill('Paper Search'); await sd.getByRole('button', { name: 'Save profile' }).click();
+  await shop.getByRole('button', { name: 'Add a service' }).click(); await sd.getByLabel('Name').fill('Paper search'); await sd.getByLabel('Type').selectOption('research'); await sd.getByLabel('Price', { exact: true }).fill('0.05'); await sd.getByRole('button', { name: 'Save service' }).click(); await shop.getByRole('button', { name: 'Copy ID' }).click();
+  const serviceId = await shop.evaluate(() => navigator.clipboard.readText());
+  await shop.goto(`${URL_}/app/settings`); await shop.getByRole('button', { name: 'Create a key' }).click(); await sd.getByLabel('Name').fill('server'); await sd.getByLabel(/Act as your provider/).check(); await sd.getByRole('button', { name: 'Create key' }).click(); const apiKey = await sd.locator('pre').innerText(); ok('set up a service and an API key');
+
+  console.log('Agent over HTTP'); const agent = Rovix.fromEnv(agents.Research), provider = new RovixProvider({ apiKey, serviceId, apiUrl: URL_ });
+  const paid = await agent.pay({ requestId: (await provider.createRequest()).id }); if (paid.status !== 'settled') fail(`payment is ${paid.status}`); await agent.pay({ payee: user(5).address, amount: usd(7.5) }); await Rovix.fromEnv(agents.Coding).pay({ payee: user(6).address, amount: usd(19.2) });
+  await agent.pay({ payee: user(5).address, amount: usd(11) }).then(() => fail('an over-limit payment went through'), (e) => e.code === 'over_payment_limit' ? ok('refused a payment over the limit') : fail(e.message)); ok('paid a service and an address');
+
+  await page.goto(`${URL_}/app/credits`); await page.getByRole('button', { name: 'Buy credits' }).click(); await dlg.getByLabel('Amount').fill('30'); await dlg.getByRole('button', { name: 'Buy credits' }).click(); await done('Credits bought');
+  await page.getByRole('button', { name: 'Give to an agent' }).click(); await dlg.getByLabel('Amount').fill('20'); await dlg.getByRole('button', { name: 'Give credits' }).click(); await done('Research has the credits');
+  for (let i = 0; i < 12; i++) await agent.pay({ requestId: (await provider.createRequest()).id }); ok('bought credits and made 12 credit payments');
+  await page.getByRole('button', { name: 'Redeem for USDC' }).click(); await dlg.getByLabel('Amount').fill('5'); await dlg.getByText('$4.90').waitFor(); await dlg.getByRole('button', { name: 'Redeem credits' }).click(); await done('USDC is back in your account'); await look(page, 'c7-credits');
+  await shop.goto(`${URL_}/app/selling`); await shop.getByRole('button', { name: /Collect .* now/ }).click(); await shop.getByRole('status').getByText('Collected to your payout address').waitFor({ timeout: 30_000 }); await look(shop, 'c8-selling'); ok('seller collected');
+
+  await page.goto(`${URL_}/app`); await page.getByRole('link', { name: 'Coding', exact: true }).waitFor(); await page.locator('.chan', { hasText: 'Market data' }).getByRole('button', { name: 'Hold' }).click(); await done('Market data is on hold');
+  await Rovix.fromEnv(agents['Market data']).pay({ payee: user(5).address, amount: usd(1) }).then(() => fail('a held agent paid'), (e) => e.code === 'agent_suspended' ? ok('hold stops payments at once') : fail(e.message)); await page.waitForTimeout(5200); await look(page, 'c9-desk');
+  await page.getByRole('link', { name: 'Research', exact: true }).click(); await page.getByRole('heading', { name: 'Limits' }).waitFor(); await page.getByLabel('One payment', { exact: true }).fill('500'); await page.getByText('One payment cannot be more than one day.').waitFor(); await page.getByLabel('One payment', { exact: true }).fill('12'); await page.getByLabel('Only pay addresses I approve').check(); await page.getByLabel('Approved addresses').fill(seller.address); await look(page, 'c10-agent');
+  await page.getByRole('button', { name: 'Save limits' }).click(); await done('Limits updated');
+  await agent.pay({ payee: user(5).address, amount: usd(1) }).then(() => fail('an unapproved payee was paid'), (e) => e.code === 'payee_not_approved' ? ok('new limits apply at once') : fail(e.message));
+  await page.getByRole('button', { name: 'Suspend' }).click(); await done('Research is suspended'); await page.getByRole('button', { name: 'Resume' }).click(); await done('Research can spend again');
+  await page.getByRole('button', { name: 'Move to another agent' }).click(); await dlg.getByLabel('Amount').fill('10'); await dlg.getByRole('button', { name: 'Move money' }).click(); await done(/\$10.00 moved/); ok('suspended, resumed and moved money');
+
+  await page.goto(`${URL_}/app/payments`); await page.locator('.pays button').first().click(); await dlg.getByText('In the ledger').waitFor(); await look(page, 'c11-payment', false); await dlg.getByRole('link', { name: 'Open receipt' }).click(); await page.getByText('Yes, checked in your browser').waitFor(); await look(page, 'c12-receipt'); ok('receipt verifies in the browser');
+  await page.goto(`${URL_}/app/payments`); await page.locator('.pays button').first().waitFor(); await page.getByLabel('Status').selectOption('failed'); await page.getByText('Nothing matches').waitFor(); await page.getByLabel('Status').selectOption(''); await look(page, 'c13-payments');
+  await page.goto(`${URL_}/app/money`); await page.getByRole('button', { name: 'Withdraw' }).click(); await dlg.getByLabel('Amount').fill('25'); await dlg.getByRole('button', { name: 'Withdraw $25.00' }).click(); await done('$25.00 withdrawn'); await page.waitForTimeout(5200); await look(page, 'c14-money'); ok('withdrew');
+  await page.goto(`${URL_}/app/settings`); await page.getByText('Everything matched').waitFor({ timeout: 30_000 }); await look(page, 'c15-settings'); ok('books match the chain');
+  const cron = await fetch(`${URL_}/api/cron`), cron2 = await fetch(`${URL_}/api/cron`, { headers: { authorization: 'Bearer s3cret' } }); if (cron.status !== 401 || !cron2.ok) fail('cron auth'); else ok(`jobs ${JSON.stringify(await cron2.json())}`);
+
+  console.log('Phone and tablet'); const state = await page.context().storageState();
+  for (const [name, w, h] of [['phone', 390, 844], ['small', 320, 640], ['tablet', 820, 1180], ['landscape', 844, 390]] as const) {
+    const p = await context(owner, { width: w, height: h }); await p.context().addCookies(state.cookies);
+    for (const v of ['', 'payments', 'money', 'credits', 'settings']) { await p.goto(`${URL_}/app/${v}`); await p.locator('.con-main h1').first().waitFor(); await p.waitForTimeout(600); await look(p, `${name}-app-${v || 'desk'}`); }
+    if (w < 900) { await p.goto(`${URL_}/app`); await p.locator('.chan').first().waitFor(); await p.getByRole('button', { name: 'Desk' }).click(); await p.getByRole('dialog').getByRole('link', { name: 'Money' }).click(); await p.getByRole('heading', { name: 'Money' }).waitFor(); await p.goto(`${URL_}/app`); await p.getByRole('button', { name: 'Add an agent' }).click(); await p.getByRole('dialog', { name: 'Add an agent' }).getByLabel('Name').fill('X'); await p.getByRole('button', { name: 'Next' }).click(); await look(p, `${name}-app-limits`, false); }
+    await p.context().close();
+  }
+  console.log('Website'); const links = new Set<string>();
+  for (const [name, w, h] of [['desktop', 1440, 900], ['wide', 1920, 1080], ['tablet', 820, 1180], ['phone', 390, 844], ['small', 320, 640], ['landscape', 844, 390]] as const) {
+    const p = await context(null, { width: w, height: h });
+    for (const v of ['', 'product', 'developers', 'token', 'docs', 'docs/api', 'docs/getting-started', 'legal/terms', 'legal/privacy', 'nowhere']) { await p.goto(`${URL_}/${v}`); await p.waitForTimeout(v ? 250 : 2300); await look(p, `${name}-${v.replace('/', '-') || 'home'}`); if (name === 'desktop') for (const h of await p.locator('a[href]').evaluateAll((a) => a.map((x) => (x as HTMLAnchorElement).href))) links.add(h.split('#')[0]); }
+    await p.context().close();
+  }
+  for (const l of links) if (l.startsWith(URL_) && !l.endsWith('/nowhere')) { const r = await fetch(l); if (!r.ok) fail(`broken link ${l} (${r.status})`); } ok(`${[...links].filter((l) => l.startsWith(URL_)).length} internal links work`);
+  console.log('external links:', [...links].filter((l) => !l.startsWith(URL_)).join(' '));
+} catch (e) { fail(`stopped: ${(e as Error).message}`); for (const x of browser.contexts()) for (const p of x.pages()) await p.screenshot({ path: `${OUT}/stopped-${problems.length}.png` }).catch(() => {}); }
+await finish(); console.log(problems.length ? `\n${problems.length} problems\n${[...new Set(problems)].join('\n')}` : '\nEverything passed'); process.exit(problems.length ? 1 : 0);

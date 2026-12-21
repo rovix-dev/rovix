@@ -13,19 +13,22 @@
   ],
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "node scripts/build-packages.mjs && next build",
     "start": "next start",
+    "test:setup": "tsx scripts/e2e-setup.ts",
     "typecheck": "tsc --noEmit",
     "contracts:build": "node scripts/compile.mjs",
     "contracts:deploy": "tsx scripts/deploy.mjs",
     "chain": "node node_modules/@foundry-rs/anvil/bin.mjs --chain-id 31337 --block-time 1",
     "dev:local": "tsx scripts/dev-local.ts",
     "test": "vitest run",
+    "test:e2e": "NEXT_PUBLIC_ROVIX_CHAIN=31337 NEXT_PUBLIC_ROVIX_LOCAL_RPC=http://127.0.0.1:8545 next build && NEXT_PUBLIC_ROVIX_CHAIN=31337 tsx scripts/e2e.ts",
     "packages:build": "node scripts/build-packages.mjs"
   },
   "dependencies": {
     "@base-org/account": "^2.6.0",
     "@electric-sql/pglite": "^0.6.4",
+    "@walletconnect/ethereum-provider": "^2.26.2",
     "next": "^16.5.3",
     "pg": "^8.23.1",
     "react": "^19.3.1",
@@ -48,5 +51,8 @@
     "tsx": "^4.23.16",
     "typescript": "^5.9.3",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "semver@7": "^7.8.6"
   }
 }
