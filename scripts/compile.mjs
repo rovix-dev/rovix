@@ -4,7 +4,7 @@ import { join, relative } from 'node:path';
 import { createRequire } from 'node:module';
 const solc = createRequire(import.meta.url)('solc');
 const root = new URL('..', import.meta.url).pathname;
-const walk = (d) => readdirSync(d).flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : p.endsWith('.sol') ? [p] : []; });
+const walk = (d) => readdirSync(d).sort().flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : p.endsWith('.sol') ? [p] : []; });
 const sources = Object.fromEntries([...walk(join(root, 'contracts/src')), ...walk(join(root, 'contracts/test'))].map((p) => [relative(root, p), { content: readFileSync(p, 'utf8') }]));
 const settings = { evmVersion: 'cancun', optimizer: { enabled: true, runs: 2000 }, metadata: { bytecodeHash: 'none' }, outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object'] } } };
 const input = { language: 'Solidity', sources, settings };
@@ -13,7 +13,7 @@ const problems = (out.errors ?? []).filter((e) => !(e.severity === 'warning' && 
 for (const e of problems) console.error(e.formattedMessage);
 if (problems.some((e) => e.severity === 'error')) process.exit(1);
 const app = {}, test = {};
-for (const [file, contracts] of Object.entries(out.contracts)) for (const [name, c] of Object.entries(contracts)) {
+for (const [file, contracts] of Object.entries(out.contracts).sort(([a], [b]) => (a < b ? -1 : 1))) for (const [name, c] of Object.entries(contracts)) {
   if (!c.evm.bytecode.object || !file.startsWith('contracts/')) continue;
   const size = c.evm.deployedBytecode.object.length / 2, init = c.evm.bytecode.object.length / 2;
   console.log(name.padEnd(20), 'runtime', String(size).padStart(6), ' init', String(init).padStart(6));
