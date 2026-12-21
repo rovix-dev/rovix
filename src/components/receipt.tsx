@@ -1,0 +1,29 @@
+'use client';
+import { useEffect, useState } from 'react';
+import { receiptLeaf, verifyProof, verifyReceipt, type Receipt } from '@rovix/sdk';
+import { formatUsd } from '@/lib/money';
+import { NETWORKS } from '@/lib/network';
+
+/** Checked in the visitor's own browser, rather than taking the server's word for it. */
+export function ReceiptView({ id }: { id: string }) {
+  const [r, setR] = useState<Receipt>(), [state, set] = useState({ error: '', signed: '', anchored: '' });
+  useEffect(() => {
+    (async () => {
+      try {
+        const [res, health] = await Promise.all([fetch(`/api/v1/receipts/${encodeURIComponent(id)}`), fetch('/api/v1/health').then((x) => x.json())]);
+        const data = await res.json();
+        if (!res.ok) return set((s) => ({ ...s, error: data.error?.code === 'not_found' ? 'There is no receipt with this ID.' : data.error?.message ?? 'The receipt could not be loaded.' }));
+        setR(data.receipt);
+        const signed = await verifyReceipt(data.receipt, health.receiptSigner);
+        set({ error: '', signed: signed ? 'Yes, checked in your browser' : 'No. Do not rely on this receipt', anchored: data.anchor ? (verifyProof(receiptLeaf(data.receipt.hash), data.anchor.proof, data.anchor.root) ? `Yes, in batch ${data.anchor.batch}` : 'The proof does not match') : 'Waiting for the next batch' });
+      } catch { set((s) => ({ ...s, error: 'The receipt could not be loaded. Check your connection and reload.' })); }
+    })();
+  }, [id]);
+  if (state.error) return <p className="lede" role="alert">{state.error}</p>;
+  const net = r && NETWORKS[r.chainId], wait = <span className="skel" />;
+  const rows: [string, React.ReactNode][] = [
+    ['Paid', r ? formatUsd(r.amount) : wait], ['Fee', r ? formatUsd(r.fee) : wait], ['To', r ? r.payee : wait], ['From account', r ? `${r.account}, agent ${r.agentId}` : wait], ['Paid with', r ? (r.rail === 'credits' ? 'Credits' : 'Account balance') : wait], ['Issued', r ? new Date(r.issuedAt * 1000).toLocaleString() : wait],
+    ['Network', net ? net.name : wait], ['Transaction', r ? (r.rail === 'credits' ? 'Settled with others when the provider collects' : net?.explorer ? <a href={`${net.explorer}/tx/${r.txHash}`}>{r.txHash}</a> : r.txHash) : wait], ['Signed by Rovix', state.signed || wait], ['Anchored on chain', state.anchored || wait], ['Receipt ID', id],
+  ];
+  return <table className="rows m-in" style={{ maxWidth: 820, tableLayout: 'fixed' }}><tbody>{rows.map(([k, v]) => <tr key={k}><th scope="row" style={{ width: '34%' }}>{k}</th><td className="m" style={{ overflowWrap: 'anywhere' }}>{v}</td></tr>)}</tbody></table>;
+}

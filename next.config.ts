@@ -1,0 +1,22 @@
+import type { NextConfig } from 'next';
+
+const dev = process.env.NODE_ENV !== 'production';
+const csp = [
+  "default-src 'self'", `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "font-src 'self'",
+  "connect-src 'self' https: wss: http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*", "frame-src 'self' https://keys.coinbase.com https://verify.walletconnect.com https://verify.walletconnect.org", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'", "object-src 'none'",
+].join('; ');
+
+export default {
+  poweredByHeader: false,
+  agentRules: false,
+  experimental: { agentUpgrade: false },
+  serverExternalPackages: ['@electric-sql/pglite', 'pg'],
+  headers: async () => [
+    { source: '/:path*', headers: [
+      { key: 'content-security-policy', value: csp }, { key: 'x-content-type-options', value: 'nosniff' }, { key: 'referrer-policy', value: 'strict-origin-when-cross-origin' },
+      { key: 'permissions-policy', value: 'camera=(), microphone=(), geolocation=()' }, { key: 'strict-transport-security', value: 'max-age=31536000; includeSubDomains' },
+      // The Base smart wallet opens in a popup and has to be able to answer back.
+      { key: 'cross-origin-opener-policy', value: 'same-origin-allow-popups' },
+    ] },
+  ],
+} satisfies NextConfig;
