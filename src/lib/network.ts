@@ -11,7 +11,7 @@ export interface Network {
 export const NETWORKS: Record<number, Network> = {
   8453: { id: 8453, name: 'Base', usdc: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', explorer: 'https://basescan.org', rpcUrl: base.rpcUrls.default.http[0], confirmations: 3, testnet: false, usdcName: 'USD Coin' },
   84532: { id: 84532, name: 'Base Sepolia', usdc: '0x036CbD53842c5426634e7929541eC2318f3dCF7e', explorer: 'https://sepolia.basescan.org', rpcUrl: baseSepolia.rpcUrls.default.http[0], confirmations: 2, testnet: true, usdcName: 'USDC' },
-  31337: { id: 31337, name: 'Local chain', usdc: null, explorer: null, rpcUrl: 'http://127.0.0.1:8545', confirmations: 0, testnet: true, usdcName: 'USDC' },
+  31337: { id: 31337, name: 'Local chain', usdc: (process.env.NEXT_PUBLIC_ROVIX_LOCAL_USDC as Address | undefined) ?? null, explorer: null, rpcUrl: 'http://127.0.0.1:8545', confirmations: 0, testnet: true, usdcName: 'USDC' },
 };
 
 export function networkFor(id: string | undefined): Network {

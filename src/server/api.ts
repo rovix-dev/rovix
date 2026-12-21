@@ -68,7 +68,7 @@ on('GET', '/health', 'public', async () => {
 
 let transparency: { at: number; value: unknown } | undefined;
 on('GET', '/transparency', 'public', async () => {
-  if (transparency && Date.now() - transparency.at < 15_000) return transparency.value;
+  if (transparency && Date.now() - transparency.at < 8_000) return transparency.value;
   const c = await getContracts(), d = await db();
   const rev = (functionName: any) => pub().readContract({ address: c.revenue, abi: RovixRevenueAbi, functionName }) as Promise<bigint>;
   const [backing, unsplit, buybackShare, liquidityShare, deducted, toBuyback, toLiquidity, batches] = await Promise.all([
@@ -122,7 +122,7 @@ on('GET', '/account', 'read', async (c) => {
 
 /** Called after the owner signs something in their wallet, and when the console opens. */
 on('POST', '/account/sync', 'session', async (c) => {
-  await rateLimit(`sync:${c.dev!.id}`, 40, 60);
+  await rateLimit(`sync:${c.dev!.id}`, 120, 60);
   const { txHash } = read(c, z.object({ txHash: z.string().refine((v) => isHash(v), 'This is not a transaction hash.').optional() }));
   let result;
   if (txHash) {
@@ -130,6 +130,7 @@ on('POST', '/account/sync', 'session', async (c) => {
     if (!r) throw new ApiError(504, 'not_confirmed', 'The network has not confirmed this transaction yet. It will show up here once it does.');
     if (r.status !== 'success') throw new ApiError(409, 'transaction_failed', 'The network rejected this transaction. Nothing changed.');
     result = await syncTo(r.blockNumber);
+    transparency = undefined; // The totals just changed.
   } else result = await sync();
   const [a] = await (await db()).query('select *, reconciled_at is null or reconciled_at < now() - interval \'60 seconds\' as due from accounts where developer_id = $1', [c.dev!.id]);
   const rec = a && (txHash || a.due) && result.behind < 50n ? await reconcileAccount(a.address) : null;

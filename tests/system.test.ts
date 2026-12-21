@@ -361,6 +361,19 @@ describe('keeping it honest', () => {
     expect((await call('PATCH', `/agents/${mine.agentId}`, { session: providerSession, body: { held: true } })).status).toBe(404);
   });
 
+  it('gives holders a lower fee only for tokens held a full day', async () => {
+    const { TestToken } = await import('../contracts/abi/test'), { feeBpsFor } = await import('@/server/fees');
+    const token = await c.deploy(d.admin, TestToken.abi, TestToken.bytecode, ['T', 'T']), wallet = user(14).address.toLowerCase(), q = (await db()).query;
+    Object.assign(process.env, { ROVIX_TOKEN_ADDRESS: token, ROVIX_FEE_TIERS: '1000:100,10000:50,100000:0' }); resetEnv();
+    const snap = (hours: number, whole: number) => q("insert into token_snapshots (wallet, taken_at, balance) values ($1, now() - make_interval(hours => $2), $3)", [wallet, hours, (BigInt(whole) * 10n ** 18n).toString()]);
+    await c.write(d.admin, token, TestToken.abi, 'mint', [user(14).address, 20_000n * 10n ** 18n]);
+    expect(await feeBpsFor(q, wallet)).toBe(150); // Bought just now.
+    await snap(25, 20_000); expect(await feeBpsFor(q, wallet)).toBe(50);
+    await snap(12, 1_500); expect(await feeBpsFor(q, wallet)).toBe(100); // Dipped during the day.
+    await snap(6, 0); expect(await feeBpsFor(q, wallet)).toBe(150);
+    delete process.env.ROVIX_TOKEN_ADDRESS; delete process.env.ROVIX_FEE_TIERS; resetEnv();
+  });
+
   it('moves everything to a new owner and signs the old one out', async () => {
     await own('transferOwnership', [user(13).address]);
     const r = await c.write(user(13), account, A, 'acceptOwnership'); void r;

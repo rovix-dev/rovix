@@ -10,6 +10,9 @@ export function parseUsd(input: string): bigint | null {
   return BigInt(m[1] ?? '0') * ONE + BigInt((m[2] ?? '').padEnd(6, '0'));
 }
 
+/** Whole cents, rounded down so it never shows more than there is. */
+export const formatCents = (v: bigint | string) => { const n = BigInt(v); return formatUsd((n / 10_000n) * 10_000n); };
+
 /** Two decimals normally, more only when the amount needs them. */
 export function formatUsd(v: bigint | string | number, opts: { sign?: boolean; symbol?: boolean } = {}): string {
   const n = BigInt(v), neg = n < 0n, a = neg ? -n : n;

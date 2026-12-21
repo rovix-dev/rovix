@@ -61,7 +61,7 @@ export const resetEnv = () => { cached = undefined; };
 export function missingSetup(): { name: string; what: string }[] {
   const e = env(), out: { name: string; what: string }[] = [];
   if (!e.protocol) out.push({ name: 'NEXT_PUBLIC_ROVIX_PROTOCOL', what: 'Address of the deployed Rovix protocol contract' });
-  if (!e.databaseUrl && process.env.NODE_ENV === 'production') out.push({ name: 'DATABASE_URL', what: 'Postgres database for the ledger' });
+  if (!e.databaseUrl && process.env.NODE_ENV === 'production' && !process.env.ROVIX_EMBEDDED_DB) out.push({ name: 'DATABASE_URL', what: 'Postgres database for the ledger' });
   if (!e.operatorKey) out.push({ name: 'ROVIX_OPERATOR_KEY', what: 'Key that submits signed payments and pays their gas' });
   return out;
 }

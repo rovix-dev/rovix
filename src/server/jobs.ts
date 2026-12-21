@@ -26,3 +26,15 @@ export async function runJobs() {
   });
   return out;
 }
+
+/**
+ * Run the jobs if nobody has for ten minutes. Called after ordinary API traffic, so a
+ * busy site keeps itself up to date even where the host only allows a daily schedule.
+ */
+export async function runJobsIfDue(minutes = 10) {
+  const d = await db();
+  const due = await d.query(
+    `insert into chain_state (key, value) values ('jobs_at', extract(epoch from now())::bigint)
+     on conflict (key) do update set value = excluded.value where chain_state.value < excluded.value - $1 returning 1`, [minutes * 60]);
+  if (due.length) await runJobs();
+}
