@@ -56,6 +56,16 @@ Credit fees are income when collected, not when promised.
 
 `src/server/sync.ts` reads events up to the confirmed head and applies each once. The cursor and the entries commit in one transaction. Reconciliation compares every balance with the contracts at that same block. A mismatch puts the account on hold.
 
+## Real-money safeguards for the operator
+
+Rovix pays the gas for account payments and credit collection, so both have floors.
+
+- Account payments start at $0.05 (`ROVIX_MIN_PAYMENT`). An account can make 200 payments under $0.20 a day. Smaller or more frequent payments use credits.
+- Credits are collected at $1, or at $0.05 after an hour or on request. When an owner takes credits back, everything owed is collected whatever its size.
+- Payments are simulated first, so one that would fail costs nothing.
+
+Log queries adapt to the provider. If the configured endpoint refuses a range, logs come from the public Base endpoint, and then in smaller ranges.
+
 ## Payment states
 
 ```
@@ -75,8 +85,7 @@ A settlement transaction is signed and stored before it is sent, so a crash at a
 | Account payments, credits, refunds, receipts, provider tools | Working |
 | Ledger, reconciliation, revenue reporting | Working |
 | API, SDK, MCP server, console, documentation | Working |
-| Base mainnet | Waiting for an independent security review |
-| NVDAc conversion | Contract tested with a stand-in router. Needs mainnet, pool depth and an eligibility review. No console screen yet |
+| NVDAc conversion | Contract tested with a stand-in router. Needs pool depth, an eligibility review and a console screen |
 | ANTc conversion | As above, plus a confirmed route. The market found is on Aerodrome, and the adapter is for Uniswap v3 |
 | Holder fee tiers | Tested. Needs a token and thresholds |
 | Buyback and burn | Contract tested with a stand-in router. Needs a token and a market |

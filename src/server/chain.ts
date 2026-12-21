@@ -18,6 +18,10 @@ export const chainOf = () => {
 export const pub = (): PublicClient =>
   (client ??= createPublicClient({ chain: chainOf(), transport: http(env().rpcUrl, { batch: { wait: 5, batchSize: 50 }, retryCount: 3, timeout: 15_000 }), pollingInterval: env().network.id === 31337 ? 100 : 1000, cacheTime: 0 }) as PublicClient);
 
+let shared: PublicClient | undefined;
+/** The network's public endpoint. Used for log queries when the configured one is too limited. */
+export const publicReader = (): PublicClient => (shared ??= createPublicClient({ chain: chainOf(), transport: http(env().network.rpcUrl, { retryCount: 5, retryDelay: 400, timeout: 15_000 }), cacheTime: 0 }) as PublicClient);
+
 export function protocolAddress(): Address {
   const p = env().protocol;
   if (!p) throw new NotDeployed();
@@ -39,6 +43,6 @@ export function getContracts(): Promise<Contracts> {
 
 export const operator = () => { const k = env().operatorKey; if (!k) throw new NotDeployed(); return privateKeyToAccount(k); };
 export const receiptSigner = () => { const k = env().receiptKey; if (!k) throw new NotDeployed(); return privateKeyToAccount(k); };
-export const resetChain = () => { client = undefined; contracts = undefined; };
+export const resetChain = () => { client = undefined; shared = undefined; contracts = undefined; };
 export const lower = (a: string) => a.toLowerCase() as Address;
 export type { Hex };

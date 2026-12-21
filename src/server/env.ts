@@ -12,6 +12,8 @@ export interface Env {
   cronSecret: string | null;
   confirmations: number;
   logRange: number;
+  /** Smallest payment worth its own transaction. Smaller ones go through credits. */
+  minPayment: bigint;
   token: { address: Address; tiers: { min: bigint; bps: number }[] } | null;
   converter: Address | null;
 }
@@ -51,6 +53,7 @@ export function env(): Env {
     cronSecret: process.env.CRON_SECRET?.trim() || null,
     confirmations: Number(process.env.ROVIX_CONFIRMATIONS ?? network.confirmations),
     logRange: Number(process.env.ROVIX_LOG_RANGE ?? 2000),
+    minPayment: BigInt(process.env.ROVIX_MIN_PAYMENT ?? 50_000),
     token: token && tiers.length ? { address: token, tiers } : null,
     converter: addr('NEXT_PUBLIC_ROVIX_CONVERTER'),
   });

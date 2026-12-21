@@ -17,7 +17,7 @@ try {
   await ctx.addInitScript({ content: 'window.ethereum = { request: (a) => window.__wallet(a.method, a.params || []), on() {}, removeListener() {} };' });
   const page = await ctx.newPage(); await page.goto('http://localhost:3223/app'); await page.getByRole('link', { name: 'Set up this site' }).click();
   await page.getByRole('button', { name: 'Wallet in this browser' }).click(); await page.getByRole('button', { name: 'Deploy contracts' }).click(); await page.getByText('Deployed at').waitFor({ timeout: 30_000 });
-  await page.getByRole('button', { name: 'Send 0.005 ETH' }).click(); await page.getByText('It has 0.005 ETH.').waitFor({ timeout: 30_000 });
+  await page.getByRole('button', { name: 'Send 0.002 ETH' }).click(); await page.getByText('It has 0.002 ETH.').waitFor({ timeout: 30_000 });
   const vars = Object.fromEntries((await page.locator('pre').innerText()).split('\n').map((l) => l.split(/=(.*)/s).slice(0, 2))), protocol = vars.NEXT_PUBLIC_ROVIX_PROTOCOL as Address;
   const [money, boss] = await Promise.all([c.read<string>(protocol, RovixProtocolAbi, 'usdc'), c.read<string>(protocol, RovixProtocolAbi, 'owner')]);
   check('the setup page deploys working contracts', money.toLowerCase() === usdc.toLowerCase() && boss === admin.address);

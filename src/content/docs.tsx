@@ -11,9 +11,10 @@ const T = ({ head, rows }: { head: string[]; rows: ReactNode[][] }) => (
 
 export const DOCS: Doc[] = [
   { slug: 'getting-started', group: 'Start', title: 'Getting started', about: 'From nothing to an agent that pays for something.', body: <>
-    <p>You need a wallet with a little Base Sepolia ETH for gas, and some test USDC. Both are free from the <a href="https://docs.base.org/chain/network-faucets">Base faucets</a> and <a href="https://faucet.circle.com">Circle&rsquo;s faucet</a>.</p>
+    <p>You need a wallet with USDC on Base and a little ETH on Base for gas. A few cents of ETH covers all the steps below. Start with a small amount of USDC while you try it out.</p>
     <h2>Set up the account</h2>
-    <ol><li>Open the <Link href="/app">console</Link> and connect your wallet. Signing in is a message, so it costs nothing.</li><li>Choose <b>Open account</b> and confirm the transaction. This creates a contract that only your wallet controls.</li><li>Under <b>Money</b>, add test USDC. It shows up after a few seconds.</li><li>Choose <b>Add an agent</b>, set its limits and the amount to set aside, and confirm.</li><li>Save the agent&rsquo;s key when it is shown. Your browser makes it, Rovix never receives it, and it is shown once.</li></ol>
+    <ol><li>Open the <Link href="/app">console</Link>, choose your wallet and sign the message. Signing in costs nothing.</li><li>Choose <b>Open account</b> and confirm. This creates a contract that only your wallet controls.</li><li>Choose <b>Add USDC</b>. It shows up after a few seconds.</li><li>Choose <b>Add an agent</b>, set its limits and the amount to set aside, and confirm.</li><li>Save the agent&rsquo;s key when it is shown. Your browser makes it, Rovix never receives it, and it is shown once.</li></ol>
+    <p>The blue ball on the line at the top shows where you are. The Overview page always shows the next step.</p>
     <h2>Give it to your agent</h2>
     <Code label="Environment">{`ROVIX_ACCOUNT=0x...      # your account address, from the console
 ROVIX_AGENT_ID=1
@@ -24,10 +25,10 @@ ROVIX_API_URL=${SITE}`}</Code>
 const agent = Rovix.fromEnv()
 const { available, leftToday } = await agent.status()
 
-const payment = await agent.pay({ payee: '0x...', amount: 10_000n }) // $0.01
+const payment = await agent.pay({ payee: '0x...', amount: 50_000n }) // $0.05
 console.log(payment.status, payment.txHash)`}</Code>
-    <h2>Run it all on your machine</h2>
-    <p>This starts a local chain, deploys the contracts, creates test USDC and opens the site at port 3000. It needs Node 22 and nothing else.</p>
+    <h2 id="local">Run it all on your machine</h2>
+    <p>This starts a local chain, deploys the contracts, creates pretend USDC and opens the site at port 3000. It needs Node 22 and nothing else.</p>
     <Code label="Local setup">{`git clone https://github.com/rovix-dev/rovix
 cd rovix
 npm install
@@ -55,6 +56,7 @@ npm run dev:local`}</Code></> },
     <ol><li>The agent asks for a quote and gets the price, the fee and whether its limits allow it.</li><li>It signs the exact payment: payee, amount, highest fee, a one-time number and a deadline.</li><li>Rovix runs its checks with the agent locked, so two payments cannot spend the same money.</li><li>The total is held in the ledger.</li><li>Rovix submits the signed payment. The contract checks everything again and transfers the USDC.</li><li>The ledger records it once the block is confirmed, and a receipt is issued.</li></ol>
     <h2>States</h2><T head={['State', 'Meaning']} rows={[[<code key="1">authorized</code>, 'Checked and held. Not sent yet.'], [<code key="2">submitted</code>, 'Sent to Base, waiting for confirmation.'], [<code key="3">settled</code>, 'Paid. For credits, the provider has collected it.'], [<code key="4">accepted</code>, 'Paid in credits. Final for the agent, waiting for the provider to collect.'], [<code key="5">failed</code>, 'Not paid. The held money went back to the agent.'], [<code key="6">refunded</code>, 'Returned in full by the provider.']]} />
     <h2>Retrying safely</h2><p>Send the same <code>idempotencyKey</code> and you get the first payment back instead of a second one. If a call times out, retry with the same key.</p>
+    <h2>Smallest payment</h2><p>Payments from the account start at $0.05, because each one is its own transaction and Rovix pays the gas. An account can make 200 payments under $0.20 a day. For anything smaller or more frequent, use <Link href="/docs/credits">credits</Link>, which go down to $0.000001.</p>
     <h2>Fees</h2><p>Up to 1.5% of the amount, on top of it. The contract refuses anything higher, and the agent signs the highest fee it will accept.</p></> },
   { slug: 'sdk', group: 'Pay', title: 'SDK', about: 'For agents written in TypeScript or JavaScript.', body: <>
     <Code label="Install">{`npm install ${SITE}/sdk/rovix-sdk.tgz`}</Code><p>The package is served from this site until it is published to npm. It runs on Node 20 or later, Bun, Deno and edge runtimes.</p>
@@ -70,7 +72,7 @@ try {
   { slug: 'http-402', group: 'Pay', title: 'HTTP 402', about: 'How Rovix works with the x402 standard.', body: <>
     <p>A paid service answers <code>402 Payment Required</code> with a <code>PAYMENT-REQUIRED</code> header. The agent pays and repeats the request with a <code>PAYMENT-SIGNATURE</code> header. The service answers with a <code>PAYMENT-RESPONSE</code> header. These are the header names from version 2 of <a href="https://github.com/x402-foundation/x402">x402</a>.</p>
     <h2>Services that use Rovix</h2><p>They offer a payment scheme called <code>rovix</code>, carrying a payment request ID. The agent sends back a receipt, which Rovix lets the service accept once. This scheme is ours. It is not part of the x402 standard.</p>
-    <h2>Services that do not</h2><p>Most x402 services use the <code>exact</code> scheme, which needs a signature from a plain wallet holding USDC. With <code>allowExact</code>, the agent draws the exact amount from the account to its own address, under all its limits, and signs from there.</p>
+    <h2>Services that do not</h2><p>Most x402 services use the <code>exact</code> scheme, which needs a signature from a plain wallet holding USDC. With <code>allowExact</code>, the agent draws what it needs from the account to its own address, under all its limits, and signs from there. Draws are at least $0.05. What is left over pays for the next one.</p>
     <p>Two things to know. The contract sees a payment to the agent itself, so approved-payee rules cannot see the final service. If you limit payees, the agent&rsquo;s own address has to be on the list for this to work. And if the service fails after the draw, the money stays at the agent&rsquo;s address.</p></> },
   { slug: 'mcp', group: 'Pay', title: 'MCP server', about: 'Give any MCP client a budget.', body: <>
     <Code label="MCP settings">{`{
@@ -97,7 +99,7 @@ export const POST = rovix.protect(
   async (req, receipt) => Response.json(await run(req)),
   (req) => ({ quantity: Number(new URL(req.url).searchParams.get('tokens')) }),
 )`}</Code><p>For Express, use <code>app.get(path, rovix.express(), handler)</code>. The receipt is on <code>req.rovix</code>.</p>
-    <h2>Getting paid</h2><p>Account payments arrive in your wallet when they settle. Credit payments add up, and Rovix collects them for you when a customer owes you $1, or after an hour, whenever the scheduled job runs. You can also choose <b>Collect now</b>.</p>
+    <h2>Getting paid</h2><p>Account payments arrive in your wallet when they settle. Credit payments add up, and Rovix collects them for you when a customer owes you $1, or $0.05 after an hour. This happens when the background job runs, which is every ten minutes or so on a busy site. You can also choose <b>Collect now</b> for anything from $0.05.</p>
     <p>Until you collect, you are relying on Rovix to submit the agent&rsquo;s signed total. If you would rather not, turn credits off for the service.</p>
     <h2>Refunds</h2><p>A credit payment you have not collected can be refunded with one call. For an account payment, send the USDC back to the customer&rsquo;s account from your payout address and submit the transaction hash. Rovix confirms it.</p>
     <h2>Not available yet</h2><p>Subscriptions and other recurring charges.</p></> },
@@ -116,7 +118,7 @@ const ok = await verifyReceipt(receipt, receiptSigner)`}</Code>
     <h2>Getting them back</h2><T head={['Credits redeemed', 'Fee (2%)', 'USDC you get']} rows={[['$100.00', '$2.00', '$98.00']]} />
     <p>Credits you gave to an agent take 24 hours to come back, so providers can collect what they have already earned. After that, redeem them at once.</p></> },
   { slug: 'tokenized-assets', group: 'Money', title: 'Tokenized stocks', about: 'Funding an account by selling stock tokens.', body: <>
-    <p>The conversion contract is written and tested. It is not active, because these tokens exist only on Base mainnet and Rovix is still on Base Sepolia.</p>
+    <p>The conversion contract is written and tested. It is not switched on yet.</p>
     <T head={['Token', 'Address on Base', 'Issuer']} rows={STOCKS.map((s) => [s.symbol, <code key="a">{s.address}</code>, 'Coinbase'])} />
     <p>Copies with the same ticker exist on Base, so Rovix only ever matches the address.</p>
     <h2>What we found when we checked</h2><ul><li>Coinbase offers them to eligible people in eligible places outside the United States.</li><li>Transfers go through issuer policies that can refuse an address, so a transfer can fail. A failed conversion moves nothing.</li><li>They trade around the clock, but the price can drift from the stock when the exchange is closed, and there may be little to trade against.</li><li>ANTc&rsquo;s main market we found is on Aerodrome. Our adapter uses Uniswap v3, so ANTc needs either a Uniswap pool with real depth or a second adapter.</li></ul>
@@ -132,14 +134,14 @@ const ok = await verifyReceipt(receipt, receiptSigner)`}</Code>
     <h2>Public</h2><T head={['Endpoint', 'Does']} rows={[[<code key="1">GET /health</code>, 'Network, contracts and status'], [<code key="2">GET /services</code>, 'Services open to agents'], [<code key="3">GET /payment-requests/:id</code>, 'What a request asks for'], [<code key="4">GET /receipts/:id</code>, 'A receipt and its proof'], [<code key="5">GET /transparency</code>, 'Revenue and reserves']]} />
     <h2>Limits</h2><p>1,200 requests a minute per agent and 3,000 per IP address. Over that you get <code>429</code> with a <code>Retry-After</code> header.</p></> },
   { slug: 'security', group: 'Reference', title: 'Security', about: 'Who holds what power, and what could go wrong.', body: <>
-    <p><b>The contracts have not had an independent security review.</b> They are tested, including with random sequences of actions, but that is not the same thing. Until a review is done, use Base Sepolia and test money only.</p>
+    <p>Rovix is built so that no single key, ours included, can take a customer&rsquo;s money. The contracts and the ledger are tested together on every change, including with random sequences of actions that check the money still adds up. Software can still fail, so keep in an account only what your agents need.</p>
     <h2>Roles</h2><T head={['Role', 'Can', 'Cannot']} rows={[['Owner', 'Everything on their account', 'Touch anyone else\u2019s'], ['Agent key', 'Sign payments within its limits', 'Change limits, withdraw, or see other agents\u2019 money'], ['Operator (our server)', 'Submit signed payments, charge up to 1.5%, collect signed credit totals', 'Create a payment, change a limit, withdraw'], ['Protocol admin', 'Name operators, lower the fee, pause payments, record costs against fees', 'Move or freeze customer money, block withdrawals, raise the fee past 1.5%']]} />
     <h2>If our server were taken over</h2><p>An attacker could refuse or delay payments, show wrong figures, and charge up to the 1.5% fee the agent signed. They could not take account balances. For credits, moving money still needs a signature from the agent&rsquo;s key.</p>
     <h2>If an agent&rsquo;s key leaked</h2><p>The thief could spend that agent&rsquo;s share, up to its limits, until you suspend it. Approved payees make this far less useful to them. See <Link href="/docs/agents">Agents</Link>.</p>
     <h2>Keeping the books honest</h2><ul><li>Entries that do not balance are refused by the database itself, as are edits and deletions.</li><li>No balance can go below zero, even by a coding mistake.</li><li>Every account is compared with the chain at the same block. A mismatch stops its payments.</li></ul>
     <h2>Reporting a problem</h2><p>Use <a href="https://github.com/rovix-dev/rovix/security">private reporting on GitHub</a>. Please do not open a public issue for something exploitable.</p></> },
   { slug: 'status', group: 'Reference', title: 'What works today', about: 'Built, waiting and planned.', body: <>
-    <h2>Working, on Base Sepolia or a local chain</h2><ul><li>Accounts, agents, limits, deposits and withdrawals</li><li>Account payments, credit payments, refunds and receipts</li><li>Ledger, reconciliation and revenue reporting</li><li>Provider services, metered pricing and HTTP 402</li><li>API, SDK, MCP server and console</li></ul>
-    <h2>Built and tested, waiting for something outside</h2><T head={['Part', 'Needs']} rows={[['Base mainnet', 'An independent security review'], ['NVDAc conversion', 'Mainnet, a pool with enough depth, and an eligibility review'], ['ANTc conversion', 'The same, plus a confirmed trading route'], ['Fee discounts', '$TOKEN to exist, and the holding levels'], ['Buy and burn', '$TOKEN and a market for it']]} />
+    <h2>Working</h2><ul><li>Accounts, agents, limits, deposits and withdrawals</li><li>Account payments, credit payments, refunds and receipts</li><li>Ledger, reconciliation and revenue reporting</li><li>Provider services, metered pricing and HTTP 402</li><li>API, SDK, MCP server and console</li></ul>
+    <h2>Built and tested, waiting for something outside</h2><T head={['Part', 'Needs']} rows={[['NVDAc conversion', 'A pool with enough depth, an eligibility review and a console screen'], ['ANTc conversion', 'The same, plus a confirmed trading route'], ['Fee discounts', '$TOKEN to exist, and the holding levels'], ['Buy and burn', '$TOKEN and a market for it']]} />
     <h2>Planned, not built</h2><ul><li>The contract that manages the $TOKEN and NVDAc pool</li><li>Recurring charges</li><li>Email or push notifications</li><li>Automatic budget changes and treasury rules across many agents</li><li>Paying providers directly in tokenized stocks</li><li>Borrowing against stocks</li><li>Networks other than Base</li></ul></> },
 ];

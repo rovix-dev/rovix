@@ -15,7 +15,7 @@ export const NETWORKS: Record<number, Network> = {
 };
 
 export function networkFor(id: string | undefined): Network {
-  const n = NETWORKS[Number(id || 84532)];
+  const n = NETWORKS[Number(id || 8453)];
   if (!n) throw new Error(`Unsupported chain ${id}. Use 8453 (Base), 84532 (Base Sepolia) or 31337 (local).`);
   return n;
 }

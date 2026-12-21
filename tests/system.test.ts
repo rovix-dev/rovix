@@ -116,7 +116,7 @@ describe('paying from the account', () => {
     const before = (await overview()).totals;
     const to = user(5).address;
     expect(await code(agent.pay({ payee: to, amount: usd(19.9) }, { rail: 'account' }))).toBe('over_payment_limit');
-    expect(await code(agent.pay({ payee: to, amount: 10n }, { rail: 'account', maxTotal: 5n }))).toBe('over_max_total');
+    expect(await code(agent.pay({ payee: to, amount: usd(0.1) }, { rail: 'account', maxTotal: 5n }))).toBe('over_max_total');
     const sid = (await call('GET', '/agents', { session })).body.agents[0].id;
     await call('PATCH', `/agents/${sid}`, { session, body: { held: true } });
     expect(await code(agent.pay({ payee: to, amount: usd(1) }, { rail: 'account' }))).toBe('agent_suspended');
@@ -126,6 +126,15 @@ describe('paying from the account', () => {
     expect(await code(agent.pay({ payee: to, amount: usd(1) }, { rail: 'account' }))).toBe('category_not_allowed');
     await call('PATCH', `/agents/${sid}`, { session, body: { categories: null } });
     expect((await overview()).totals).toEqual(before);
+  });
+
+  it('sends payments too small for their own transaction to credits', async () => {
+    expect(await code(agent.pay({ payee: user(5).address, amount: usd(0.049999) }, { rail: 'account' }))).toBe('below_minimum');
+    const id = (await call('GET', '/agents', { session })).body.agents[0].id, q = (await db()).query, a = account.toLowerCase();
+    await q(`insert into payments (id, rail, account, agent_id, signer, payee, amount, fee, max_fee, ref, status, created_at) select 'pay_fill' || i, 'account', $1, $2, '0x', '0x', 60000, 0, 0, '0x', 'failed', now() from generate_series(1, 200) i`, [a, id]);
+    expect(await code(agent.pay({ payee: user(5).address, amount: usd(0.1) }, { rail: 'account' }))).toBe('use_credits');
+    expect((await agent.quote({ payee: user(5).address, amount: usd(0.2) })).allowed).toBe(true);
+    await q("delete from payments where id like 'pay_fill%'");
   });
 
   it('refuses stale, forged and borrowed request signatures', async () => {
@@ -272,10 +281,10 @@ describe('selling to agents', () => {
   });
 
   it('pays a standard x402 service that has never heard of Rovix', async () => {
-    const shop = user(11).address;
+    const shop = user(11).address; let price = 250_000n;
     const x402: typeof fetch = async (i, init) => {
       const req = new Request(i as any, init); if (!req.url.startsWith('http://x402')) return handle(req);
-      const need = { x402Version: 2, resource: { url: req.url }, accepts: [{ scheme: 'exact', network: 'eip155:31337', amount: '250000', asset: d.usdc, payTo: shop, maxTimeoutSeconds: 60, extra: { name: 'USDC', version: '2' } }] };
+      const need = { x402Version: 2, resource: { url: req.url }, accepts: [{ scheme: 'exact', network: 'eip155:31337', amount: price.toString(), asset: d.usdc, payTo: shop, maxTimeoutSeconds: 60, extra: { name: 'USDC', version: '2' } }] };
       const h = req.headers.get('payment-signature');
       if (!h) return new Response('{}', { status: 402, headers: { 'payment-required': btoa(JSON.stringify(need)) } });
       const { payload: { authorization: z, signature } } = JSON.parse(atob(h));
@@ -286,6 +295,10 @@ describe('selling to agents', () => {
     expect(await code(a.fetch('http://x402.test/data'))).toBe('exact_not_enabled');
     expect((await a.fetch('http://x402.test/data', {}, { allowExact: true })).status).toBe(200);
     expect(await usdc(shop)).toBe(usd(0.25)); expect(await usdc(agentAddr)).toBe(0n);
+    // Under the minimum: draw once, then spend what is left without another draw.
+    price = 10_000n; const drawn = async () => BigInt((await agent.status()).payments);
+    const before = await drawn(); for (let i = 0; i < 5; i++) expect((await a.fetch('http://x402.test/data', {}, { allowExact: true })).status).toBe(200);
+    expect(await drawn()).toBe(before + 1n); expect(await usdc(agentAddr)).toBe(0n); expect(await usdc(shop)).toBe(usd(0.3));
   });
 
   it('confirms an on-chain refund and refuses to count it twice', async () => {
@@ -297,6 +310,29 @@ describe('selling to agents', () => {
     expect((await call('GET', `/payments/${paid.id}`, { session })).body.payment.status).toBe('refunded');
     const again = await agent.pay({ requestId: (await p.createRequest()).id }, { rail: 'account' });
     expect(await code(p.refund({ paymentId: again.id, txHash: t.transactionHash }))).toBe('transfer_already_used');
+    expect(await reconciled()).toBe(true);
+  });
+});
+
+describe('real networks', () => {
+  it('copes with providers that allow only small log queries', async () => {
+    const { createServer } = await import('node:http'); let widest = 0, refused = 0;
+    const proxy = createServer(async (req, res) => {
+      let b = ''; for await (const x of req) b += x; const one = JSON.parse(b), list = Array.isArray(one) ? one : [one], out: any[] = [];
+      for (const m of list) {
+        const span = m.method === 'eth_getLogs' ? Number(BigInt(m.params[0].toBlock) - BigInt(m.params[0].fromBlock)) + 1 : 0;
+        if (span > 10) { refused++; out.push({ jsonrpc: '2.0', id: m.id, error: { code: -32600, message: 'You can make eth_getLogs requests with up to a 10 block range.' } }); continue; }
+        widest = Math.max(widest, span); out.push(await (await fetch(c.rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(m) })).json());
+      }
+      res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(Array.isArray(one) ? out : out[0]));
+    });
+    await new Promise<void>((ok) => proxy.listen(0, ok));
+    const before = BigInt((await overview()).totals.funded);
+    process.env.ROVIX_RPC_URL = `http://127.0.0.1:${(proxy.address() as any).port}`; resetEnv(); resetChain();
+    await c.test.mine({ blocks: 60 }); await c.write(d.admin, d.usdc, TestUSDC.abi, 'mint', [account, usd(5)]); await c.test.mine({ blocks: 45 });
+    await (await db()).query('delete from rate_limits'); await call('POST', '/account/sync', { session, body: {} });
+    expect(BigInt((await overview()).totals.funded) - before).toBe(usd(5)); expect(refused).toBeGreaterThan(0); expect(widest).toBeLessThanOrEqual(10);
+    process.env.ROVIX_RPC_URL = c.rpcUrl; resetEnv(); resetChain(); proxy.close();
     expect(await reconciled()).toBe(true);
   });
 });

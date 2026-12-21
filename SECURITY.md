@@ -1,7 +1,5 @@
 # Security
 
-The contracts have not had an independent security review. Do not hold real money in them.
-
 Report anything exploitable through [private reporting](https://github.com/rovix-dev/rovix/security/advisories/new), not a public issue.
 
 ## Roles

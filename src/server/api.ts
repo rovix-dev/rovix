@@ -5,7 +5,7 @@ import { CATEGORIES } from '@/lib/policy';
 import { STOCKS } from '@/lib/network';
 import { SESSION_COOKIE, audit, createApiKey, endSession, finishSignIn, keyDeveloper, rateLimit, sessionDeveloper, signedAgent, startSignIn } from './auth';
 import { NotDeployed, getContracts, lower, operator, protocolAddress, pub, receiptSigner } from './chain';
-import { NotReady, db, newId, type Row } from './db';
+import { NotReady, WrongDatabase, db, newId, type Row } from './db';
 import { env, missingSetup } from './env';
 import { ApiError, notFound } from './errors';
 import { feeBpsFor } from './fees';
@@ -222,7 +222,9 @@ async function onePayment(id: string, account?: string) {
 on('GET', '/agent', 'agent', async (c) => {
   const [a] = await agentViews(c.agent!.account, c.agent!.id);
   const left = (limit: bigint, spent: bigint) => (limit > spent ? limit - spent : 0n);
-  return { agent: { ...a, account: getAddress(c.agent!.account), leftToday: left(a.limits.daily, a.spentToday), leftThisMonth: left(a.limits.monthly, a.spentThisMonth) } };
+  const { usdc } = await getContracts();
+  const own = await pub().readContract({ address: usdc, abi: parseAbi(['function balanceOf(address) view returns (uint256)']), functionName: 'balanceOf', args: [getAddress(c.agent!.signer)] }).catch(() => 0n);
+  return { agent: { ...a, ownBalance: own, minimumPayment: env().minPayment, account: getAddress(c.agent!.account), leftToday: left(a.limits.daily, a.spentToday), leftThisMonth: left(a.limits.monthly, a.spentThisMonth) } };
 });
 on('GET', '/agent/payments', 'agent', async (c) => ({ payments: (await (await db()).query(`${PAYMENT_SELECT} where p.agent_id = $1 order by p.created_at desc limit 100`, [c.agent!.id])).map(paymentView) }));
 on('GET', '/agent/payments/:id', 'agent', async (c) => {
@@ -295,7 +297,7 @@ on('PUT', '/provider/services/:id', 'provider', async (c) => {
 on('POST', '/provider/collect', 'provider', async (c) => {
   await rateLimit(`collect:${c.dev!.id}`, 6, 60);
   const p = await providerOf(c.dev!);
-  return { collected: await collectCredits({ payee: p.payout, minimum: 1n }), waiting: await balance((await db()).query, L.owed(p.payout)) };
+  return { collected: await collectCredits({ payee: p.payout }), waiting: await balance((await db()).query, L.owed(p.payout)) };
 });
 
 /** Rounded up to the smallest unit of USDC. */
@@ -415,6 +417,7 @@ export async function handle(req: Request): Promise<Response> {
   } catch (e) {
     if (e instanceof ApiError) return json({ error: { code: e.code, message: e.message, ...e.detail } }, e.status, e.status === 429 ? { 'retry-after': String(e.detail?.retryAfter ?? 60) } : {});
     if (e instanceof NotReady || e instanceof NotDeployed) return json({ error: { code: 'not_set_up', message: 'This Rovix deployment is not connected yet.', missing: missingSetup() } }, 503);
+    if (e instanceof WrongDatabase) return json({ error: { code: 'wrong_database', message: e.message } }, 503);
     const id = newId('err', 8);
     console.error(id, req.method, u.pathname, e);
     return json({ error: { code: 'internal_error', message: `Something went wrong on our side. Quote ${id} if it keeps happening.` } }, 500);

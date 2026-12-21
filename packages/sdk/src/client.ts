@@ -142,7 +142,8 @@ export class Rovix {
 
   /**
    * Standard x402 "exact" payments must be signed by a plain key, so the agent first
-   * draws the exact amount to its own address, under all of its limits, and then signs.
+   * draws what it needs to its own address, under all of its limits, and then signs.
+   * Draws have a minimum, and anything left over is used for the next such payment.
    * With approved payees on, the owner has to approve the agent's own address for this.
    */
   private async payExact(exact: any, maxTotal?: bigint) {
@@ -150,7 +151,10 @@ export class Rovix {
     if (String(exact.asset).toLowerCase() !== c.contracts.usdc.toLowerCase()) throw new RovixError('unsupported_asset', 'This service asks for a token other than USDC.', 402);
     if (!/^\d{1,18}$/.test(String(exact.amount))) throw new RovixError('bad_402', 'The service sent an amount that could not be read.', 402);
     const value = BigInt(exact.amount);
-    await this.pay({ payee: this.signer.address, amount: value }, { rail: 'account', maxTotal });
+    if (maxTotal !== undefined && value > maxTotal) throw new RovixError('over_max_total', `This costs ${value}, which is more than the ${maxTotal} you allowed.`);
+    // Use what is left at the agent's address first, and draw at least the minimum.
+    const { ownBalance, minimumPayment } = await this.status(), short = value - BigInt(ownBalance), min = BigInt(minimumPayment);
+    if (short > 0n) await this.pay({ payee: this.signer.address, amount: short > min ? short : min }, { rail: 'account' });
     const now = Math.floor(Date.now() / 1000), nonce = `0x${randomNonce().toString(16).padStart(64, '0')}` as Hex;
     const authorization = { from: this.signer.address, to: getAddress(exact.payTo), value: value.toString(), validAfter: String(now - 60), validBefore: String(now + Math.min(Number(exact.maxTimeoutSeconds) || 60, 600)), nonce };
     const signature = await this.signer.signTypedData({

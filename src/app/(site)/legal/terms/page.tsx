@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
 export const metadata: Metadata = { title: 'Terms of Service', description: 'The terms for using Rovix.' };
 export default function Terms() {
-  return <article className="legal"><h1 className="d d2">Terms of Service</h1><p className="lede">Last updated 21 December 2026. By using Rovix you agree to these terms.</p>
-    <h2>This is test software</h2><p>Rovix is in testing on Base Sepolia, a test network whose tokens have no value. The contracts have not had an independent security review. Do not send real money to them.</p>
+  return <article className="legal"><h1 className="d d2">Terms of Service</h1><p className="lede">Last updated 22 December 2026. By using Rovix you agree to these terms.</p>
+    <h2>Real money, real risk</h2><p>Rovix uses real USDC on Base. Smart contracts, stablecoins, wallets and networks can fail, and you could lose everything you put in. Only add what you can afford to lose. Deposits are not insured.</p>
     <h2>Your account</h2><p>Your account is a contract controlled by your wallet. You are responsible for your wallet, for your agents&rsquo; keys and for the limits you set. We cannot recover a lost wallet, reverse a settled payment or withdraw money for you.</p>
     <h2>Your agents</h2><p>A payment signed by your agent&rsquo;s key within your limits is your payment, even if the agent made a mistake or was tricked. Set limits you are comfortable losing.</p>
     <h2>Buying and selling services</h2><p>Services are sold by their providers, not by Rovix. Quality, delivery and refunds are between you and the provider. Providers must describe services honestly, deliver what was paid for, and follow the law.</p>

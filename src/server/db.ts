@@ -62,10 +62,14 @@ export function db(): Promise<Db> {
     if (!url && process.env.NODE_ENV === 'production' && !process.env.ROVIX_EMBEDDED_DB) throw new NotReady();
     const d = url === 'memory:' ? await openEmbedded(undefined) : url ? await openPg(url) : await openEmbedded(process.env.ROVIX_EMBEDDED_DB || '.data/db');
     await migrate(d);
+    // One database, one deployment. Balances from another set of contracts must never mix in.
+    const { protocol } = env();
+    if (protocol && (await d.query("select 1 from chain_state where key like 'cursor:%' and key <> $1", [`cursor:${protocol.toLowerCase()}`])).length) { await d.close(); throw new WrongDatabase(); }
     return d;
   })().catch((e) => { g.__rovixDb = undefined; throw e; }));
 }
 export async function closeDb() { const d = await g.__rovixDb; g.__rovixDb = undefined; await d?.close(); }
+export class WrongDatabase extends Error { constructor() { super('This database holds the ledger of different contracts. Give each deployment its own empty database.'); } }
 export class NotReady extends Error { constructor() { super('No database is configured'); } }
 
 const ALPHABET = '0123456789abcdefghjkmnpqrstvwxyz';

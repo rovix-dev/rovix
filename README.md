@@ -4,8 +4,6 @@
 
 Spending accounts for AI agents on Base. You fund an account with USDC and set the limits. Each agent pays for APIs, models and tools by itself, and stops where you told it to.
 
-> **Testing only.** The contracts have not had an independent security review. Use Base Sepolia and test USDC.
-
 ## Try it on your machine
 
 Needs Node 22 or later. Starts a local chain, deploys the contracts, creates test USDC and opens the site.
@@ -20,9 +18,11 @@ The terminal prints a test wallet. Import its key into a browser wallet, open ht
 ## Put it online
 
 1. Import this repository into Vercel and deploy it. The website and documentation work straight away.
-2. Create a Postgres database (Neon or Supabase) and set `DATABASE_URL`.
-3. Open `/setup` on the site and connect a wallet with Base Sepolia ETH. It deploys the contracts in one transaction, makes the server's key, and gives you the settings to paste.
+2. Create a Postgres database (Neon or Supabase) and set `DATABASE_URL`. Turn on point-in-time recovery: credit payments that have not been collected exist only there.
+3. Open `/setup` on the site and connect a wallet with a little ETH on Base. It deploys the contracts in one transaction, makes the server's key, and gives you the settings to paste.
 4. Redeploy. Open `/app`.
+
+This runs on Base with real USDC. To rehearse first with free tokens, set `NEXT_PUBLIC_ROVIX_CHAIN=84532` for Base Sepolia. For steady traffic, set `ROVIX_RPC_URL` to your own Base endpoint, because the public one is shared and rate limited.
 
 Every setting is described in [.env.example](.env.example). To deploy the contracts from a terminal instead, run `npm run contracts:deploy`.
 

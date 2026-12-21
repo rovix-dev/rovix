@@ -2,7 +2,7 @@ import { decodeEventLog, encodeEventTopics, numberToHex, pad, parseAbi, type Add
 import { RovixAccountAbi, RovixConverterAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi } from '@contracts/abi';
 import { db, newId, withLease, type Query } from './db';
 import { env } from './env';
-import { getContracts, lower, protocolAddress, pub, type Contracts } from './chain';
+import { getContracts, lower, protocolAddress, pub, publicReader, type Contracts } from './chain';
 import { L, balance, balances, post } from './ledger';
 import { issueReceipt } from './receipts';
 
@@ -20,9 +20,32 @@ interface Ev { name: string; args: any; address: Address; block: bigint; index: 
 const topic = (a: string) => pad(a as Hex, { size: 32 });
 const chunk = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
 
+/**
+ * Providers cap how many blocks one log query may cover: 2,000 on Base's public
+ * endpoint, as few as 10 on some free plans. When ours refuses, read logs from the
+ * public endpoint instead, and failing that ask for less.
+ */
+const reader = { range: 0, publicLogs: false };
+const TOO_WIDE = /range|limited to|block limit|too many blocks|exceed/i, BUSY = /429|rate limit|too many requests/i;
+
 async function logs(from: bigint, to: bigint, address: Address | Address[], topics: (Hex | Hex[] | null)[] = []): Promise<RawLog[]> {
-  const out = (await pub().request({ method: 'eth_getLogs', params: [{ fromBlock: numberToHex(from), toBlock: numberToHex(to), address, topics }] } as any)) as RawLog[];
+  const client = reader.publicLogs ? publicReader() : pub();
+  const out = (await client.request({ method: 'eth_getLogs', params: [{ fromBlock: numberToHex(from), toBlock: numberToHex(to), address, topics }] } as any)) as RawLog[];
   return out.filter((l) => !l.removed);
+}
+
+/** Read one stretch of blocks, adapting to the provider. Returns where it stopped. */
+async function collectNext(c: Contracts, protocol: Address, from: bigint, head: bigint): Promise<{ events: Ev[]; to: bigint }> {
+  reader.range ||= env().logRange;
+  for (;;) {
+    const to = from + BigInt(reader.range) - 1n < head ? from + BigInt(reader.range) - 1n : head;
+    try { return { events: await collect(c, protocol, from, to), to }; } catch (e: any) {
+      const text = `${e?.details ?? ''} ${e?.shortMessage ?? ''} ${e?.message ?? ''}`;
+      if (BUSY.test(text) || !TOO_WIDE.test(text) || reader.range <= 10) throw e;
+      if (!reader.publicLogs && env().network.id !== 31337 && env().rpcUrl !== env().network.rpcUrl) reader.publicLogs = true;
+      else reader.range = Math.max(10, Math.floor(reader.range / 4));
+    }
+  }
 }
 
 function decode(abi: any, l: RawLog, source: Ev['source']): Ev | null {
@@ -45,8 +68,7 @@ export async function sync(maxChunks = 25): Promise<SyncResult> {
   const done = await withLease('sync', 90, async () => {
     let at = (await cursor()) ?? c.deployedAt - 1n;
     for (let i = 0; i < maxChunks && at < head; i++) {
-      const to = at + BigInt(env().logRange) < head ? at + BigInt(env().logRange) : head;
-      const events = await collect(c, protocol, at + 1n, to);
+      const { events, to } = await collectNext(c, protocol, at + 1n, head);
       await d.tx(async (q) => {
         for (const e of events) {
           const fresh = await q('insert into chain_events (tx_hash, log_index, block, address, name, args) values ($1,$2,$3,$4,$5,$6) on conflict do nothing returning 1',
@@ -73,25 +95,20 @@ export async function syncTo(block: bigint, timeoutMs = 20_000): Promise<SyncRes
   }
 }
 
+/** Two queries in the usual case. Two more only when someone has just opened an account. */
 async function collect(c: Contracts, protocol: Address, from: bigint, to: bigint): Promise<Ev[]> {
-  const d = await db();
-  const opened = (await logs(from, to, protocol)).map((l) => decode(RovixProtocolAbi, l, 'protocol')).filter((e): e is Ev => e?.name === 'AccountCreated');
-  const known = (await d.query('select address from accounts')).map((r) => r.address as Address);
-  const accounts = [...new Set([...known, ...opened.map((e) => lower(e.args.account))])];
-  const out: (Ev | null)[] = [...opened];
+  const known = (await (await db()).query('select address from accounts')).map((r) => r.address as Address), { converter } = env();
+  const source = new Map<string, [any, Ev['source']]>([[lower(protocol), [RovixProtocolAbi, 'protocol']], [lower(c.reserve), [RovixReserveAbi, 'reserve']], [lower(c.revenue), [RovixRevenueAbi, 'revenue']], ...(converter ? [[lower(converter), [RovixConverterAbi, 'converter']] as [string, [any, Ev['source']]]] : [])]);
+  const out: Ev[] = [];
+  const add = (ls: RawLog[]) => { for (const l of ls) { const [abi, src] = source.get(lower(l.address)) ?? [RovixAccountAbi, 'account' as const], e = decode(abi, l, src); if (e) out.push(e); } };
+  const deposits = async (accounts: Address[]) => { for (const l of await logs(from, to, c.usdc, [TRANSFER, null, accounts.map(topic)])) { const e = decode(erc20, l, 'usdc'); if (e) out.push(e); } };
 
-  const { converter } = env();
-  const jobs: Promise<void>[] = [
-    logs(from, to, c.reserve).then((ls) => { out.push(...ls.map((l) => decode(RovixReserveAbi, l, 'reserve'))); }),
-    logs(from, to, c.revenue).then((ls) => { out.push(...ls.map((l) => decode(RovixRevenueAbi, l, 'revenue'))); }),
-  ];
-  if (converter) jobs.push(logs(from, to, converter).then((ls) => { out.push(...ls.map((l) => decode(RovixConverterAbi, l, 'converter'))); }));
-  for (const some of chunk(accounts, 200)) {
-    jobs.push(logs(from, to, some).then((ls) => { out.push(...ls.map((l) => decode(RovixAccountAbi, l, 'account'))); }));
-    jobs.push(logs(from, to, c.usdc, [TRANSFER, null, some.map(topic)]).then((ls) => { out.push(...ls.map((l) => decode(erc20, l, 'usdc'))); }));
-  }
-  await Promise.all(jobs);
-  return out.filter((e): e is Ev => !!e).sort((a, b) => (a.block === b.block ? a.index - b.index : a.block < b.block ? -1 : 1));
+  const [first, ...rest] = chunk(known, 200);
+  await Promise.all([logs(from, to, [...source.keys()].concat(first ?? []) as Address[]).then(add), ...(first ? [deposits(first)] : [])]);
+  for (const some of rest) await Promise.all([logs(from, to, some).then(add), deposits(some)]);
+  const fresh = [...new Set(out.filter((e) => e.name === 'AccountCreated').map((e) => lower(e.args.account)))].filter((a) => !known.includes(a));
+  for (const some of chunk(fresh, 200)) await Promise.all([logs(from, to, some).then(add), deposits(some)]);
+  return out.sort((a, b) => (a.block === b.block ? a.index - b.index : a.block < b.block ? -1 : 1));
 }
 
 const agentRow = async (q: Query, account: string, id: bigint) => (await q('select * from agents where account = $1 and chain_id_num = $2 for update', [account, id]))[0];
@@ -109,6 +126,7 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
   const known = async (address: string) => (await q('select developer_id, hold from accounts where address = $1', [address]))[0];
 
   if (e.source === 'protocol') {
+    if (e.name !== 'AccountCreated') return;
     const owner = lower(a.owner), account = lower(a.account);
     await q('insert into developers (id, wallet) values ($1, $2) on conflict (wallet) do nothing', [newId('dev'), owner]);
     const [dev] = await q('select id from developers where wallet = $1', [owner]);

@@ -2,7 +2,7 @@ import { decodeErrorResult, encodeFunctionData, getAddress, hashTypedData, isAdd
 import { RovixAccountAbi, RovixReserveAbi, RovixSettlementAbi } from '@contracts/abi';
 import { merkleTree, paymentTypedData, receiptLeaf, refFor, voucherTypedData } from '@rovix/sdk';
 import { DAY, MONTH, evaluate, windowStart, type PolicyState } from '@/lib/policy';
-import { feeFor } from '@/lib/money';
+import { feeFor, formatUsd } from '@/lib/money';
 import { db, newId, withLease, type Query, type Row } from './db';
 import { env } from './env';
 import { getContracts, lower, operator, pub, chainOf } from './chain';
@@ -72,13 +72,24 @@ export async function quote(agent: Row, input: { rail: 'account' | 'credits'; re
   if (input.rail === 'credits') await requireCredits(q, t);
   const bps = await feeBpsFor(q, await ownerOf(q, agent.account)), fee = feeFor(t.amount, bps);
   const decision = evaluate(await policyState(q, agent, input.rail, t.payee), { payee: t.payee, category: t.category, amount: t.amount, fee });
+  const small = decision.ok && input.rail === 'account' ? await tooSmall(q, agent.account, t.amount) : null;
   const c = await getContracts();
-  const base = { rail: input.rail, payee: getAddress(t.payee), amount: t.amount.toString(), fee: fee.toString(), feeBps: bps, total: (t.amount + fee).toString(), requestId: t.requestId, allowed: decision.ok, reason: decision.ok ? null : { check: decision.check, code: decision.code, message: decision.message } };
+  const base = { rail: input.rail, payee: getAddress(t.payee), amount: t.amount.toString(), fee: fee.toString(), feeBps: bps, total: (t.amount + fee).toString(), requestId: t.requestId, allowed: decision.ok && !small, reason: small ? { check: 'minimum', code: small.code, message: small.message } : decision.ok ? null : { check: decision.check, code: decision.code, message: decision.message } };
   if (input.rail === 'credits') {
     const v = await loadVoucher(q, agent, t.payee, false);
     return { ...base, sign: { reserve: getAddress(c.reserve), holder: getAddress(agent.account), signer: getAddress(agent.signer), payee: base.payee, amount: (v.due_amount + t.amount).toString(), fee: (v.due_fee + fee).toString() } };
   }
   return { ...base, sign: { account: getAddress(agent.account), agentId: agent.chain_id_num.toString(), payee: base.payee, amount: base.amount, maxFee: base.fee, ref: t.ref } };
+}
+
+/** Rovix pays the gas for account payments, so very small ones have to use credits. */
+const SMALL = 200_000n, SMALL_PER_DAY = 200;
+async function tooSmall(q: Query, account: string, amount: bigint): Promise<ApiError | null> {
+  const min = env().minPayment;
+  if (amount < min) return new ApiError(400, 'below_minimum', `Payments from the account start at ${formatUsd(min)}. Use credits for smaller ones.`, { minimum: min.toString() });
+  if (amount >= SMALL) return null;
+  const [{ n }] = await q("select count(*)::int as n from payments where account = $1 and rail = 'account' and amount < $2 and created_at > now() - interval '1 day'", [account, SMALL]);
+  return n >= SMALL_PER_DAY ? new ApiError(429, 'use_credits', `This account has made ${SMALL_PER_DAY} payments under ${formatUsd(SMALL)} today. Use credits for frequent small payments.`) : null;
 }
 
 async function requireCredits(q: Query, t: Target) {
@@ -139,6 +150,8 @@ export async function authorize(agentId: string, input: PayInput): Promise<{ pay
 
     const decision = evaluate({ ...(await policyState(q, agent, input.rail, t.payee)), signatureValid }, { payee: t.payee, category: t.category, amount: t.amount, fee });
     if (!decision.ok) throw new ApiError(decision.check === 'credentials' ? 401 : 403, decision.code, decision.message, { check: decision.check });
+
+    if (input.rail === 'account') { const small = await tooSmall(q, agent.account, t.amount); if (small) throw small; }
 
     const id = newId('pay'), credits = input.rail === 'credits';
     const [payment] = await q(
@@ -292,7 +305,7 @@ export async function collectCredits(opts: { payee?: string; minimum?: bigint; m
     if (await stillSending('credits')) return 0;
     const rows = await d.query(
       `select * from vouchers where due_amount > claimed_amount and signature is not null and ($1::text is null or payee = $1)
-       and ($1::text is not null or collect_requested or due_amount - claimed_amount >= $2 or updated_at < now() - make_interval(mins => $3)) order by updated_at limit ${BATCH}`, [opts.payee ?? null, minimum, age]);
+       and (collect_requested or due_amount - claimed_amount >= case when $1::text is not null or updated_at < now() - make_interval(mins => $3) then least($2::bigint, $4::bigint) else $2::bigint end) order by updated_at limit ${BATCH}`, [opts.payee ?? null, minimum, age, env().minPayment]);
     const items: any[] = [];
     for (const v of rows) {
       const item = { voucher: { holder: getAddress(v.account), signer: getAddress(v.signer), payee: getAddress(v.payee), amount: v.signed_amount, fee: v.signed_fee }, amount: BigInt(v.due_amount) - BigInt(v.claimed_amount), fee: v.due_fee > v.claimed_fee ? BigInt(v.due_fee) - BigInt(v.claimed_fee) : 0n, signature: v.signature };
