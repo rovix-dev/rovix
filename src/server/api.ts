@@ -4,7 +4,7 @@ import { RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi, RovixSettlementAbi 
 import { CATEGORIES } from '@/lib/policy';
 import { STOCKS } from '@/lib/network';
 import { SESSION_COOKIE, audit, createApiKey, endSession, finishSignIn, keyDeveloper, rateLimit, sessionDeveloper, signedAgent, startSignIn } from './auth';
-import { NotDeployed, getContracts, lower, operator, protocolAddress, pub, receiptSigner } from './chain';
+import { NotDeployed, getContracts, lower, operator, protocolAddress, pub, receiptSigner, ownConnection } from './chain';
 import { NotReady, WrongDatabase, db, newId, type Row } from './db';
 import { env, missingSetup } from './env';
 import { ApiError, notFound } from './errors';
@@ -59,8 +59,8 @@ on('GET', '/health', 'public', async () => {
         out.operator = { address: operator().address, allowed, gas: formatUnits(gas, 18), low: gas < 200_000_000_000_000n };
         out.paused = paused;
         out.receiptSigner = receiptSigner().address;
-        if (!events || Date.now() - events.at > 60_000) events = { at: Date.now(), ok: await eventsReadable() };
-        out.events = events.ok;
+        if (!events || Date.now() - events.at > 60_000) events = { at: Date.now(), ok: await eventsReadable(), connection: await ownConnection() };
+        out.events = events.ok; out.connection = events.connection;
         out.ok = missing.length === 0 && allowed && gas > 0n && !paused && events.ok;
       }
     } catch (e) { out.ok = false; out.chainError = 'The network could not be reached.'; console.error('health:', (e as Error).message); }
@@ -68,7 +68,7 @@ on('GET', '/health', 'public', async () => {
   return out;
 });
 
-let events: { at: number; ok: boolean } | undefined;
+let events: { at: number; ok: boolean; connection: string } | undefined;
 let transparency: { at: number; value: unknown } | undefined;
 on('GET', '/transparency', 'public', async () => {
   if (transparency && Date.now() - transparency.at < 8_000) return transparency.value;

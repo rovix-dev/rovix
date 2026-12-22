@@ -358,7 +358,7 @@ describe('unreliable networks', () => {
 
   it('reads events elsewhere when its endpoint refuses, as the public one on Base does', async () => {
     const shut = await endpoint((m) => m.method === 'eth_getLogs' ? { jsonrpc: '2.0', id: m.id, error: { code: -32011, message: 'request limit reached' } } : null), spare = await endpoint(() => null), before = await funded();
-    await using(shut.url, [spare.url], async () => { await mint(); expect((await resync()).status).toBe(200); expect(await funded() - before).toBe(usd(1)); expect((await call('GET', '/health')).body.events).toBe(true); });
+    await using(shut.url, [spare.url], async () => { await mint(); expect((await resync()).status).toBe(200); expect(await funded() - before).toBe(usd(1)); const h = (await call('GET', '/health')).body; expect(h.events).toBe(true); expect(h.connection).toBe('working'); expect(JSON.stringify(h)).not.toContain(shut.url); });
     expect(shut.asked()).toBeGreaterThan(0); expect(spare.asked()).toBeGreaterThan(0); shut.close(); spare.close(); expect(await reconciled()).toBe(true);
   });
   it('does not take "not seen yet" for "nothing happened"', async () => {

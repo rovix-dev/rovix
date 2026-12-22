@@ -23,6 +23,16 @@ export const pub = (): PublicClient => {
   return (client = createPublicClient({ chain: chainOf(), transport: network.logUrls.length ? fallback([via(rpcUrl, 2), ...others.map((u) => via(u, 0))], { retryCount: 1 }) : via(rpcUrl, 3), pollingInterval: network.id === 31337 ? 100 : 1000, cacheTime: 0 }) as PublicClient);
 };
 
+/** Whether the endpoint we were given answers, and for the right network. The spares would otherwise hide a bad one. Never says what it is. */
+export async function ownConnection(): Promise<'not set' | 'working' | 'not answering' | 'wrong network'> {
+  const { network, rpcUrl } = env();
+  if (rpcUrl === network.rpcUrl) return 'not set';
+  try {
+    const r = await fetch(rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] }), signal: AbortSignal.timeout(6_000), cache: 'no-store' }), id = Number((await r.json())?.result);
+    return !id ? 'not answering' : id === network.id ? 'working' : 'wrong network';
+  } catch { return 'not answering'; }
+}
+
 export function protocolAddress(): Address {
   const p = env().protocol;
   if (!p) throw new NotDeployed();
