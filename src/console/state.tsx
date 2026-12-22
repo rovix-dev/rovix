@@ -23,7 +23,7 @@ interface Me { wallet: Address; account: { address: Address } | null; provider: 
 
 interface Ctx {
   stage: Stage; health: any; me?: Me; wallet?: Address; wallets: WalletOption[]; data?: Account; version: number; note?: { ok: boolean; text: string };
-  connect(w: WalletOption): Promise<void>; signIn(as?: Address): Promise<void>; signOut(): Promise<void>; refresh(sync?: boolean): Promise<void>; say(ok: boolean, text: string): void;
+  connect(w: WalletOption): Promise<void>; signIn(as?: Address): Promise<void>; signOut(): Promise<void>; refresh(sync?: boolean): Promise<boolean>; say(ok: boolean, text: string): void;
   tx(t: { address: Address; abi: any; functionName: string; args?: readonly unknown[] }): Promise<Hex>;
 }
 const C = createContext<Ctx | null>(null);
@@ -41,11 +41,11 @@ export function RovixState({ children }: { children: React.ReactNode }) {
   const load = useCallback(async () => {
     const m = await call<Me>('GET', '/me'); setMe(m);
     if (m.account) { setData(await call<Account>('GET', '/account')); setStage('ready'); } else { setData(undefined); setStage('open'); }
-    setVersion((v) => v + 1);
+    setVersion((v) => v + 1); return !!m.account;
   }, []);
   const refresh = useCallback(async (sync = false) => {
     if (sync) await call('POST', '/account/sync', {}).catch((e) => { if (e.status === 401) throw e; });
-    try { await load(); } catch (e: any) { if (e.status === 401) { setMe(undefined); setData(undefined); setStage(provider.current ? 'signin' : 'connect'); } else throw e; }
+    try { return await load(); } catch (e: any) { if (e.status === 401) { setMe(undefined); setData(undefined); setStage(provider.current ? 'signin' : 'connect'); return false; } throw e; }
   }, [load]);
 
   useEffect(() => {
@@ -90,7 +90,11 @@ export function RovixState({ children }: { children: React.ReactNode }) {
     const owner = data?.account.owner ?? me?.wallet;
     if (owner && wallet !== owner) throw new Error(`Switch your wallet to ${owner.slice(0, 6)}\u2026${owner.slice(-4)}, which owns this account.`);
     const hash = await sendTx(provider.current, wallet, t);
-    await call('POST', '/account/sync', { txHash: hash });
+    try { await call('POST', '/account/sync', { txHash: hash }); } catch (e: any) {
+      // The wallet has already sent it. Only a refusal by the network means it did not happen, so never invite a second try.
+      if (e.code === 'transaction_failed') throw e;
+      throw new Error('Your transaction was sent, but this page is still catching up. Do not repeat it. It will show here within a few minutes.');
+    }
     await refresh(); return hash;
   }, [wallet, data, me, refresh]);
 

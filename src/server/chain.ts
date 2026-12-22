@@ -1,4 +1,4 @@
-import { createPublicClient, defineChain, http, type Address, type Hex, type PublicClient } from 'viem';
+import { createPublicClient, defineChain, fallback, http, type Address, type Hex, type PublicClient } from 'viem';
 import { base, baseSepolia } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 import { RovixProtocolAbi } from '@contracts/abi';
@@ -15,12 +15,13 @@ export const chainOf = () => {
     : defineChain({ id: network.id, name: network.name, nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [rpcUrl] } } });
 };
 
-export const pub = (): PublicClient =>
-  (client ??= createPublicClient({ chain: chainOf(), transport: http(env().rpcUrl, { batch: { wait: 5, batchSize: 50 }, retryCount: 3, timeout: 15_000 }), pollingInterval: env().network.id === 31337 ? 100 : 1000, cacheTime: 0 }) as PublicClient);
-
-let shared: PublicClient | undefined;
-/** The network's public endpoint. Used for log queries when the configured one is too limited. */
-export const publicReader = (): PublicClient => (shared ??= createPublicClient({ chain: chainOf(), transport: http(env().network.rpcUrl, { retryCount: 5, retryDelay: 400, timeout: 15_000 }), cacheTime: 0 }) as PublicClient);
+/** Reads and sends go to our own endpoint. The free ones only step in when it does not answer. */
+export const pub = (): PublicClient => {
+  if (client) return client;
+  const { network, rpcUrl } = env(), via = (url: string, retryCount: number) => http(url, { batch: { wait: 5, batchSize: 50 }, retryCount, timeout: 15_000 });
+  const others = [...new Set([network.rpcUrl, ...network.logUrls.map(([u]) => u)])].filter((u) => u !== rpcUrl);
+  return (client = createPublicClient({ chain: chainOf(), transport: network.logUrls.length ? fallback([via(rpcUrl, 2), ...others.map((u) => via(u, 0))], { retryCount: 1 }) : via(rpcUrl, 3), pollingInterval: network.id === 31337 ? 100 : 1000, cacheTime: 0 }) as PublicClient);
+};
 
 export function protocolAddress(): Address {
   const p = env().protocol;
@@ -43,6 +44,6 @@ export function getContracts(): Promise<Contracts> {
 
 export const operator = () => { const k = env().operatorKey; if (!k) throw new NotDeployed(); return privateKeyToAccount(k); };
 export const receiptSigner = () => { const k = env().receiptKey; if (!k) throw new NotDeployed(); return privateKeyToAccount(k); };
-export const resetChain = () => { client = undefined; shared = undefined; contracts = undefined; };
+export const resetChain = () => { client = undefined; contracts = undefined; };
 export const lower = (a: string) => a.toLowerCase() as Address;
 export type { Hex };

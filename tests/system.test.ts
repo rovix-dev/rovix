@@ -337,6 +337,46 @@ describe('real networks', () => {
   });
 });
 
+describe('unreliable networks', () => {
+  /** An endpoint that passes everything through except what `twist` changes. */
+  const endpoint = async (twist: (m: any, real: any) => any) => {
+    const { createServer } = await import('node:http'); let asked = 0;
+    const server = createServer(async (req, res) => {
+      let b = ''; for await (const x of req) b += x; const one = JSON.parse(b), list = Array.isArray(one) ? one : [one], out: any[] = [];
+      for (const m of list) { if (m.method === 'eth_getLogs') asked++; const real = await (await fetch(c.rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(m) })).json(); out.push(twist(m, real) ?? real); }
+      res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(Array.isArray(one) ? out : out[0]));
+    });
+    await new Promise<void>((ok) => server.listen(0, ok));
+    return { url: `http://127.0.0.1:${(server.address() as any).port}`, asked: () => asked, close: () => server.close() };
+  };
+  const funded = async () => BigInt((await overview()).totals.funded), resync = async () => { await (await db()).query('delete from rate_limits'); return call('POST', '/account/sync', { session, body: {} }); };
+  const using = async (own: string, spare: string[], fn: () => Promise<void>) => {
+    const { NETWORKS } = await import('@/lib/network'); NETWORKS[31337].logUrls = spare.map((u) => [u, 1000]); process.env.ROVIX_RPC_URL = own; resetEnv(); resetChain();
+    try { await fn(); } finally { NETWORKS[31337].logUrls = []; process.env.ROVIX_RPC_URL = c.rpcUrl; resetEnv(); resetChain(); }
+  };
+  const mint = () => c.write(d.admin, d.usdc, TestUSDC.abi, 'mint', [account, usd(1)]);
+
+  it('reads events elsewhere when its endpoint refuses, as the public one on Base does', async () => {
+    const shut = await endpoint((m) => m.method === 'eth_getLogs' ? { jsonrpc: '2.0', id: m.id, error: { code: -32011, message: 'request limit reached' } } : null), spare = await endpoint(() => null), before = await funded();
+    await using(shut.url, [spare.url], async () => { await mint(); expect((await resync()).status).toBe(200); expect(await funded() - before).toBe(usd(1)); expect((await call('GET', '/health')).body.events).toBe(true); });
+    expect(shut.asked()).toBeGreaterThan(0); expect(spare.asked()).toBeGreaterThan(0); shut.close(); spare.close(); expect(await reconciled()).toBe(true);
+  });
+  it('does not take "not seen yet" for "nothing happened"', async () => {
+    const behind = await endpoint((m, real) => m.method === 'eth_blockNumber' ? { ...real, result: '0x1' } : m.method === 'eth_getLogs' ? { ...real, result: [] } : null), before = await funded();
+    // Its own endpoint answers the plain head query truthfully here, so only the log source lags.
+    await mint(); await using(c.rpcUrl, [], async () => { await resync(); }); expect(await funded() - before).toBe(usd(1));
+    const good = await endpoint((m) => m.method === 'eth_getLogs' ? { jsonrpc: '2.0', id: m.id, error: { code: -32011, message: 'request limit reached' } } : null);
+    await using(good.url, [behind.url], async () => { await mint(); const r = await resync(); expect(r.status).toBe(503); expect(r.body.error.code).toBe('network_busy'); });
+    expect(await funded() - before).toBe(usd(1)); await resync(); expect(await funded() - before).toBe(usd(2)); behind.close(); good.close(); expect(await reconciled()).toBe(true);
+  }, 40_000);
+  it('refuses a deposit that only the log source has heard of', async () => {
+    const shut = await endpoint((m) => m.method === 'eth_getLogs' ? { jsonrpc: '2.0', id: m.id, error: { code: -32011, message: 'request limit reached' } } : null), before = await funded();
+    const liar = await endpoint((m, real) => m.method === 'eth_getLogs' && real.result?.length ? { ...real, result: real.result.map((l: any) => ({ ...l, data: `0x${usd(1_000_000).toString(16).padStart(64, '0')}` })) } : null);
+    await using(shut.url, [liar.url], async () => { await mint(); expect((await resync()).status).toBe(503); });
+    expect(await funded()).toBe(before); await resync(); expect(await funded() - before).toBe(usd(1)); shut.close(); liar.close(); expect(await reconciled()).toBe(true);
+  }, 40_000);
+});
+
 describe('keeping it honest', () => {
   it('anchors receipts on chain with working proofs', async () => {
     await runJobs();

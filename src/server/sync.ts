@@ -2,7 +2,8 @@ import { decodeEventLog, encodeEventTopics, numberToHex, pad, parseAbi, type Add
 import { RovixAccountAbi, RovixConverterAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi } from '@contracts/abi';
 import { db, newId, withLease, type Query } from './db';
 import { env } from './env';
-import { getContracts, lower, protocolAddress, pub, publicReader, type Contracts } from './chain';
+import { ApiError } from './errors';
+import { getContracts, lower, protocolAddress, pub, type Contracts } from './chain';
 import { L, balance, balances, post } from './ledger';
 import { issueReceipt } from './receipts';
 
@@ -15,43 +16,81 @@ const erc20 = parseAbi(['event Transfer(address indexed from, address indexed to
 const TRANSFER = encodeEventTopics({ abi: erc20, eventName: 'Transfer' })[0] as Hex;
 
 interface RawLog { address: Address; topics: [Hex, ...Hex[]]; data: Hex; blockNumber: Hex; logIndex: Hex; transactionHash: Hex; removed?: boolean }
-interface Ev { name: string; args: any; address: Address; block: bigint; index: number; tx: Hex; source: 'protocol' | 'account' | 'reserve' | 'revenue' | 'converter' | 'usdc' }
+interface Ev { name: string; args: any; address: Address; block: bigint; index: number; tx: Hex; source: 'protocol' | 'account' | 'reserve' | 'revenue' | 'converter' | 'usdc'; raw: RawLog }
 
 const topic = (a: string) => pad(a as Hex, { size: 32 });
 const chunk = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
 
 /**
- * Providers cap how many blocks one log query may cover: 2,000 on Base's public
- * endpoint, as few as 10 on some free plans. When ours refuses, read logs from the
- * public endpoint instead, and failing that ask for less.
+ * Where events are read from. Event queries are what endpoints limit hardest: some cap the
+ * blocks per query at 10, and Base's own public one refuses them entirely. So there is a
+ * list, ours first. A source that refuses is passed over, one that asks for less gets less.
  */
-const reader = { range: 0, publicLogs: false };
-const TOO_WIDE = /range|limited to|block limit|too many blocks|exceed/i, BUSY = /429|rate limit|too many requests/i;
+interface Source { url: string; range: number; restUntil: number }
+const memory = new Map<string, Source>();
+const NARROW = 1000, TOO_WIDE = /range|limited to|block limit|too many blocks|exceed/i, NOT_WIDTH = /429|rate limit|request limit|too many requests|beyond current head|archive|token/i;
 
-async function logs(from: bigint, to: bigint, address: Address | Address[], topics: (Hex | Hex[] | null)[] = []): Promise<RawLog[]> {
-  const client = reader.publicLogs ? publicReader() : pub();
-  const out = (await client.request({ method: 'eth_getLogs', params: [{ fromBlock: numberToHex(from), toBlock: numberToHex(to), address, topics }] } as any)) as RawLog[];
-  return out.filter((l) => !l.removed);
+function sources(): Source[] {
+  const { network, rpcUrl, logRange } = env(), own: [string, number][] = rpcUrl !== network.rpcUrl || !network.logUrls.length ? [[rpcUrl, logRange]] : [];
+  return [...own, ...network.logUrls].map(([url, range]) => { if (!memory.has(url)) memory.set(url, { url, range, restUntil: 0 }); return memory.get(url)!; });
 }
 
-/** Read one stretch of blocks, adapting to the provider. Returns where it stopped. */
-async function collectNext(c: Contracts, protocol: Address, from: bigint, head: bigint): Promise<{ events: Ev[]; to: bigint }> {
-  reader.range ||= env().logRange;
-  for (;;) {
-    const to = from + BigInt(reader.range) - 1n < head ? from + BigInt(reader.range) - 1n : head;
-    try { return { events: await collect(c, protocol, from, to), to }; } catch (e: any) {
-      const text = `${e?.details ?? ''} ${e?.shortMessage ?? ''} ${e?.message ?? ''}`;
-      if (BUSY.test(text) || !TOO_WIDE.test(text) || reader.range <= 10) throw e;
-      if (!reader.publicLogs && env().network.id !== 31337 && env().rpcUrl !== env().network.rpcUrl) reader.publicLogs = true;
-      else reader.range = Math.max(10, Math.floor(reader.range / 4));
+class Refused extends Error {}
+
+/** Asks for the logs and the endpoint's own newest block in one request, so one that lags behind cannot pass off "not seen yet" as "nothing happened". */
+async function logs(from: Source, start: bigint, to: bigint, address: Address | Address[], topics: (Hex | Hex[] | null)[] = []): Promise<RawLog[]> {
+  const ask = [{ jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] }, { jsonrpc: '2.0', id: 2, method: 'eth_getLogs', params: [{ fromBlock: numberToHex(start), toBlock: numberToHex(to), address, topics }] }];
+  const res = await fetch(from.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(ask), signal: AbortSignal.timeout(12_000), cache: 'no-store' }), body = await res.json().catch(() => null);
+  const part = (id: number) => (Array.isArray(body) ? body.find((x) => x?.id === id) : body);
+  const head = part(1), out = part(2);
+  if (!Array.isArray(out?.result) || !head?.result) throw new Refused(`${res.status} ${out?.error?.message ?? head?.error?.message ?? 'no answer'}`);
+  if (BigInt(head.result) < to) throw new Refused('beyond current head');
+  return (out.result as RawLog[]).filter((l) => !l.removed);
+}
+
+/** Every event has to appear in its transaction's receipt, read through our own endpoint. Whoever supplied the log cannot make one up. */
+async function confirm(events: Ev[]) {
+  await Promise.all([...new Set(events.map((e) => e.tx))].map(async (hash) => {
+    const r = await pub().getTransactionReceipt({ hash });
+    for (const { raw, block, index } of events.filter((e) => e.tx === hash)) {
+      const l = r.logs.find((x) => x.logIndex === index);
+      if (r.status !== 'success' || !l || r.blockNumber !== block || lower(l.address) !== lower(raw.address) || l.data !== raw.data || l.topics.join() !== raw.topics.join()) throw new Refused(`log ${index} is not in the receipt of ${hash}`);
     }
+  }));
+}
+
+/** Read one stretch of blocks from the first source that can. Returns where it stopped. */
+async function collectNext(c: Contracts, protocol: Address, from: bigint, head: bigint): Promise<{ events: Ev[]; to: bigint }> {
+  const all = sources(), why: string[] = [];
+  for (let round = 0; round < 2; round++) {
+    // Rested sources first, and ones that take a useful stretch at a time before ones that crawl.
+    const gap = Number(head - from) + 1, slow = (s: Source) => (s.range < NARROW && s.range < gap ? 1 : 0), resting = (s: Source) => (s.restUntil > Date.now() ? 1 : 0);
+    for (const s of [...all].sort((a, b) => resting(a) - resting(b) || slow(a) - slow(b))) {
+      for (;;) {
+        const end = from + BigInt(s.range) - 1n, to = end < head ? end : head;
+        try { const events = await collect(c, protocol, s, from, to); await confirm(events); return { events, to }; } catch (e) {
+          const text = (e as Error)?.message ?? String(e); why.push(`${new URL(s.url).host}: ${text.slice(0, 120)}`);
+          if (e instanceof Refused && TOO_WIDE.test(text) && !NOT_WIDTH.test(text) && s.range > 10) { s.range = Math.max(10, Math.floor(s.range / 4)); if (s.range >= NARROW || all.length === 1 || round) continue; }
+          else s.restUntil = Date.now() + 20_000;
+          break;
+        }
+      }
+    }
+    await new Promise((ok) => setTimeout(ok, 800));
   }
+  console.error('no endpoint would supply events:', why.join(' | '));
+  throw new ApiError(503, 'network_busy', 'The Base network connection is busy. Your money is not affected, and this page will catch up by itself.');
+}
+
+/** Can events be read right now? Part of the health check, because everything else can look fine while this fails. */
+export async function eventsReadable(): Promise<boolean> {
+  try { const head = (await pub().getBlockNumber({ cacheTime: 0 })) - BigInt(env().confirmations); await collectNext(await getContracts(), protocolAddress(), head > 5n ? head - 5n : 0n, head); return true; } catch { return false; }
 }
 
 function decode(abi: any, l: RawLog, source: Ev['source']): Ev | null {
   try {
     const { eventName, args } = decodeEventLog({ abi, data: l.data, topics: l.topics }) as any;
-    return { name: eventName, args, address: lower(l.address), block: BigInt(l.blockNumber), index: Number(BigInt(l.logIndex)), tx: l.transactionHash, source };
+    return { name: eventName, args, address: lower(l.address), block: BigInt(l.blockNumber), index: Number(BigInt(l.logIndex)), tx: l.transactionHash, source, raw: l };
   } catch { return null; }
 }
 
@@ -67,7 +106,8 @@ export async function sync(maxChunks = 25): Promise<SyncResult> {
 
   const done = await withLease('sync', 90, async () => {
     let at = (await cursor()) ?? c.deployedAt - 1n;
-    for (let i = 0; i < maxChunks && at < head; i++) {
+    const stop = Date.now() + 40_000; // The host ends a request at 60 seconds. What is left is picked up next time.
+    for (let i = 0; i < maxChunks && at < head && Date.now() < stop; i++) {
       const { events, to } = await collectNext(c, protocol, at + 1n, head);
       await d.tx(async (q) => {
         for (const e of events) {
@@ -96,18 +136,18 @@ export async function syncTo(block: bigint, timeoutMs = 20_000): Promise<SyncRes
 }
 
 /** Two queries in the usual case. Two more only when someone has just opened an account. */
-async function collect(c: Contracts, protocol: Address, from: bigint, to: bigint): Promise<Ev[]> {
+async function collect(c: Contracts, protocol: Address, src: Source, from: bigint, to: bigint): Promise<Ev[]> {
   const known = (await (await db()).query('select address from accounts')).map((r) => r.address as Address), { converter } = env();
   const source = new Map<string, [any, Ev['source']]>([[lower(protocol), [RovixProtocolAbi, 'protocol']], [lower(c.reserve), [RovixReserveAbi, 'reserve']], [lower(c.revenue), [RovixRevenueAbi, 'revenue']], ...(converter ? [[lower(converter), [RovixConverterAbi, 'converter']] as [string, [any, Ev['source']]]] : [])]);
   const out: Ev[] = [];
-  const add = (ls: RawLog[]) => { for (const l of ls) { const [abi, src] = source.get(lower(l.address)) ?? [RovixAccountAbi, 'account' as const], e = decode(abi, l, src); if (e) out.push(e); } };
-  const deposits = async (accounts: Address[]) => { for (const l of await logs(from, to, c.usdc, [TRANSFER, null, accounts.map(topic)])) { const e = decode(erc20, l, 'usdc'); if (e) out.push(e); } };
+  const add = (ls: RawLog[]) => { for (const l of ls) { const [abi, kind] = source.get(lower(l.address)) ?? [RovixAccountAbi, 'account' as const], e = decode(abi, l, kind); if (e) out.push(e); } };
+  const deposits = async (accounts: Address[]) => { for (const l of await logs(src, from, to, c.usdc, [TRANSFER, null, accounts.map(topic)])) { const e = decode(erc20, l, 'usdc'); if (e) out.push(e); } };
 
   const [first, ...rest] = chunk(known, 200);
-  await Promise.all([logs(from, to, [...source.keys()].concat(first ?? []) as Address[]).then(add), ...(first ? [deposits(first)] : [])]);
-  for (const some of rest) await Promise.all([logs(from, to, some).then(add), deposits(some)]);
+  await Promise.all([logs(src, from, to, [...source.keys()].concat(first ?? []) as Address[]).then(add), ...(first ? [deposits(first)] : [])]);
+  for (const some of rest) await Promise.all([logs(src, from, to, some).then(add), deposits(some)]);
   const fresh = [...new Set(out.filter((e) => e.name === 'AccountCreated').map((e) => lower(e.args.account)))].filter((a) => !known.includes(a));
-  for (const some of chunk(fresh, 200)) await Promise.all([logs(from, to, some).then(add), deposits(some)]);
+  for (const some of chunk(fresh, 200)) await Promise.all([logs(src, from, to, some).then(add), deposits(some)]);
   return out.sort((a, b) => (a.block === b.block ? a.index - b.index : a.block < b.block ? -1 : 1));
 }
 

@@ -15,7 +15,7 @@ import { Selling } from './selling';
 import { Settings } from './settings';
 import { RovixState, useAction, useRovix } from './state';
 import { Busy, Empty, Skeleton, short } from './ui';
-import { NETWORK } from './wallet';
+import { NETWORK, chainReader } from './wallet';
 
 const STOPS = [['', 'Overview'], ['money', 'Money'], ['agents', 'Agents'], ['payments', 'Payments'], ['selling', 'Selling'], ['settings', 'Settings']] as const;
 /** The four that sit in the phone's tab bar. */
@@ -74,12 +74,18 @@ function Gatehouse() {
   const { stage, wallets, wallet, connect, signIn, signOut, tx, health, refresh } = useRovix(), { busy, error, run } = useAction();
   // Fetched while people read, so the window opens on the first tap instead of seconds later.
   useEffect(() => { if (stage !== 'connect') return; const t = setTimeout(() => wallets.forEach((w) => void w.warm?.().catch(() => {})), 600); return () => clearTimeout(t); }, [stage, wallets]);
+  const openAccount = () => run('Confirm in your wallet', async () => {
+    // A wallet that already opened one must never pay to open another because this page was slow to notice.
+    const have = await chainReader().readContract({ address: health.protocol, abi: RovixProtocolAbi, functionName: 'accountsOpenedBy', args: [wallet!] }).catch(() => []) as readonly string[];
+    if (have.length) { if (!(await refresh(true))) throw new Error('Your account is already open. This page is still catching up, so there is nothing to press. It will show here within a few minutes.'); return; }
+    await tx({ address: health.protocol, abi: RovixProtocolAbi, functionName: 'createAccount' });
+  }, 'Your account is open');
   const err = error && <p className="err" role="alert">{error}</p>;
   if (stage === 'loading') return <div className="gatehouse"><Skeleton rows={3} /></div>;
   if (stage === 'offline') return <div className="gatehouse"><h1 className="d d1">Rovix cannot be reached</h1><p className="lede">Check your connection. Your money is not affected.</p><button type="button" className="btn blue" onClick={() => location.reload()}>Try again</button></div>;
   if (stage === 'setup') return <div className="gatehouse"><h1 className="d d1">Not connected yet</h1><p className="lede">This copy of Rovix still needs {health.missing.length === 1 ? 'one thing' : `${health.missing.length} things`} before it can hold money.</p><table className="rows"><tbody>{health.missing.map((m: any) => <tr key={m.name}><th scope="row" className="m">{m.name}</th><td>{m.what}</td></tr>)}</tbody></table><p>If this is your site, set it up below. If not, see the <Link href="/docs">docs</Link>.</p><Link className="btn blue" href="/setup">Set up this site</Link></div>;
   if (stage === 'open') return <div className="gatehouse"><h1 className="d d1">One confirmation left</h1><p className="lede">Confirm in your wallet to open your account. You need a little ETH for gas.</p>{err}
-    {wallet ? <button type="button" className="btn blue" disabled={!!busy} onClick={() => run('Confirm in your wallet', () => tx({ address: health.protocol, abi: RovixProtocolAbi, functionName: 'createAccount' }), 'Your account is open')}><Busy on={busy} busy="Confirm in your wallet">Open account</Busy></button> : <Wallets />}
+    {wallet ? <button type="button" className="btn blue" disabled={!!busy} onClick={openAccount}><Busy on={busy} busy="Confirm in your wallet">Open account</Busy></button> : <Wallets />}
     <p className="row"><button type="button" className="link" onClick={() => run('Checking', () => refresh(true))}>Check again</button><button type="button" className="link" onClick={() => void signOut()}>Use another wallet</button></p></div>;
   if (stage === 'signin') return <div className="gatehouse"><h1 className="d d1">Sign in</h1><p className="lede">Sign a message in your wallet. It is free and moves no money.</p>{err}<button type="button" className="btn blue" disabled={!!busy} onClick={() => run('Sign in your wallet', signIn)}><Busy on={busy} busy="Sign in your wallet">Sign in</Busy></button><p><button type="button" className="link" onClick={() => void signOut()}>Use another wallet</button></p></div>;
   return <div className="gatehouse"><h1 className="d d1">Open your account</h1><p className="lede">Choose your wallet. Signing in is free and moves no money.</p><Wallets /></div>;

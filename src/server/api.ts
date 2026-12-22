@@ -13,7 +13,7 @@ import { L, balance, post } from './ledger';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
 import { reconcileAccount, reconcileReserve } from './reconcile';
-import { sync, syncTo } from './sync';
+import { eventsReadable, sync, syncTo } from './sync';
 import { PAYMENT_SELECT, agentViews, overview, paymentView } from './views';
 
 interface Ctx { req: Request; url: URL; params: string[]; body: string; dev?: Row; agent?: Row; account?: Row; ip: string; origin: string; cookies: string[] }
@@ -59,13 +59,16 @@ on('GET', '/health', 'public', async () => {
         out.operator = { address: operator().address, allowed, gas: formatUnits(gas, 18), low: gas < 200_000_000_000_000n };
         out.paused = paused;
         out.receiptSigner = receiptSigner().address;
-        out.ok = missing.length === 0 && allowed && gas > 0n && !paused;
+        if (!events || Date.now() - events.at > 60_000) events = { at: Date.now(), ok: await eventsReadable() };
+        out.events = events.ok;
+        out.ok = missing.length === 0 && allowed && gas > 0n && !paused && events.ok;
       }
     } catch (e) { out.ok = false; out.chainError = 'The network could not be reached.'; console.error('health:', (e as Error).message); }
   }
   return out;
 });
 
+let events: { at: number; ok: boolean } | undefined;
 let transparency: { at: number; value: unknown } | undefined;
 on('GET', '/transparency', 'public', async () => {
   if (transparency && Date.now() - transparency.at < 8_000) return transparency.value;
@@ -133,7 +136,7 @@ on('POST', '/account/sync', 'session', async (c) => {
     transparency = undefined; // The totals just changed.
   } else result = await sync();
   const [a] = await (await db()).query('select *, reconciled_at is null or reconciled_at < now() - interval \'60 seconds\' as due from accounts where developer_id = $1', [c.dev!.id]);
-  const rec = a && (txHash || a.due) && result.behind < 50n ? await reconcileAccount(a.address) : null;
+  const rec = a && (txHash || a.due) && result.behind < 250n ? await reconcileAccount(a.address) : null;
   return { behind: result.behind, account: a ? getAddress(a.address) : null, reconciled: rec ? rec.ok : null };
 });
 
