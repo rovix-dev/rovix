@@ -6,15 +6,15 @@ import { formatUsd, parseUsd } from '@/lib/money';
 import { useAction, useRovix, type Agent } from './state';
 import { chainReader, explain } from './signing';
 import { NETWORK } from './wallet';
-import { Busy, Dialog, Money, usd } from './ui';
+import { Busy, Copy, Dialog, Money, usd } from './ui';
 
 export const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']);
 const plain = (v: bigint) => formatUsd(v, { symbol: false }).replace(/,/g, '').replace(/\.00$/, '');
 
 /** USDC in the owner's wallet. It is public, so it can be read without connecting anything. */
 export function useWalletUsdc(): bigint | undefined {
-  const { data, health } = useRovix(), usdc = health.contracts?.usdc, owner = data!.account.owner, funded = data!.totals.funded, [have, setHave] = useState<bigint>();
-  useEffect(() => { if (usdc) chainReader().readContract({ address: usdc, abi: erc20, functionName: 'balanceOf', args: [owner] }).then(setHave).catch(() => {}); }, [usdc, owner, funded]);
+  const { data, health, version } = useRovix(), usdc = health.contracts?.usdc, owner = data!.account.owner, [have, setHave] = useState<bigint>();
+  useEffect(() => { if (usdc) chainReader().readContract({ address: usdc, abi: erc20, functionName: 'balanceOf', args: [owner] }).then(setHave).catch(() => {}); }, [usdc, owner, version]);
   return have;
 }
 
@@ -25,7 +25,7 @@ export function useWalletUsdc(): bigint | undefined {
 export function useFunds(had = 0n) {
   const { data, health, tx } = useRovix(), wallet = useWalletUsdc(), [step, setStep] = useState('Confirm in your wallet');
   const here = BigInt(data!.totals.free) + had, max = wallet === undefined ? undefined : here + wallet, short = (n: bigint | null) => (n !== null && n > here ? n - here : 0n);
-  const hint = (n: bigint | null) => (max !== undefined && n !== null && n > max ? undefined : short(n) ? `${usd(short(n))} of this comes from your wallet, so you confirm twice.` : max === 0n ? `There is no USDC on ${NETWORK.name} in your account or wallet yet. You can give it money later.` : here > 0n ? `You have ${usd(here)} in your account${wallet ? ` and ${usd(wallet)} in your wallet` : ''}.` : wallet ? `You have ${usd(wallet)} in your wallet.` : 'Take it back whenever you like.');
+  const hint = (n: bigint | null) => (max !== undefined && n !== null && n > max ? undefined : short(n) ? `${usd(short(n))} of this comes from your wallet, so you confirm twice.` : here > 0n ? `You have ${usd(here)} in your account${wallet ? ` and ${usd(wallet)} in your wallet` : ''}.` : wallet ? `You have ${usd(wallet)} in your wallet.` : 'Take it back whenever you like.');
   const pay = async (n: bigint, last: { functionName: string; args: readonly unknown[] }, name: string) => {
     const more = short(n), account = data!.account.address;
     if (more) { setStep('Confirm 1 of 2: add the money'); await tx({ address: health.contracts.usdc, abi: erc20, functionName: 'transfer', args: [account, more] }); setStep(`Confirm 2 of 2: ${name}`); } else setStep('Confirm in your wallet');
@@ -36,8 +36,18 @@ export function useFunds(had = 0n) {
   return { max, quick: here > 0n ? here : wallet ?? 0n, hint, pay, step };
 }
 
+/** Below this an agent could not make a single useful payment. */
+export const LEAST = 1_000_000n;
+
+/** Nothing here and nothing in the wallet. The page keeps looking, so the money shows up by itself. */
+export function SendHere() {
+  const { data } = useRovix(), account = data!.account.address;
+  return <><p className="hint" style={{ margin: '18px 0 8px' }}>Your account address on {NETWORK.name}</p><div className="row"><code className="m addr">{account}</code><Copy text={account} label="Copy address" main /></div><p className="hint" style={{ marginTop: 14 }}>Send only USDC on {NETWORK.name}. It shows here within a minute of arriving.</p></>;
+}
+
 export function GiveMoney({ a, onClose }: { a: Agent; onClose(): void }) {
   const had = BigInt(a.allocated), { max, quick, hint, pay, step } = useFunds(had), { busy, error, run } = useAction(), [v, set] = useState(had ? plain(had) : ''), n = parseUsd(v);
+  if (max === 0n) return <Dialog title={`Money for ${a.name}`} onClose={onClose}><p>You have no USDC yet. Send some to your account from any wallet or exchange.</p><SendHere /></Dialog>;
   return <Dialog title={`Money for ${a.name}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('go', () => pay(n!, { functionName: 'setAllocation', args: [BigInt(a.number), n!] }, 'give it'), `${a.name} can use ${usd(n!)}`)) onClose(); }}>
     <Money label="Money it can use" value={v} set={set} max={max} quick={quick} hint={had && n !== null && n < had ? `${usd(had - n)} goes back to your account. A payment in progress may fail.` : hint(n)} />{error && <p className="err" role="alert">{error}</p>}
     <div className="row end-row"><button className="btn blue" disabled={!!busy || n === null || (max !== undefined && n > max) || n === had}><Busy on={busy && step} busy={step}>Give it {n !== null ? usd(n) : 'money'}</Busy></button></div></form></Dialog>;

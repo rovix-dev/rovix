@@ -5,7 +5,7 @@ import { getAddress, isAddress, type Address } from 'viem';
 import { RovixAccountAbi } from '@contracts/abi';
 import { formatCents, parseUsd } from '@/lib/money';
 import { useAction, useLoad, useRovix } from './state';
-import { erc20, useWalletUsdc } from './funds';
+import { erc20, SendHere, useWalletUsdc } from './funds';
 import { NETWORK } from './wallet';
 import { Busy, Copy, Dialog, Field, Fold, Halves, Money, Skeleton, usd, useAsked, when } from './ui';
 
@@ -39,9 +39,9 @@ export function MoneyPage() {
 
 function AddMoney({ usdc, account, onClose }: { usdc: Address; account: Address; onClose(): void }) {
   const { tx } = useRovix(), { busy, error, run } = useAction(), [v, set] = useState(''), have = useWalletUsdc(), n = parseUsd(v);
+  if (have === 0n) return <Dialog title="Add USDC" onClose={onClose}><p>Your wallet has no USDC on {NETWORK.name}. Send some to your account from any wallet or exchange.</p><SendHere />{NETWORK.id === 84532 && <p style={{ marginTop: 14 }}><a href="https://faucet.circle.com" target="_blank" rel="noreferrer">Get free test USDC from Circle</a></p>}</Dialog>;
   return <Dialog title="Add USDC" onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', () => tx({ address: usdc, abi: erc20, functionName: 'transfer', args: [account, n!] }), `${usd(n!)} added`)) onClose(); }}>
-    <Money label="Amount" value={v} set={set} max={have} hint={have === undefined ? 'Reading your wallet balance.' : have === 0n ? `Your wallet has no USDC on ${NETWORK.name}.` : 'Sent from your wallet to your Rovix account.'} />
-    {have === 0n && NETWORK.id === 84532 && <p style={{ marginTop: 8 }}><a href="https://faucet.circle.com" target="_blank" rel="noreferrer">Get free test USDC from Circle</a></p>}
+    <Money label="Amount" value={v} set={set} max={have} hint={have === undefined ? 'Reading your wallet balance.' : 'Sent from your wallet to your Rovix account.'} />
     {error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button className="btn blue" disabled={!!busy || !n || (have !== undefined && n > have)}><Busy on={busy} busy="Confirm in your wallet">Add {n ? usd(n) : 'USDC'}</Busy></button></div></form></Dialog>;
 }
 function Withdraw({ onClose }: { onClose(): void }) {
