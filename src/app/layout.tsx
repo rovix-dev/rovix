@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from 'next';
 import localFont from 'next/font/local';
 import './globals.css';
 
-const display = localFont({ src: '../fonts/anybody.woff2', variable: '--font-display', weight: '100 900', declarations: [{ prop: 'font-stretch', value: '50% 150%' }], display: 'swap', adjustFontFallback: 'Arial' });
-const body = localFont({ src: '../fonts/schibsted.woff2', variable: '--font-body', weight: '400 900', display: 'swap', adjustFontFallback: 'Arial' });
-const mono = localFont({ src: '../fonts/martian-mono.woff2', variable: '--font-mono', weight: '100 800', declarations: [{ prop: 'font-stretch', value: '75% 112.5%' }], display: 'swap', preload: false });
+const display = localFont({ src: '../fonts/anybody.woff2', variable: '--font-display', weight: '600 900', declarations: [{ prop: 'font-stretch', value: '60% 150%' }], display: 'swap', adjustFontFallback: 'Arial' });
+const body = localFont({ src: '../fonts/schibsted.woff2', variable: '--font-body', weight: '400 750', display: 'swap', adjustFontFallback: 'Arial' });
+const mono = localFont({ src: '../fonts/martian-mono.woff2', variable: '--font-mono', weight: '400 700', declarations: [{ prop: 'font-stretch', value: '75%' }], display: 'swap', preload: false });
 
 const site = process.env.NEXT_PUBLIC_SITE_URL ?? (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : 'http://localhost:3000');
 const description = 'Give your AI agent USDC to spend on Base. You set the limits.';

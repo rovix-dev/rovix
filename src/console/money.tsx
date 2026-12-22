@@ -5,7 +5,8 @@ import { RovixAccountAbi } from '@contracts/abi';
 import { formatCents, parseUsd } from '@/lib/money';
 import { STOCKS } from '@/lib/network';
 import { useAction, useLoad, useRovix } from './state';
-import { NETWORK, chainReader } from './wallet';
+import { chainReader } from './signing';
+import { NETWORK } from './wallet';
 import { Busy, Copy, Dialog, Field, Fold, Halves, Money, Skeleton, usd, useAsked, when } from './ui';
 
 export const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']);

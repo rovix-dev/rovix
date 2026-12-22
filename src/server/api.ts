@@ -58,6 +58,9 @@ on('GET', '/health', 'public', async () => {
         const [gas, allowed, paused] = await Promise.all([pub().getBalance({ address: operator().address }), pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'isOperator', args: [operator().address] }), pub().readContract({ address: protocolAddress(), abi: RovixProtocolAbi, functionName: 'paused' })]);
         out.operator = { address: operator().address, allowed, gas: formatUnits(gas, 18), low: gas < 200_000_000_000_000n };
         out.paused = paused;
+        // Where this runs and how far away its database is. The two should be neighbours.
+        const began = performance.now(); await (await db()).query('select 1'); const first = performance.now(); await (await db()).query('select 1');
+        out.speed = { region: process.env.VERCEL_REGION ?? null, databaseMs: Math.round(performance.now() - first), firstMs: Math.round(first - began) };
         out.receiptSigner = receiptSigner().address;
         if (!events || Date.now() - events.at > 60_000) events = { at: Date.now(), ok: await eventsReadable(), connection: await ownConnection() };
         out.events = events.ok; out.connection = events.connection;
@@ -111,20 +114,26 @@ on('POST', '/auth/end', 'public', async (c) => {
   return { ok: true };
 });
 const me = async (dev: Row) => {
-  const d = await db(), [a] = await d.query('select * from accounts where developer_id = $1', [dev.id]);
-  const [p] = await d.query('select * from providers where developer_id = $1', [dev.id]);
+  const d = await db(), [[a], [p]] = await Promise.all([d.query('select * from accounts where developer_id = $1', [dev.id]), d.query('select * from providers where developer_id = $1', [dev.id])]);
   return { wallet: getAddress(dev.wallet), account: a ? accountView(a) : null, provider: p ? providerView(p) : null };
 };
 on('GET', '/me', 'session', (c) => me(c.dev!));
-/** The same, for a page that does not know yet whether anyone is signed in. Being signed out is an answer, not an error. */
-on('GET', '/session', 'public', async (c) => { const dev = await sessionDeveloper(cookie(c.req)); return { me: dev ? await me(dev) : null }; });
+/** Everything the console needs to open, in one answer, from our own records only, so it never waits for the network. Being signed out is an answer, not an error. */
+on('GET', '/session', 'public', async (c) => {
+  const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
+  if (missing.length) return base;
+  const dev = await sessionDeveloper(cookie(c.req)); if (!dev) return base;
+  const who = await me(dev);
+  return { ...base, me: who, account: who.account ? await account(dev) : null };
+});
 
 // ------------------------------------------------------------------ account
 
-on('GET', '/account', 'read', async (c) => {
-  const a = await accountOf(c.dev!), d = await db();
-  return { account: accountView(a), feeBps: await feeBpsFor(d.query, a.owner), ...(await overview(a.address)) };
-});
+const account = async (dev: Row) => {
+  const a = await accountOf(dev), d = await db(), [feeBps, view] = await Promise.all([feeBpsFor(d.query, a.owner), overview(a.address)]);
+  return { account: accountView(a), feeBps, ...view };
+};
+on('GET', '/account', 'read', (c) => account(c.dev!));
 
 /** Called after the owner signs something in their wallet, and when the console opens. */
 on('POST', '/account/sync', 'session', async (c) => {

@@ -47,6 +47,9 @@ async function openEmbedded(dir: string | undefined): Promise<Db> {
 }
 
 async function migrate(d: Db) {
+  // Nearly always up to date already. One question, not a lock, on every cold start.
+  const now = await d.query('select max(id) as n from migrations').catch(() => []);
+  if (Number(now[0]?.n ?? 0) >= MIGRATIONS.length) return;
   await d.query('create table if not exists migrations (id int primary key, applied_at timestamptz not null default now())');
   await d.tx(async (q) => {
     await q('lock table migrations in exclusive mode');

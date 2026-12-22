@@ -3,7 +3,8 @@ import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { createWalletClient, formatEther, getContractAddress, http, isAddress, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { CHAIN, NETWORK, chainReader, explain } from './wallet';
+import { CHAIN, chainReader, explain } from './signing';
+import { NETWORK } from './wallet';
 import { Busy, Copy, Field, Skeleton } from './ui';
 
 const live = async (a: Address) => ((await chainReader().getCode({ address: a })) ?? '0x').length > 2;

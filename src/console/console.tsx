@@ -1,23 +1,20 @@
 'use client';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect } from 'react';
-import { RovixProtocolAbi } from '@contracts/abi';
+import { Suspense, lazy, useEffect } from 'react';
 import { Mark } from '@/components/mark';
 import { Menu } from '@/components/menu';
 import { Track } from '@/components/track';
-import { AgentPage } from './agent';
-import { Credits } from './credits';
-import { Agents, Overview } from './desk';
-import { MoneyPage } from './money';
-import { Payments } from './payments';
-import { Selling } from './selling';
-import { Settings } from './settings';
+import { Agents, Overview, warmDesk } from './desk';
 import { RovixState, useAction, useRovix } from './state';
 import { Busy, Empty, Skeleton, short } from './ui';
-import { NETWORK, chainReader } from './wallet';
+import { NETWORK } from './wallet';
 
 const STOPS = [['', 'Overview'], ['money', 'Money'], ['agents', 'Agents'], ['payments', 'Payments'], ['selling', 'Selling'], ['settings', 'Settings']] as const;
+/** Each screen is its own download. All of them are fetched once the first one is up, so moving between them never waits. */
+const parts = { agent: () => import('./agent'), money: () => import('./money'), credits: () => import('./credits'), payments: () => import('./payments'), selling: () => import('./selling'), settings: () => import('./settings') };
+const AgentPage = lazy(() => parts.agent().then((m) => ({ default: m.AgentPage }))), MoneyPage = lazy(() => parts.money().then((m) => ({ default: m.MoneyPage }))), Credits = lazy(() => parts.credits().then((m) => ({ default: m.Credits }))), Payments = lazy(() => parts.payments().then((m) => ({ default: m.Payments }))), Selling = lazy(() => parts.selling().then((m) => ({ default: m.Selling }))), Settings = lazy(() => parts.settings().then((m) => ({ default: m.Settings })));
+
 /** The four that sit in the phone's tab bar. */
 const ICONS: Record<string, React.ReactNode> = {
   '': <path d="M3.5 11 12 3.5 20.5 11V20.5H14.5V14.5H9.5V20.5H3.5Z" />,
@@ -25,14 +22,15 @@ const ICONS: Record<string, React.ReactNode> = {
   agents: <><path d="M19.8 8.2A8.7 8.7 0 1 0 19.8 15.8" /><circle cx="12" cy="12" r="2.6" fill="currentColor" /></>,
   payments: <path d="M5 3.5H19V20.5L16.7 18.7 14.3 20.5 12 18.7 9.7 20.5 7.3 18.7 5 20.5ZM9 8.5H15M9 13H15" />,
 };
-const VIEWS: Record<string, () => React.ReactNode> = { '': Overview, money: MoneyPage, credits: Credits, agents: Agents, payments: Payments, selling: Selling, settings: Settings };
+const VIEWS: Record<string, React.ComponentType> = { '': Overview, money: MoneyPage, credits: Credits, agents: Agents, payments: Payments, selling: Selling, settings: Settings };
 
 export function Console() { return <RovixState><Frame /></RovixState>; }
 
 function Frame() {
-  const { stage, note, data } = useRovix(), path = usePathname(), parts = path.replace(/^\/app\/?/, '').split('/').filter(Boolean), view = parts[0] ?? '', ready = stage === 'ready';
+  const { stage, note, data } = useRovix(), path = usePathname(), where = path.replace(/^\/app\/?/, '').split('/').filter(Boolean), view = where[0] ?? '', ready = stage === 'ready';
   const View = VIEWS[view], here = (v: string) => v === view || (v === 'money' && view === 'credits');
   useEffect(() => { window.scrollTo(0, 0); }, [path]);
+  useEffect(() => { if (!ready) return; const t = setTimeout(() => [...Object.values(parts), warmDesk].forEach((p) => void p().catch(() => {})), 500); return () => clearTimeout(t); }, [ready]);
   const stops = STOPS.map(([v, label]) => ({ href: `/app${v && `/${v}`}`, label, on: here(v), icon: ICONS[v] && <svg viewBox="0 0 24 24" width="25" height="25" aria-hidden="true">{ICONS[v]}</svg> }));
   return (
     <div className="shell con">
@@ -46,7 +44,7 @@ function Frame() {
         {NETWORK.testnet && <p className="net m">{NETWORK.name}, not real USDC.{data && <> Account {short(data.account.address)}</>}</p>}
         {ready && data?.account.hold && <p className="alarm" role="alert">Payments are on hold. {data.account.hold}</p>}
         {ready && data?.account.frozen && <p className="alarm" role="alert">Your account is frozen, so agents cannot spend. <Link href="/app/settings">Unfreeze it</Link></p>}
-        {!ready ? <Gatehouse /> : view === 'agents' && parts[1] ? <AgentPage key={parts[1]} id={parts[1]} /> : View ? <View /> : <Empty title="Nothing here"><p>That page does not exist.</p><Link className="btn quiet" href="/app">Go to Overview</Link></Empty>}
+        <Suspense fallback={<Skeleton rows={4} />}>{!ready ? <Gatehouse /> : view === 'agents' && where[1] ? <AgentPage key={where[1]} id={where[1]} /> : View ? <View /> : <Empty title="Nothing here"><p>That page does not exist.</p><Link className="btn quiet" href="/app">Go to Overview</Link></Empty>}</Suspense>
       </main>
       <div className="note" role="status">{note && <p className={note.ok ? '' : 'no'}>{note.text}</p>}</div>
     </div>
@@ -73,8 +71,9 @@ function WalletIcon({ id }: { id: string }) {
 function Gatehouse() {
   const { stage, wallets, wallet, connect, signIn, signOut, tx, health, refresh } = useRovix(), { busy, error, run } = useAction();
   // Fetched while people read, so the window opens on the first tap instead of seconds later.
-  useEffect(() => { if (stage !== 'connect') return; const t = setTimeout(() => wallets.forEach((w) => void w.warm?.().catch(() => {})), 600); return () => clearTimeout(t); }, [stage, wallets]);
+  useEffect(() => { if (stage !== 'connect') return; if ((navigator as any).connection?.saveData) return; const t = setTimeout(() => wallets.forEach((w) => void w.warm?.().catch(() => {})), 1200); return () => clearTimeout(t); }, [stage, wallets]);
   const openAccount = () => run('Confirm in your wallet', async () => {
+    const [{ chainReader }, { RovixProtocolAbi }] = await Promise.all([import('./signing'), import('@contracts/abi')]);
     // A wallet that already opened one must never pay to open another because this page was slow to notice.
     const have = await chainReader().readContract({ address: health.protocol, abi: RovixProtocolAbi, functionName: 'accountsOpenedBy', args: [wallet!] }).catch(() => []) as readonly string[];
     if (have.length) { if (!(await refresh(true))) throw new Error('Your account is already open. This page is still catching up, so there is nothing to press. It will show here within a few minutes.'); return; }

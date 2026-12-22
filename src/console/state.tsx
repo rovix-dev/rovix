@@ -1,7 +1,10 @@
 'use client';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { getAddress, type Address, type Hex } from 'viem';
-import { explain, findWallets, sendTx, signerFor, type Provider, type WalletOption } from './wallet';
+import type { Address, Hex } from 'viem';
+import { findWallets, type Provider, type WalletOption } from './wallet';
+
+/** Signing code is large and only needed once someone acts, so it arrives after the page does. */
+const signing = () => import('./signing');
 
 export class CallError extends Error { constructor(public code: string, message: string, public status: number) { super(message); } }
 export async function call<T = any>(method: string, path: string, body?: unknown): Promise<T> {
@@ -19,6 +22,7 @@ export interface Agent {
 }
 export interface Account { account: { address: Address; owner: Address; frozen: boolean; hold: string | null; reconciledAt: string | null }; feeBps: number; totals: Record<'funded' | 'withdrawn' | 'spent' | 'volume' | 'fees' | 'inAccount' | 'free' | 'withAgents' | 'reserved' | 'creditsFree' | 'creditsWithAgents', string> & { pending: number; activeAgents: number }; agents: Agent[] }
 type Stage = 'loading' | 'setup' | 'offline' | 'connect' | 'signin' | 'open' | 'ready';
+interface Boot { missing: { name: string; what: string }[]; protocol: Address | null; contracts: { usdc: Address | null }; me: Me | null; account: Account | null }
 interface Me { wallet: Address; account: { address: Address } | null; provider: any }
 
 interface Ctx {
@@ -38,29 +42,37 @@ export function RovixState({ children }: { children: React.ReactNode }) {
   const provider = useRef<Provider>(undefined), timer = useRef<number>(undefined), tried = useRef(false);
   const say = useCallback((ok: boolean, text: string) => { setNote({ ok, text }); clearTimeout(timer.current); timer.current = window.setTimeout(() => setNote(undefined), ok ? 5000 : 9000); }, []);
 
-  const load = useCallback(async () => {
-    const m = await call<Me>('GET', '/me'); setMe(m);
-    if (m.account) { setData(await call<Account>('GET', '/account')); setStage('ready'); } else { setData(undefined); setStage('open'); }
-    setVersion((v) => v + 1); return !!m.account;
+  /** Who is signed in and everything about their account, in one request. */
+  const show = useCallback((b: Boot) => {
+    setHealth(b);
+    if (b.missing.length) { setStage('setup'); return false; }
+    setMe(b.me ?? undefined); setData(b.account ?? undefined);
+    if (!b.me) seen.clear();
+    setStage(!b.me ? (provider.current ? 'signin' : 'connect') : b.account ? 'ready' : 'open');
+    if (b.me) setVersion((v) => v + 1);
+    return !!b.account;
   }, []);
   const refresh = useCallback(async (sync = false) => {
-    if (sync) await call('POST', '/account/sync', {}).catch((e) => { if (e.status === 401) throw e; });
-    try { return await load(); } catch (e: any) { if (e.status === 401) { setMe(undefined); setData(undefined); setStage(provider.current ? 'signin' : 'connect'); return false; } throw e; }
-  }, [load]);
+    if (sync) await call('POST', '/account/sync', {}).catch(() => {});
+    return show(await call<Boot>('GET', '/session'));
+  }, [show]);
 
   useEffect(() => {
     let stop = () => {};
     (async () => {
       try {
-        const h = await call('GET', '/health'); setHealth(h);
-        if (h.missing?.length) return setStage('setup');
+        // The page asks for this before any of its code has arrived. Use that answer once.
+        const w = window as unknown as { __rovix?: Promise<Boot | null> }, early = w.__rovix; w.__rovix = undefined;
+        const b = (await early) || (await call<Boot>('GET', '/session'));
+        show(b); if (b.missing.length) return;
         stop = findWallets(setWallets);
-        if (!(await call<{ me: Me | null }>('GET', '/session')).me) return setStage('connect');
-        await refresh(); void refresh(true).catch(() => {});
+        if (b.me) void refresh(true).catch(() => {});
       } catch { setStage((s) => (s === 'loading' ? 'offline' : s)); }
     })();
     return () => stop();
-  }, [refresh]);
+  }, [refresh, show]);
+  // Fetch the rest while nothing else is happening, so the first press does not wait for it.
+  useEffect(() => { if (stage === 'loading' || stage === 'offline' || stage === 'setup') return; const t = setTimeout(() => void signing().catch(() => {}), 400); return () => clearTimeout(t); }, [stage]);
 
   // Deposits and payments happen outside this page, so look again while it is open.
   useEffect(() => { if (stage !== 'ready' && stage !== 'open') return; const t = setInterval(() => { if (document.visibilityState === 'visible') void refresh(true).catch(() => {}); }, 15_000); return () => clearInterval(t); }, [stage, refresh]);
@@ -68,10 +80,10 @@ export function RovixState({ children }: { children: React.ReactNode }) {
   const attach = useCallback(async (w: WalletOption, quiet: boolean) => {
     const p = await w.open(), [a] = (await p.request({ method: quiet ? 'eth_accounts' : 'eth_requestAccounts' })) as string[];
     if (!a) { if (quiet) return undefined; throw new Error('The wallet did not share an address.'); }
-    provider.current = p; setWallet(getAddress(a)); remember(w.id);
-    p.on?.('accountsChanged', (x: string[]) => { if (x[0]) setWallet(getAddress(x[0])); else { provider.current = undefined; setWallet(undefined); } });
+    provider.current = p; setWallet(a as Address); remember(w.id);
+    p.on?.('accountsChanged', (x: string[]) => { if (x[0]) setWallet(x[0] as Address); else { provider.current = undefined; setWallet(undefined); } });
     setStage((s) => (s === 'connect' ? 'signin' : s));
-    return getAddress(a);
+    return a as Address;
   }, []);
   // Come back to the wallet used last time, without a prompt.
   useEffect(() => { if (tried.current || !wallets.length) return; const w = wallets.find((x) => x.id === recall()); if (w && w.id !== 'walletconnect' && w.id !== 'base') { tried.current = true; void attach(w, true).catch(() => {}); } }, [wallets, attach]);
@@ -79,18 +91,18 @@ export function RovixState({ children }: { children: React.ReactNode }) {
   const signIn = useCallback(async (as?: Address) => {
     const p = provider.current, who = as ?? wallet; if (!p || !who) throw new Error('Connect a wallet first.');
     const { message } = await call('POST', '/auth/start', { address: who });
-    const signature = await signerFor(p, who).signMessage({ message });
+    const { signerFor } = await signing(), signature = await signerFor(p, who).signMessage({ message });
     await call('POST', '/auth/finish', { message, signature }); await refresh(true);
   }, [wallet, refresh]);
   // Connecting and signing in are one decision, so they are one tap.
   const connect = useCallback(async (w: WalletOption) => { const a = await attach(w, false); if (a && stage !== 'ready' && stage !== 'open') await signIn(a); }, [attach, signIn, stage]);
-  const signOut = useCallback(async () => { await call('POST', '/auth/end').catch(() => {}); await provider.current?.disconnect?.().catch(() => {}); provider.current = undefined; remember(); setWallet(undefined); setMe(undefined); setData(undefined); setStage('connect'); }, []);
+  const signOut = useCallback(async () => { await call('POST', '/auth/end').catch(() => {}); await provider.current?.disconnect?.().catch(() => {}); provider.current = undefined; remember(); seen.clear(); setWallet(undefined); setMe(undefined); setData(undefined); setStage('connect'); }, []);
 
   const tx = useCallback(async (t: Parameters<Ctx['tx']>[0]) => {
     if (!provider.current || !wallet) throw new Error('Your wallet is not connected on this device. Connect it under Settings to make changes.');
     const owner = data?.account.owner ?? me?.wallet;
-    if (owner && wallet !== owner) throw new Error(`Switch your wallet to ${owner.slice(0, 6)}\u2026${owner.slice(-4)}, which owns this account.`);
-    const hash = await sendTx(provider.current, wallet, t);
+    if (owner && wallet.toLowerCase() !== owner.toLowerCase()) throw new Error(`Switch your wallet to ${owner.slice(0, 6)}\u2026${owner.slice(-4)}, which owns this account.`);
+    const { sendTx } = await signing(), hash = await sendTx(provider.current, wallet, t);
     try { await call('POST', '/account/sync', { txHash: hash }); } catch (e: any) {
       // The wallet has already sent it. Only a refusal by the network means it did not happen, so never invite a second try.
       if (e.code === 'transaction_failed') throw e;
@@ -108,12 +120,14 @@ export function useAction() {
   const { say } = useRovix(), [busy, setBusy] = useState<string | null>(null), [error, setError] = useState('');
   const run = useCallback(async (label: string, fn: () => Promise<unknown>, done?: string) => {
     setBusy(label); setError('');
-    try { await fn(); if (done) say(true, done); return true; } catch (e) { const m = explain(e); setError(m); say(false, m); return false; } finally { setBusy(null); }
+    try { await fn(); if (done) say(true, done); return true; } catch (e) { const m = e instanceof CallError ? e.message : (await signing()).explain(e); setError(m); say(false, m); return false; } finally { setBusy(null); }
   }, [say]);
   return { busy, error, run, clear: () => setError('') };
 }
+/** What each screen showed last. Coming back shows it at once, and fresh figures replace it when they arrive. */
+const seen = new Map<string, unknown>();
 export function useLoad<T>(path: string | null): { data?: T; error?: string; reload(): void } {
   const { version } = useRovix(), [s, set] = useState<{ data?: T; error?: string; path?: string }>({}), [n, bump] = useState(0);
-  useEffect(() => { if (!path) return; let on = true; call<T>('GET', path).then((data) => on && set({ data, path })).catch((e) => on && set((o) => ({ ...o, error: e.message }))); return () => { on = false; }; }, [path, version, n]);
-  return { data: s.path === path ? s.data : undefined, error: s.error, reload: () => bump((x) => x + 1) };
+  useEffect(() => { if (!path) return; let on = true; call<T>('GET', path).then((data) => { seen.set(path, data); if (on) set({ data, path }); }).catch((e) => on && set((o) => ({ ...o, error: e.message }))); return () => { on = false; }; }, [path, version, n]);
+  return { data: s.path === path && s.data !== undefined ? s.data : path ? (seen.get(path) as T | undefined) : undefined, error: s.error, reload: () => bump((x) => x + 1) };
 }

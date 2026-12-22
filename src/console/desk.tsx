@@ -1,10 +1,14 @@
 'use client';
+import { Suspense, lazy } from 'react';
 import Link from 'next/link';
 import { call, useAction, useRovix, type Agent } from './state';
-import { NewAgent } from './new-agent';
 import { PaymentTable } from './payments';
 import { formatCents } from '@/lib/money';
 import { Empty, Gauge, Tag, usd, useAsked } from './ui';
+
+/** Makes keys, so it brings the signing code with it. Fetched just after the page appears. */
+const newAgent = () => import('./new-agent'), NewAgent = lazy(() => newAgent().then((m) => ({ default: m.NewAgent })));
+export const warmDesk = newAgent;
 
 const n = (v: string) => Number(v), cents = formatCents;
 /** Where you stand and what to do next. */
@@ -37,7 +41,7 @@ export function Agents() {
       <div className="head"><h1 className="d d2">Agents</h1>{agents.length > 0 && <button type="button" className="btn blue" onClick={() => setAdding(true)}>Add an agent</button>}</div>
       {agents.length === 0 ? <Empty title="Add your first agent"><p>Give it a name, money and limits.</p><button type="button" className="btn blue" onClick={() => setAdding(true)}>Add an agent</button></Empty> : <ul className="desk">{agents.map((a) => <Channel key={a.id} a={a} most={most} />)}</ul>}
       {closed > 0 && <p className="hint" style={{ marginTop: 18 }}>{closed} closed {closed === 1 ? 'agent is' : 'agents are'} not shown. Their payments are still under <Link href="/app/payments">Payments</Link>.</p>}
-      {adding && <NewAgent onClose={() => setAdding(false)} onDone={() => setAdding(false)} />}
+      {adding && <Suspense fallback={null}><NewAgent onClose={() => setAdding(false)} onDone={() => setAdding(false)} /></Suspense>}
     </>
   );
 }

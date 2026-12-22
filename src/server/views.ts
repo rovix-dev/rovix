@@ -36,13 +36,11 @@ export async function agentViews(account: string, id?: string) {
 }
 
 export async function overview(account: string) {
-  const d = await db(), agents = await agentViews(account);
-  const b = await balances(d.query, [L.vault(account), L.free(account), L.credits(account)]);
-  const [t] = await d.query(`select
+  const d = await db(), [agents, b, [t], [f]] = await Promise.all([agentViews(account), balances(d.query, [L.vault(account), L.free(account), L.credits(account)]), d.query(`select
     coalesce(sum(amount + fee - refunded) filter (where status in ('settled','accepted','refunded')), 0)::text as spent, coalesce(sum(amount) filter (where status in ('settled','accepted','refunded')), 0)::text as volume,
-    coalesce(sum(fee) filter (where status in ('settled','accepted')), 0)::text as fees, count(*) filter (where status in ('authorized','submitted'))::int as pending from payments where account = $1`, [account]);
-  const [f] = await d.query(`select coalesce(sum(l.amount) filter (where e.type in ('deposit','conversion')), 0)::text as funded, coalesce(-sum(l.amount) filter (where e.type = 'withdrawal'), 0)::text as withdrawn
-    from ledger_entries e join ledger_lines l on l.entry_id = e.id and l.ledger_account = 'vault:' || e.account where e.account = $1`, [account]);
+    coalesce(sum(fee) filter (where status in ('settled','accepted')), 0)::text as fees, count(*) filter (where status in ('authorized','submitted'))::int as pending from payments where account = $1`, [account]),
+  d.query(`select coalesce(sum(l.amount) filter (where e.type in ('deposit','conversion')), 0)::text as funded, coalesce(-sum(l.amount) filter (where e.type = 'withdrawal'), 0)::text as withdrawn
+    from ledger_entries e join ledger_lines l on l.entry_id = e.id and l.ledger_account = 'vault:' || e.account where e.account = $1`, [account])]);
   const sum = (k: 'available' | 'reserved' | 'credits') => agents.reduce((s, a) => s + a[k], 0n);
   return {
     totals: {

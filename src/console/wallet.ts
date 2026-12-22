@@ -1,18 +1,10 @@
-import { createPublicClient, createWalletClient, custom, defineChain, http, BaseError, ContractFunctionRevertedError, UserRejectedRequestError, type Address, type Hex, type PublicClient } from 'viem';
-import { base, baseSepolia } from 'viem/chains';
 import { networkFor } from '@/lib/network';
 
-/** Wallet access, with nothing loaded until someone picks a wallet. */
+/** Finding wallets. Everything that signs or reads the chain is in signing.ts, which the console loads after it has appeared. */
 export interface Provider { request(a: { method: string; params?: unknown }): Promise<any>; on?(e: string, f: (...a: any[]) => void): void; removeListener?(e: string, f: (...a: any[]) => void): void; disconnect?(): Promise<void> }
 export interface WalletOption { id: string; name: string; hint?: string; icon?: string; open(): Promise<Provider>; warm?(): Promise<unknown> }
 
 export const NETWORK = networkFor(process.env.NEXT_PUBLIC_ROVIX_CHAIN);
-const localRpc = process.env.NEXT_PUBLIC_ROVIX_LOCAL_RPC || NETWORK.rpcUrl;
-export const CHAIN = NETWORK.id === 8453 ? base : NETWORK.id === 84532 ? baseSepolia
-  : defineChain({ id: NETWORK.id, name: NETWORK.name, nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, rpcUrls: { default: { http: [localRpc] } } });
-let reader: PublicClient | undefined;
-export const chainReader = () => (reader ??= createPublicClient({ chain: CHAIN, transport: http(NETWORK.id === 31337 ? localRpc : undefined), pollingInterval: NETWORK.id === 31337 ? 200 : 1500 }) as PublicClient);
-
 const projectId = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID;
 
 export function findWallets(update: (w: WalletOption[]) => void): () => void {
@@ -47,40 +39,4 @@ async function frameWindow() {
     }
     await new Promise((r) => setTimeout(r, 100));
   }
-}
-
-export async function switchChain(p: Provider) {
-  const want = `0x${NETWORK.id.toString(16)}`;
-  if (Number(await p.request({ method: 'eth_chainId' })) === NETWORK.id) return;
-  try { await p.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: want }] }); }
-  catch (e: any) {
-    if (e?.code !== 4902 && e?.data?.originalError?.code !== 4902 && !/unrecognized|not been added|unknown chain/i.test(e?.message ?? '')) throw e;
-    await p.request({ method: 'wallet_addEthereumChain', params: [{ chainId: want, chainName: CHAIN.name, nativeCurrency: CHAIN.nativeCurrency, rpcUrls: CHAIN.rpcUrls.default.http, blockExplorerUrls: NETWORK.explorer ? [NETWORK.explorer] : undefined }] });
-  }
-}
-export const signerFor = (p: Provider, account: Address) => createWalletClient({ account, chain: CHAIN, transport: custom(p as any) });
-
-/** Checked first, then sent, so a transaction that would fail is explained before it costs anything. */
-export async function sendTx(p: Provider, account: Address, tx: { address: Address; abi: any; functionName: string; args?: readonly unknown[] }): Promise<Hex> {
-  await switchChain(p);
-  await chainReader().simulateContract({ account, ...tx } as any);
-  return signerFor(p, account).writeContract(tx as any);
-}
-
-const WORDS: Record<string, string> = {
-  NotOwner: 'Only the wallet that owns this account can do that. Switch wallets and try again.', NotEnoughUnallocated: 'There is not enough free money in the account. Add USDC, or lower another agent\u2019s share.', NotEnoughCredits: 'There are not enough free credits for that.',
-  SignerInUse: 'That key was already used by an agent in this account. Use a new one.', AgentIsDisabled: 'This agent is closed for good.', ReleaseNotReady: 'These credits are still in their 24-hour notice period.', NothingToRelease: 'There are no credits waiting to come back.', OverAllocation: 'That is more than the agent has.', ZeroAddress: 'Enter a real address.', ZeroAmount: 'Enter an amount above zero.', NonceAlreadyUsed: 'That payment already settled.',
-};
-export function explain(e: unknown): string {
-  if (e instanceof BaseError) {
-    if (e.walk((x) => x instanceof UserRejectedRequestError)) return 'You declined it in your wallet. Nothing changed.';
-    const r = e.walk((x) => x instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null;
-    if (r?.data?.errorName) return WORDS[r.data.errorName] ?? `The contract refused this (${r.data.errorName}).`;
-    if (/insufficient funds/i.test(e.message)) return `Your wallet needs a little ETH on ${NETWORK.name} to pay for gas.`;
-    if (/exceeds balance/i.test(e.message)) return 'Your wallet does not have that much USDC.';
-    return `The network did not accept this: ${e.shortMessage}`;
-  }
-  const x = e as any;
-  if (x?.code === 4001 || /reject|denied|cancel|closed|request reset/i.test(x?.message ?? '')) return 'You declined it in your wallet. Nothing changed.';
-  return x?.message || 'Something went wrong. Try again.';
 }
