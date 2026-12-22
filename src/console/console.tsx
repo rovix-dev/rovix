@@ -7,8 +7,8 @@ import { Menu } from '@/components/menu';
 import { Track } from '@/components/track';
 import { Agents, Overview, warmDesk } from './desk';
 import { RovixState, useAction, useRovix } from './state';
-import { Busy, Empty, Skeleton, short } from './ui';
-import { NETWORK } from './wallet';
+import { Busy, Dialog, Empty, Skeleton, short } from './ui';
+import { NETWORK, type WalletOption } from './wallet';
 
 const STOPS = [['', 'Overview'], ['money', 'Money'], ['agents', 'Agents'], ['payments', 'Payments'], ['selling', 'Selling'], ['settings', 'Settings']] as const;
 /** Each screen is its own download. All of them are fetched once the first one is up, so moving between them never waits. */
@@ -46,6 +46,7 @@ function Frame() {
         {ready && data?.account.frozen && <p className="alarm" role="alert">Your account is frozen, so agents cannot spend. <Link href="/app/settings">Unfreeze it</Link></p>}
         <Suspense fallback={<Skeleton rows={4} />}>{!ready ? <Gatehouse /> : view === 'agents' && where[1] ? <AgentPage key={where[1]} id={where[1]} /> : View ? <View /> : <Empty title="Nothing here"><p>That page does not exist.</p><Link className="btn quiet" href="/app">Go to Overview</Link></Empty>}</Suspense>
       </main>
+      <AskWallet />
       <div className="note" role="status">{note && <p className={note.ok ? '' : 'no'}>{note.text}</p>}</div>
     </div>
   );
@@ -67,6 +68,19 @@ function WalletIcon({ id }: { id: string }) {
   </g></svg>;
 }
 
+function WalletList({ busy, pick }: { busy: string | null; pick(w: WalletOption): void }) {
+  const { wallets } = useRovix();
+  if (!wallets.length) return <p className="lede">No wallet found. On a phone, open this page in your wallet app.</p>;
+  return <ul className="wallets">{wallets.map((w) => <li key={w.id}><button type="button" disabled={!!busy} onClick={() => pick(w)}>{w.icon ? <img src={w.icon} alt="" width={44} height={44} /> : <WalletIcon id={w.id} />}<span className="wallet-name">{w.name}<small>{busy === w.id ? (w.id === 'walletconnect' ? 'Opening' : 'Check your wallet') : w.hint}</small></span></button></li>)}</ul>;
+}
+
+/** Appears only when something needs a signature and no wallet is here. What was being done carries on afterwards. */
+function AskWallet() {
+  const { asking } = useRovix(), { busy, error, run } = useAction();
+  if (!asking) return null;
+  return <Dialog title="Connect your wallet" onClose={asking.cancel} top><p>You need it to confirm this. Use the one that owns this account.</p>{error && <p className="err" role="alert">{error}</p>}<WalletList busy={busy} pick={(w) => void run(w.id, () => asking.pick(w))} /></Dialog>;
+}
+
 /** Everything before the desk: not set up, connect, sign in, open an account. */
 function Gatehouse() {
   const { stage, wallets, wallet, connect, signIn, signOut, tx, health, refresh } = useRovix(), { busy, error, run } = useAction();
@@ -83,13 +97,11 @@ function Gatehouse() {
   if (stage === 'loading') return <div className="gatehouse"><Skeleton rows={3} /></div>;
   if (stage === 'offline') return <div className="gatehouse"><h1 className="d d1">Rovix cannot be reached</h1><p className="lede">Check your connection. Your money is not affected.</p><button type="button" className="btn blue" onClick={() => location.reload()}>Try again</button></div>;
   if (stage === 'setup') return <div className="gatehouse"><h1 className="d d1">Not connected yet</h1><p className="lede">This copy of Rovix still needs {health.missing.length === 1 ? 'one thing' : `${health.missing.length} things`} before it can hold money.</p><table className="rows"><tbody>{health.missing.map((m: any) => <tr key={m.name}><th scope="row" className="m">{m.name}</th><td>{m.what}</td></tr>)}</tbody></table><p>If this is your site, set it up below. If not, see the <Link href="/docs">docs</Link>.</p><Link className="btn blue" href="/setup">Set up this site</Link></div>;
-  if (stage === 'open') return <div className="gatehouse"><h1 className="d d1">One confirmation left</h1><p className="lede">Confirm in your wallet to open your account. You need a little ETH for gas.</p>{err}
+  if (stage === 'open') return <div className="gatehouse"><h1 className="d d1">One confirmation left</h1><p className="lede">Confirm in your wallet to open your account. You need a little ETH on Base for the network fee.</p>{err}
     {wallet ? <button type="button" className="btn blue" disabled={!!busy} onClick={openAccount}><Busy on={busy} busy="Confirm in your wallet">Open account</Busy></button> : <Wallets />}
     <p className="row"><button type="button" className="link" onClick={() => run('Checking', () => refresh(true))}>Check again</button><button type="button" className="link" onClick={() => void signOut()}>Use another wallet</button></p></div>;
   if (stage === 'signin') return <div className="gatehouse"><h1 className="d d1">Sign in</h1><p className="lede">Sign a message in your wallet. It is free and moves no money.</p>{err}<button type="button" className="btn blue" disabled={!!busy} onClick={() => run('Sign in your wallet', signIn)}><Busy on={busy} busy="Sign in your wallet">Sign in</Busy></button><p><button type="button" className="link" onClick={() => void signOut()}>Use another wallet</button></p></div>;
   return <div className="gatehouse"><h1 className="d d1">Open your account</h1><p className="lede">Choose your wallet. Signing in is free and moves no money.</p><Wallets /></div>;
 
-  function Wallets() {
-    return <>{err}{wallets.length ? <ul className="wallets">{wallets.map((w) => <li key={w.id}><button type="button" disabled={!!busy} onClick={() => run(w.id, () => connect(w))}>{w.icon ? <img src={w.icon} alt="" width={44} height={44} /> : <WalletIcon id={w.id} />}<span className="wallet-name">{w.name}<small>{busy === w.id ? (w.id === 'walletconnect' ? 'Opening' : 'Check your wallet') : w.hint}</small></span></button></li>)}</ul> : <p className="lede">No wallet found. On a phone, open this page in your wallet app.</p>}</>;
-  }
+  function Wallets() { return <>{err}<WalletList busy={busy} pick={(w) => run(w.id, () => connect(w))} /></>; }
 }

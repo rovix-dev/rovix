@@ -21,9 +21,11 @@ export function ReceiptView({ id }: { id: string }) {
   }, [id]);
   if (state.error) return <p className="lede" role="alert">{state.error}</p>;
   const net = r && NETWORKS[r.chainId], wait = <span className="skel" />;
+  const main: [string, React.ReactNode][] = [['Paid', r ? formatUsd(r.amount) : wait], ['Fee', r ? formatUsd(r.fee) : wait], ['When', r ? new Date(r.issuedAt * 1000).toLocaleString() : wait], ['Genuine', state.signed || wait]];
   const rows: [string, React.ReactNode][] = [
-    ['Paid', r ? formatUsd(r.amount) : wait], ['Fee', r ? formatUsd(r.fee) : wait], ['To', r ? r.payee : wait], ['From account', r ? `${r.account}, agent ${r.agentId}` : wait], ['Paid with', r ? (r.rail === 'credits' ? 'Credits' : 'Account balance') : wait], ['Issued', r ? new Date(r.issuedAt * 1000).toLocaleString() : wait],
-    ['Network', net ? net.name : wait], ['Transaction', r ? (r.rail === 'credits' ? 'Settled with others when the provider collects' : net?.explorer ? <a href={`${net.explorer}/tx/${r.txHash}`}>{r.txHash}</a> : r.txHash) : wait], ['Signed by Rovix', state.signed || wait], ['Anchored on chain', state.anchored || wait], ['Receipt ID', id],
+    ['To', r ? r.payee : wait], ['From account', r ? `${r.account}, agent ${r.agentId}` : wait], ['Paid with', r ? (r.rail === 'credits' ? 'Credits' : 'Account balance') : wait],
+    ['Network', net ? net.name : wait], ['Transaction', r ? (r.rail === 'credits' ? 'Settled with others when the provider collects' : net?.explorer ? <a href={`${net.explorer}/tx/${r.txHash}`}>{r.txHash}</a> : r.txHash) : wait], ['Recorded on Base', state.anchored || wait], ['Receipt ID', id],
   ];
-  return <table className="rows m-in" style={{ maxWidth: 820, tableLayout: 'fixed' }}><tbody>{rows.map(([k, v]) => <tr key={k}><th scope="row" style={{ width: '34%' }}>{k}</th><td className="m" style={{ overflowWrap: 'anywhere' }}>{v}</td></tr>)}</tbody></table>;
+  const table = (of: [string, React.ReactNode][]) => <table className="rows m-in" style={{ maxWidth: 820, tableLayout: 'fixed' }}><tbody>{of.map(([k, v]) => <tr key={k}><th scope="row" style={{ width: '34%' }}>{k}</th><td className="m" style={{ overflowWrap: 'anywhere' }}>{v}</td></tr>)}</tbody></table>;
+  return <div style={{ maxWidth: 820 }}>{table(main)}<details className="fold"><summary>Details</summary><div>{table(rows)}</div></details></div>;
 }

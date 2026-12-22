@@ -29,12 +29,24 @@ interface Ctx {
   stage: Stage; health: any; me?: Me; wallet?: Address; wallets: WalletOption[]; data?: Account; version: number; note?: { ok: boolean; text: string };
   connect(w: WalletOption): Promise<void>; signIn(as?: Address): Promise<void>; signOut(): Promise<void>; refresh(sync?: boolean): Promise<boolean>; say(ok: boolean, text: string): void;
   tx(t: { address: Address; abi: any; functionName: string; args?: readonly unknown[] }): Promise<Hex>;
+  /** Set while something is waiting for a wallet. */
+  asking?: { pick(w: WalletOption): Promise<void>; cancel(): void };
 }
 const C = createContext<Ctx | null>(null);
 export const useRovix = () => useContext(C)!;
 const LAST = 'rovix-wallet';
 const remember = (v?: string) => { try { if (v) localStorage.setItem(LAST, v); else localStorage.removeItem(LAST); } catch {} };
 const recall = () => { try { return localStorage.getItem(LAST); } catch { return null; } };
+
+/**
+ * Wallets draw their own windows, and nothing can be drawn over a modal dialog. While a
+ * wallet is involved, ours step down from the top layer, and then come back.
+ */
+async function aside<T>(fn: () => Promise<T>): Promise<T> {
+  const ours = [...document.querySelectorAll<HTMLDialogElement>('dialog.dlg:modal')];
+  for (const d of ours) { d.close(); d.show(); }
+  try { return await fn(); } finally { for (const d of ours) if (d.isConnected && d.open) { d.close(); d.showModal(); d.focus(); } }
+}
 
 export function RovixState({ children }: { children: React.ReactNode }) {
   const [stage, setStage] = useState<Stage>('loading'), [health, setHealth] = useState<any>(), [me, setMe] = useState<Me>(), [wallet, setWallet] = useState<Address>(), [wallets, setWallets] = useState<WalletOption[]>([]);
@@ -77,41 +89,62 @@ export function RovixState({ children }: { children: React.ReactNode }) {
   // Deposits and payments happen outside this page, so look again while it is open.
   useEffect(() => { if (stage !== 'ready' && stage !== 'open') return; const t = setInterval(() => { if (document.visibilityState === 'visible') void refresh(true).catch(() => {}); }, 15_000); return () => clearInterval(t); }, [stage, refresh]);
 
+  const current = useRef<Address>(undefined), coming = useRef<Promise<unknown>>(undefined), [asking, setAsking] = useState<Ctx['asking']>();
+  const put = useCallback((a?: Address) => { current.current = a; setWallet(a); }, []);
   const attach = useCallback(async (w: WalletOption, quiet: boolean) => {
-    const p = await w.open(), [a] = (await p.request({ method: quiet ? 'eth_accounts' : 'eth_requestAccounts' })) as string[];
+    const p = await w.open(quiet), [a] = (await p.request({ method: quiet ? 'eth_accounts' : 'eth_requestAccounts' })) as string[];
     if (!a) { if (quiet) return undefined; throw new Error('The wallet did not share an address.'); }
-    provider.current = p; setWallet(a as Address); remember(w.id);
-    p.on?.('accountsChanged', (x: string[]) => { if (x[0]) setWallet(x[0] as Address); else { provider.current = undefined; setWallet(undefined); } });
+    if (provider.current !== p) {
+      p.on?.('accountsChanged', (x: string[]) => { if (x[0]) put(x[0] as Address); else { provider.current = undefined; put(); } });
+      p.on?.('disconnect', () => { if (provider.current === p) { provider.current = undefined; put(); } });
+    }
+    provider.current = p; put(a as Address); remember(w.id);
     setStage((s) => (s === 'connect' ? 'signin' : s));
     return a as Address;
-  }, []);
-  // Come back to the wallet used last time, without a prompt.
-  useEffect(() => { if (tried.current || !wallets.length) return; const w = wallets.find((x) => x.id === recall()); if (w && w.id !== 'walletconnect' && w.id !== 'base') { tried.current = true; void attach(w, true).catch(() => {}); } }, [wallets, attach]);
+  }, [put]);
+  // Come back to the wallet used last time, without a prompt. The ones with a large download wait until the page has settled.
+  useEffect(() => {
+    if (tried.current || !wallets.length || stage === 'loading') return;
+    const w = wallets.find((x) => x.id === recall()); if (!w) return;
+    const heavy = !!w.warm; if (heavy && stage === 'connect') return;
+    const t = setTimeout(() => { tried.current = true; coming.current = attach(w, true).catch(() => {}); }, heavy ? 1200 : 0);
+    return () => clearTimeout(t);
+  }, [wallets, attach, stage]);
+
+  /** The wallet to sign with: the one already here, the one from last time, or whichever the owner now picks. */
+  const ready = useCallback(async (): Promise<Address> => {
+    if (provider.current && current.current) return current.current;
+    await coming.current; if (provider.current && current.current) return current.current;
+    const last = wallets.find((x) => x.id === recall()), back = last && (await attach(last, true).catch(() => undefined)); if (back) return back;
+    return new Promise<Address>((ok, no) => setAsking({
+      pick: async (w) => { const a = await aside(() => attach(w, false)); setAsking(undefined); ok(a!); },
+      cancel: () => { setAsking(undefined); no(new Error('Nothing was sent. Connect your wallet to confirm.')); },
+    }));
+  }, [wallets, attach]);
 
   const signIn = useCallback(async (as?: Address) => {
     const p = provider.current, who = as ?? wallet; if (!p || !who) throw new Error('Connect a wallet first.');
     const { message } = await call('POST', '/auth/start', { address: who });
-    const { signerFor } = await signing(), signature = await signerFor(p, who).signMessage({ message });
+    const { signerFor } = await signing(), signature = await aside(() => signerFor(p, who).signMessage({ message }));
     await call('POST', '/auth/finish', { message, signature }); await refresh(true);
   }, [wallet, refresh]);
   // Connecting and signing in are one decision, so they are one tap.
-  const connect = useCallback(async (w: WalletOption) => { const a = await attach(w, false); if (a && stage !== 'ready' && stage !== 'open') await signIn(a); }, [attach, signIn, stage]);
-  const signOut = useCallback(async () => { await call('POST', '/auth/end').catch(() => {}); await provider.current?.disconnect?.().catch(() => {}); provider.current = undefined; remember(); seen.clear(); setWallet(undefined); setMe(undefined); setData(undefined); setStage('connect'); }, []);
+  const connect = useCallback(async (w: WalletOption) => { const a = await aside(() => attach(w, false)); if (a && stage !== 'ready' && stage !== 'open') await signIn(a); }, [attach, signIn, stage]);
+  const signOut = useCallback(async () => { await call('POST', '/auth/end').catch(() => {}); await provider.current?.disconnect?.().catch(() => {}); provider.current = undefined; remember(); seen.clear(); put(); setMe(undefined); setData(undefined); setStage('connect'); }, [put]);
 
   const tx = useCallback(async (t: Parameters<Ctx['tx']>[0]) => {
-    if (!provider.current || !wallet) throw new Error('Your wallet is not connected on this device. Connect it under Settings to make changes.');
-    const owner = data?.account.owner ?? me?.wallet;
-    if (owner && wallet.toLowerCase() !== owner.toLowerCase()) throw new Error(`Switch your wallet to ${owner.slice(0, 6)}\u2026${owner.slice(-4)}, which owns this account.`);
-    const { sendTx } = await signing(), hash = await sendTx(provider.current, wallet, t);
+    const from = await ready(), owner = data?.account.owner ?? me?.wallet;
+    if (owner && from.toLowerCase() !== owner.toLowerCase()) throw new Error(`Switch your wallet to ${owner.slice(0, 6)}\u2026${owner.slice(-4)}, which owns this account.`);
+    const { sendTx } = await signing(), hash = await aside(() => sendTx(provider.current!, from, t));
     try { await call('POST', '/account/sync', { txHash: hash }); } catch (e: any) {
       // The wallet has already sent it. Only a refusal by the network means it did not happen, so never invite a second try.
       if (e.code === 'transaction_failed') throw e;
       throw new Error('Your transaction was sent, but this page is still catching up. Do not repeat it. It will show here within a few minutes.');
     }
     await refresh(); return hash;
-  }, [wallet, data, me, refresh]);
+  }, [ready, data, me, refresh]);
 
-  const value = useMemo<Ctx>(() => ({ stage, health, me, wallet, wallets, data, version, note, connect, signIn, signOut, refresh, say, tx }), [stage, health, me, wallet, wallets, data, version, note, connect, signIn, signOut, refresh, say, tx]);
+  const value = useMemo<Ctx>(() => ({ stage, health, me, wallet, wallets, data, version, note, connect, signIn, signOut, refresh, say, tx, asking }), [stage, health, me, wallet, wallets, data, version, note, connect, signIn, signOut, refresh, say, tx, asking]);
   return <C.Provider value={value}>{children}</C.Provider>;
 }
 

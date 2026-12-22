@@ -347,6 +347,23 @@ describe('from a web page', () => {
   });
 });
 
+describe('an agent that makes its own key', () => {
+  it('connects by link, keeps its key to itself, and is told nothing about anyone else', async () => {
+    const { connect } = await import('@rovix/sdk/node'), { linkCode } = await import('@rovix/sdk'), { mkdtempSync, readFileSync, statSync } = await import('node:fs');
+    const file = `${mkdtempSync('/tmp/rovix-link-')}/agent.json`, opts = { apiUrl: origin, name: 'Linked one', file, wait: false, fetch: api };
+    const first = await connect(opts).catch((e) => e); expect(first.code).toBe('not_connected');
+    const signer = new URL(first.detail.link).searchParams.get('connect') as Address; expect(first.message).toContain(linkCode(signer));
+    expect((await connect(opts).catch((e) => e)).detail.link).toBe(first.detail.link); // the same key, not a new one each time
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    await c.write(owner, account, A, 'createAgent', [signer, { perPayment: usd(1), daily: usd(2), monthly: usd(3), approvedPayeesOnly: false }, 0n, []]); await (await db()).query('delete from rate_limits'); await call('POST', '/account/sync', { session, body: {} });
+    const linked = await connect(opts); expect(linked.account.toLowerCase()).toBe(account.toLowerCase()); expect((await linked.status()).limits.perPayment).toBe(usd(1).toString());
+    expect(JSON.parse(readFileSync(file, 'utf8')).agentId).toBe(linked.agentId);
+    const raw = (headers: Record<string, string>) => handle(new Request(`${origin}/api/v1/agent/link`, { headers }));
+    const ts = String(Math.floor(Date.now() / 1000)), forged = await user(9).signMessage({ message: `anything` });
+    expect((await raw({ 'x-rovix-signer': signer, 'x-rovix-timestamp': ts, 'x-rovix-signature': forged })).status).toBe(401); expect((await raw({ 'x-rovix-signer': signer })).status).toBe(400);
+  });
+});
+
 describe('unreliable networks', () => {
   /** An endpoint that passes everything through except what `twist` changes. */
   const endpoint = async (twist: (m: any, real: any) => any) => {

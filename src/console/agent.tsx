@@ -8,7 +8,7 @@ import { formatCents, formatUsd, parseUsd } from '@/lib/money';
 import type { Category } from '@/lib/policy';
 import { call, useAction, useRovix, type Agent } from './state';
 import { LimitFields, limitError, parsePayees, type LimitForm } from './limits';
-import { envBlock } from './new-agent';
+import { ConnectAgent, keep, type Fresh } from './connect-agent';
 import { PaymentTable } from './payments';
 import { Addr, Busy, Copy, Dialog, Empty, Field, Fold, Gauge, Money, Tag, usd } from './ui';
 
@@ -34,7 +34,7 @@ export function AgentPage({ id }: { id: string }) {
     if (calls.length) await tx({ ...acct, functionName: 'multicall', args: [calls] }); else await refresh();
   }, 'Limits updated');
   const status = (functionName: string, done: string) => run('Confirm in your wallet', () => tx({ ...acct, functionName, args: [idn] }), done);
-  const hold = (held: boolean) => run('Working', async () => { await call('PATCH', `/agents/${a.id}`, { held }); await refresh(); }, held ? `${a.name} is on hold` : `${a.name} can spend again`);
+  const hold = (held: boolean) => run('Working', async () => { await call('PATCH', `/agents/${a.id}`, { held }); await refresh(); }, held ? `${a.name} is paused` : `${a.name} can spend again`);
   const day = Number(a.limits.daily);
 
   return (
@@ -42,7 +42,7 @@ export function AgentPage({ id }: { id: string }) {
       <p><Link className="link" href="/app/agents">All agents</Link></p>
       <header className="agent-top">
         <Gauge left={Number(a.available) + Number(a.credits)} whole={Math.max(Number(a.allocated) + Number(a.credits), 1)} used={day ? Number(a.spentToday) / day : 0} off={a.status !== 'active'} />
-        <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={a.status} /><span className="m">Agent {a.number}</span></p></div>
+        <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={a.status} /></p></div>
         <dl className="reads"><div><dt>Can spend</dt><dd>{formatCents(BigInt(a.available) + BigInt(a.credits))}</dd></div><div><dt>Today</dt><dd>{formatCents(a.spentToday)}</dd></div><div><dt>In total</dt><dd>{formatCents(a.spentTotal)}</dd></div></dl>
       </header>
       {closed ? <p className="lede">This agent is closed. Its money is back in your account.</p> : <>
@@ -51,16 +51,16 @@ export function AgentPage({ id }: { id: string }) {
           {(bad || error) && <p className="err" role="alert">{bad || error}</p>}
           {dirty && <div className="row savebar on"><button type="button" className="btn blue" disabled={!dirty || !!bad || !!busy} onClick={save}><Busy on={busy} busy="Confirm in your wallet">Save limits</Busy></button><button type="button" className="btn quiet" onClick={() => setF(start)} disabled={!!busy}>Undo changes</button></div>}
         </section>
-        <section className="block" aria-labelledby="man"><div className="head"><h2 id="man" className="d d3">Money and control</h2></div>
+        <section className="block" aria-labelledby="man"><div className="head"><h2 id="man" className="d d3">Manage</h2></div>
           <table className="rows acts"><tbody>
-            <tr><th scope="row">Money set aside</th><td>{formatCents(a.allocated)}{a.reserved !== '0' && `, with ${usd(a.reserved)} held for payments`}</td><td><div className="row"><button type="button" className="btn small quiet" onClick={() => setOpen('share')}>Change</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another agent</button>}</div></td></tr>
-            <tr><th scope="row">Hold</th><td>Stops payments right away.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Lift hold' : 'Hold'}</button></td></tr>
+            <tr><th scope="row">Its money</th><td>{formatCents(a.allocated)}{a.reserved !== '0' && `, ${usd(a.reserved)} of it being paid now`}</td><td><div className="row"><button type="button" className="btn small quiet" onClick={() => setOpen('share')}>Change</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another</button>}</div></td></tr>
+            <tr><th scope="row">Setup</th><td>To move it to another app, or if its setup may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>New setup</button></td></tr>
+            <tr><th scope="row">Pause</th><td>Stops its payments right away.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Resume' : 'Pause'}</button></td></tr>
           </tbody></table>
-          <Fold title="Suspend, replace key, rename or close"><table className="rows acts"><tbody>
+          <Fold title="Lock, rename or close"><table className="rows acts"><tbody>
             <tr><th scope="row">Name and purpose</th><td>Only you see these.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('name')}>Edit</button></td></tr>
-            <tr><th scope="row">Public address</th><td><Addr value={a.signer} /></td><td><Copy text={a.signer} /></td></tr>
-            <tr><th scope="row">Suspend</th><td>Blocks it in the contract too, until you resume it.</td><td><button type="button" className={`btn small ${a.status === 'suspended' ? 'blue' : 'quiet'}`} disabled={!!busy} onClick={() => (a.status === 'suspended' ? status('resumeAgent', `${a.name} can spend again`) : status('suspendAgent', `${a.name} is suspended`))}>{a.status === 'suspended' ? 'Resume' : 'Suspend'}</button></td></tr>
-            <tr><th scope="row">Replace key</th><td>If the key may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>Replace key</button></td></tr>
+            <tr><th scope="row">Its address</th><td><Addr value={a.signer} /></td><td><Copy text={a.signer} /></td></tr>
+            <tr><th scope="row">Lock</th><td>For a leaked setup. Stops it even outside Rovix.</td><td><button type="button" className={`btn small ${a.status === 'suspended' ? 'blue' : 'quiet'}`} disabled={!!busy} onClick={() => (a.status === 'suspended' ? status('resumeAgent', `${a.name} can spend again`) : status('suspendAgent', `${a.name} is locked`))}>{a.status === 'suspended' ? 'Unlock' : 'Lock'}</button></td></tr>
             <tr><th scope="row">Close agent</th><td>Permanent. Its money comes back to you.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('close')}>Close agent</button></td></tr>
           </tbody></table></Fold>
         </section></>}
@@ -77,9 +77,9 @@ export function AgentPage({ id }: { id: string }) {
 
 function ShareDialog({ a, onClose }: { a: Agent; onClose(): void }) {
   const { data, tx } = useRovix(), { busy, error, run } = useAction(), [v, set] = useState(plain(a.allocated)), max = BigInt(data!.totals.free) + BigInt(a.allocated), n = parseUsd(v);
-  return <Dialog title={`Money for ${a.name}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'setAllocation', args: [BigInt(a.number), n!] }), 'Money set aside')) onClose(); }}>
-    <Money label="Set aside in total" value={v} set={set} max={max} hint="Lower it to free up money. A payment in progress may fail." />{error && <p className="err" role="alert">{error}</p>}
-    <div className="row end-row"><button className="btn blue" disabled={!!busy || n === null || n > max || n === BigInt(a.allocated)}><Busy on={busy} busy="Confirm in your wallet">Set aside {n !== null ? usd(n) : ''}</Busy></button></div></form></Dialog>;
+  return <Dialog title={`Money for ${a.name}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'setAllocation', args: [BigInt(a.number), n!] }), 'Money changed')) onClose(); }}>
+    <Money label="Money it can use" value={v} set={set} max={max} hint="Lower it to free up money. A payment in progress may fail." />{error && <p className="err" role="alert">{error}</p>}
+    <div className="row end-row"><button className="btn blue" disabled={!!busy || n === null || n > max || n === BigInt(a.allocated)}><Busy on={busy} busy="Confirm in your wallet">Give it {n !== null ? usd(n) : ''}</Busy></button></div></form></Dialog>;
 }
 function MoveDialog({ a, onClose }: { a: Agent; onClose(): void }) {
   const { data, tx } = useRovix(), { busy, error, run } = useAction(), others = data!.agents.filter((x) => x.id !== a.id && x.status !== 'disabled'), [to, setTo] = useState(others[0]?.id), [v, set] = useState(''), n = parseUsd(v), max = BigInt(a.available), t = others.find((x) => x.id === to);
@@ -93,10 +93,13 @@ function NameDialog({ a, onClose }: { a: Agent; onClose(): void }) {
     <Field label="Name">{(p) => <input {...p} maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />}</Field><Field label="What it is for">{(p) => <input {...p} maxLength={140} value={purpose} onChange={(e) => setPurpose(e.target.value)} />}</Field>{error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button className="btn blue" disabled={!!busy || !name.trim()}><Busy on={busy} busy="Saving">Save</Busy></button></div></form></Dialog>;
 }
 function KeyDialog({ a, onClose }: { a: Agent; onClose(): void }) {
-  const { data, tx } = useRovix(), { busy, error, run } = useAction(), key = useMemo(() => generatePrivateKey(), []), [own, setOwn] = useState(''), [saved, setSaved] = useState(false), signer = own || privateKeyToAccount(key).address, block = envBlock(data!.account.address, a.number, key);
-  return <Dialog title={`New key for ${a.name}`} onClose={onClose} wide><p>Save the new key before you confirm. The old one stops working right after.</p>{a.credits !== '0' && <p style={{ marginTop: 10 }}>Its {usd(a.credits)} in credits stay tied to the old key. Take them back under Credits first if that key has leaked.</p>}
-    <pre className="code" tabIndex={0} aria-label="Agent settings">{block}</pre><div className="row"><Copy text={block} label="Copy all four lines" /></div>
-    <Field label="Or use an address your agent already has" hint="Leave empty to use the key above." error={own && !isAddress(own, { strict: false }) ? 'That is not an address.' : undefined}>{(p) => <input {...p} className="m" spellCheck={false} value={own} onChange={(e) => setOwn(e.target.value.trim())} placeholder="0x..." />}</Field>
-    <label className="check"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /><span>I have saved what I need</span></label>{error && <p className="err" role="alert">{error}</p>}
-    <div className="row end-row"><button type="button" className="btn blue" disabled={!!busy || !saved || !isAddress(signer, { strict: false })} onClick={async () => { if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'changeSigner', args: [BigInt(a.number), getAddress(signer)] }), 'Key replaced')) onClose(); }}><Busy on={busy} busy="Confirm in your wallet">Replace key</Busy></button></div></Dialog>;
+  const { data, tx } = useRovix(), { busy, error, run } = useAction(), key = useMemo(() => generatePrivateKey(), []), [own, setOwn] = useState(''), [fresh, setFresh] = useState<Fresh | null>(null), signer = own || privateKeyToAccount(key).address;
+  if (fresh) return <ConnectAgent a={a} fresh={fresh} onClose={onClose} />;
+  const go = async () => {
+    const f: Fresh = { signer: getAddress(signer), key, name: a.name, purpose: a.purpose, categories: a.categories as Category[] | null }; if (!own) keep(f);
+    if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'changeSigner', args: [BigInt(a.number), getAddress(signer)] }), 'The old setup no longer works')) { if (own) onClose(); else setFresh(f); }
+  };
+  return <Dialog title={`New setup for ${a.name}`} onClose={onClose}><p>The old one stops working as soon as you confirm. Its money and limits stay the same.</p>{a.credits !== '0' && <p style={{ marginTop: 10 }}>Its {usd(a.credits)} in credits stay tied to the old setup. If that has leaked, take them back under Credits first.</p>}
+    <Fold title="My agent has its own key"><Field label="Its address" error={own && !isAddress(own, { strict: false }) ? 'That is not an address.' : undefined}>{(p) => <input {...p} className="m" spellCheck={false} value={own} onChange={(e) => setOwn(e.target.value.trim())} placeholder="0x..." />}</Field></Fold>
+    {error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button type="button" className="btn blue" disabled={!!busy || !isAddress(signer, { strict: false })} onClick={() => void go()}><Busy on={busy} busy="Confirm in your wallet">Make a new setup</Busy></button></div></Dialog>;
 }

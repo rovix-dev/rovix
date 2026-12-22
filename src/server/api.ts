@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi, RovixSettlementAbi } from '@contracts/abi';
 import { CATEGORIES } from '@/lib/policy';
 import { STOCKS } from '@/lib/network';
-import { SESSION_COOKIE, audit, createApiKey, endSession, finishSignIn, keyDeveloper, rateLimit, sessionDeveloper, signedAgent, startSignIn } from './auth';
+import { SESSION_COOKIE, audit, createApiKey, endSession, finishSignIn, keyDeveloper, linkedAgent, rateLimit, sessionDeveloper, signedAgent, startSignIn } from './auth';
 import { NotDeployed, getContracts, lower, operator, protocolAddress, pub, receiptSigner, ownConnection } from './chain';
 import { NotReady, WrongDatabase, db, newId, type Row } from './db';
 import { env, missingSetup } from './env';
@@ -234,6 +234,12 @@ async function onePayment(id: string, account?: string) {
 }
 
 // What an agent can see about itself.
+/** An agent that made its own key asks whose it is. Answers only the holder of that key. */
+on('GET', '/agent/link', 'public', async (c) => {
+  await rateLimit(`link:${c.ip}`, 120, 60);
+  const row = await linkedAgent(c.req.headers, c.url.pathname);
+  return { account: getAddress(row.account), agentId: row.chain_id_num, name: row.name };
+});
 on('GET', '/agent', 'agent', async (c) => {
   const [a] = await agentViews(c.agent!.account, c.agent!.id);
   const left = (limit: bigint, spent: bigint) => (limit > spent ? limit - spent : 0n);
@@ -429,7 +435,7 @@ export async function handle(req: Request): Promise<Response> {
     const res = out instanceof Response ? out : json(out, req.method === 'POST' && ['payment-requests', 'api-keys'].includes(parts[0]) ? 201 : 200);
     for (const k of c.cookies) res.headers.append('set-cookie', k);
     // Anyone may read what is public from their own web page. A browser never sends cookies along with this.
-    if (r.auth === 'public' && req.method === 'GET' && parts[0] !== 'session') res.headers.set('access-control-allow-origin', '*');
+    if (r.auth === 'public' && req.method === 'GET' && !['session', 'agent'].includes(parts[0])) res.headers.set('access-control-allow-origin', '*');
     return res;
   } catch (e) {
     if (e instanceof ApiError) return json({ error: { code: e.code, message: e.message, ...e.detail } }, e.status, e.status === 429 ? { 'retry-after': String(e.detail?.retryAfter ?? 60) } : {});

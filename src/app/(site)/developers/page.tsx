@@ -11,9 +11,9 @@ export default function Developers() {
       <header className="page-top"><h1 className="d d1">Two lines to spend, three to sell</h1><p className="lede">Let your agent pay, or charge agents for your API.</p></header>
       <section className="sec paper split" aria-labelledby="buy">
         <div className="prose"><h2 id="buy" className="d d2">Let an agent buy</h2><p className="lede" style={{ marginTop: 20 }}>Swap <code>fetch</code> for <code>agent.fetch</code>. It pays when a service asks, up to your limit.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/sdk">SDK guide</Link></p></div>
-        <div><Code label="Install">{`npm install ${SITE}/sdk/rovix-sdk.tgz`}</Code><Code label="Agent code">{`import { Rovix } from '@rovix/sdk'
+        <div><Code label="Install">{`npm install ${SITE}/sdk/rovix-sdk.tgz`}</Code><Code label="Agent code">{`import { connect } from '@rovix/sdk/node'
 
-const agent = Rovix.fromEnv()
+const agent = await connect() // gives you a link to approve, once
 
 const res = await agent.fetch('https://api.example.com/search?q=base', {}, {
   maxTotal: 50_000n, // USDC has six decimals, so this is $0.05
@@ -34,18 +34,12 @@ export const GET = rovix.protect(async (req, receipt) => {
 })`}</Code>
       </section>
       <section className="sec ink split" aria-labelledby="mcp">
-        <div className="prose"><h2 id="mcp" className="d d2">Or skip the code</h2><p className="lede" style={{ marginTop: 20 }}>Connect any MCP client. It can pay, but it cannot change limits.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/mcp">MCP guide</Link></p></div>
+        <div className="prose"><h2 id="mcp" className="d d2">Or skip the code</h2><p className="lede" style={{ marginTop: 20 }}>Paste this into any MCP app. It gives you a link to approve, and that is all.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/mcp">MCP guide</Link></p></div>
         <Code label="MCP settings">{`{
   "mcpServers": {
     "rovix": {
       "command": "npx",
-      "args": ["-y", "${SITE}/sdk/rovix-mcp.tgz"],
-      "env": {
-        "ROVIX_ACCOUNT": "0x...",
-        "ROVIX_AGENT_ID": "1",
-        "ROVIX_AGENT_KEY": "0x...",
-        "ROVIX_API_URL": "${SITE}"
-      }
+      "args": ["-y", "${SITE}/sdk/rovix-mcp.tgz"]
     }
   }
 }`}</Code>

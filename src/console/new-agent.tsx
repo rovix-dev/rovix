@@ -1,49 +1,55 @@
 'use client';
 import { useMemo, useState } from 'react';
-import { getAddress, isAddress, type Address, type Hex } from 'viem';
+import { getAddress, isAddress, type Address } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { RovixAccountAbi } from '@contracts/abi';
 import { parseUsd } from '@/lib/money';
-import { call, useAction, useRovix, type Agent } from './state';
+import { linkCode } from '../../packages/sdk/src/protocol';
+import { ConnectAgent, drop, keep, type Fresh } from './connect-agent';
 import { LimitFields, limitError, parsePayees, type LimitForm } from './limits';
-import { Busy, Copy, Dialog, Field, Money, usd } from './ui';
+import { call, useAction, useRovix, type Agent } from './state';
+import { Busy, Dialog, Field, Fold, Money, usd } from './ui';
 
-export function envBlock(account: string, id: string, key: string) { return `ROVIX_ACCOUNT=${account}\nROVIX_AGENT_ID=${id}\nROVIX_AGENT_KEY=${key}\nROVIX_API_URL=${typeof location === 'undefined' ? '' : location.origin}`; }
-
-export function NewAgent({ onClose, onDone }: { onClose(): void; onDone(id: string): void }) {
+/** `asked` is an agent that made its own key and sent its owner here to approve it. */
+export function NewAgent({ asked, onClose }: { asked?: { address: Address; name: string } | null; onClose(): void }) {
   const { data, tx, refresh } = useRovix(), { busy, error, run } = useAction(), free = BigInt(data!.totals.free);
-  const [step, setStep] = useState(0), [name, setName] = useState(''), [purpose, setPurpose] = useState(''), [f, setF] = useState<LimitForm>({ per: '5', day: '25', month: '250', only: false, payees: '', categories: null });
-  const [share, setShare] = useState(''), [own, setOwn] = useState(false), [address, setAddress] = useState(''), [saved, setSaved] = useState(false), [problem, setProblem] = useState('');
-  const key = useMemo<Hex>(() => generatePrivateKey(), []), signer = own ? address : privateKeyToAccount(key).address;
-  const number = String(Math.max(0, ...data!.agents.map((a) => Number(a.number))) + 1), amount = share ? parseUsd(share) : 0n;
+  const [name, setName] = useState(asked?.name ?? ''), [purpose, setPurpose] = useState(''), [share, setShare] = useState(''), [own, setOwn] = useState(''), [problem, setProblem] = useState(''), [made, setMade] = useState<{ a: Agent; fresh: Fresh } | null>(null);
+  const [f, setF] = useState<LimitForm>({ per: '5', day: '25', month: '250', only: false, payees: '', categories: null }), key = useMemo(() => generatePrivateKey(), []);
+  const has = asked?.address ?? own, signer = has || privateKeyToAccount(key).address, amount = share ? parseUsd(share) : 0n;
+  if (made) return <ConnectAgent a={data!.agents.find((x) => x.id === made.a.id) ?? made.a} fresh={made.fresh} onClose={onClose} />;
 
-  const next = () => {
-    if (step === 0 && !name.trim()) return setProblem('Give the agent a name.');
-    if (step === 1) { const e = limitError(f); if (e) return setProblem(e); if (f.categories?.length === 0) return setProblem('Choose at least one type of service, or allow all of them.'); }
-    if (step === 1 && (amount === null || amount > free)) return setProblem(`Set aside between $0 and ${usd(free)}.`);
-    setProblem(''); setStep(step + 1);
+  const create = async () => {
+    const why = !name.trim() ? 'Give the agent a name.' : amount === null || amount > free ? `Give it between $0 and ${usd(free)}.` : limitError(f) || (f.categories?.length === 0 ? 'Choose at least one type of service, or allow all of them.' : '') || (own && !isAddress(own, { strict: false }) ? 'That is not an address.' : '');
+    setProblem(why); if (why) return;
+    const fresh: Fresh = { signer: getAddress(signer), key, name: name.trim(), purpose: purpose.trim(), categories: f.categories };
+    const ok = await run('Confirm in your wallet', async () => {
+      if (!has) keep(fresh);
+      await tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'createAgent', args: [fresh.signer, { perPayment: parseUsd(f.per)!, daily: parseUsd(f.day)!, monthly: parseUsd(f.month)!, approvedPayeesOnly: f.only }, amount!, f.only ? parsePayees(f.payees).ok : []] });
+      const a = await settle(fresh); await refresh(); if (!has) setMade({ a, fresh });
+    }, asked ? `${name.trim()} is connected` : `${name.trim()} is ready to spend`);
+    if (ok && has) onClose(); else if (!ok && !has) { const { agents } = await call<{ agents: Agent[] }>('GET', '/agents').catch(() => ({ agents: [] as Agent[] })); if (!agents.some((x) => x.signer === fresh.signer)) drop(); }
   };
-  const create = () => run('Confirm in your wallet', async () => {
-    await tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'createAgent', args: [getAddress(signer), { perPayment: parseUsd(f.per)!, daily: parseUsd(f.day)!, monthly: parseUsd(f.month)!, approvedPayeesOnly: f.only }, amount!, f.only ? parsePayees(f.payees).ok : []] });
-    const { agents } = await call<{ agents: Agent[] }>('GET', '/agents'), a = agents.find((x) => x.signer.toLowerCase() === signer.toLowerCase());
-    if (!a) throw new Error('The agent was created and will appear here in a moment.');
-    await call('PATCH', `/agents/${a.id}`, { name: name.trim(), purpose: purpose.trim(), categories: f.categories }); await refresh(); onDone(a.id);
-  }, `${name.trim()} is ready to spend`);
 
   return (
-    <Dialog title={['Add an agent', 'Set its limits', 'Give it a key'][step]} onClose={onClose} wide>
-      <form onSubmit={(e) => { e.preventDefault(); if (step < 2) next(); else void create(); }}>
-        {step === 0 && <><Field label="Name">{(p) => <input {...p} autoFocus maxLength={40} value={name} onChange={(e) => setName(e.target.value)} placeholder="Research agent" />}</Field><Field label="What it is for" hint="Optional. Only you see this.">{(p) => <input {...p} maxLength={140} value={purpose} onChange={(e) => setPurpose(e.target.value)} />}</Field></>}
-        {step === 1 && <><LimitFields f={f} set={setF} /><Money label="Set aside for this agent" value={share} set={setShare} max={free} hint={free === 0n ? 'No free money yet. You can add it later.' : 'It can never spend more than this.'} /></>}
-        {step === 2 && <>
-          <div className="seg" role="radiogroup" aria-label="Where the key comes from">{[[false, 'Make a key here'], [true, 'My agent has a key']].map(([v, t]) => <button key={String(v)} type="button" role="radio" aria-checked={own === v} onClick={() => { setOwn(v as boolean); setProblem(''); }}>{t as string}</button>)}</div>
-          {own ? <Field label="The agent's address" hint="The public address of the key it already holds." error={address && !isAddress(address, { strict: false }) ? 'That is not an address.' : undefined}>{(p) => <input {...p} className="m" spellCheck={false} value={address} onChange={(e) => setAddress(e.target.value.trim())} placeholder="0x..." />}</Field>
-            : <><p>Save this now. It is shown only once, and Rovix never sees it.</p><pre className="code" tabIndex={0} aria-label="Agent settings">{envBlock(data!.account.address, number, key)}</pre><div className="row"><Copy text={envBlock(data!.account.address, number, key)} label="Copy all four lines" /></div><label className="check"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /><span>I have saved the key</span></label></>}
-        </>}
+    <Dialog title={asked ? 'An agent wants to connect' : 'Add an agent'} onClose={onClose} wide>
+      <form onSubmit={(e) => { e.preventDefault(); void create(); }}>
+        {asked && <p>Your agent shows the code <b className="m">{linkCode(asked.address)}</b>. Go on only if it matches and you started this yourself.</p>}
+        <Field label="Name">{(p) => <input {...p} maxLength={40} value={name} onChange={(e) => { setName(e.target.value); setProblem(''); }} placeholder="Research agent" />}</Field>
+        <Money label="Money it can use" value={share} set={setShare} max={free} hint={free === 0n ? 'Your account is empty. Add USDC any time and give it some then.' : 'Take it back whenever you like.'} />
+        <p style={{ marginTop: 22 }}>Up to <b>${f.per}</b> a payment and <b>${f.day}</b> a day.</p>
+        <Fold title="Change its limits"><LimitFields f={f} set={setF} /><Field label="What it is for" hint="Optional. Only you see this.">{(p) => <input {...p} maxLength={140} value={purpose} onChange={(e) => setPurpose(e.target.value)} />}</Field>
+          {!asked && <Field label="Its own address" hint="Only if your agent already has a key. Leave empty and we make one.">{(p) => <input {...p} className="m" spellCheck={false} value={own} onChange={(e) => setOwn(e.target.value.trim())} placeholder="0x..." />}</Field>}</Fold>
         {(problem || error) && <p className="err" role="alert">{problem || error}</p>}
-        <div className="row end-row">{step > 0 && <button type="button" className="btn quiet" onClick={() => { setProblem(''); setStep(step - 1); }} disabled={!!busy}>Back</button>}
-          <button className="btn blue" disabled={!!busy || (step === 2 && (own ? !isAddress(address as Address, { strict: false }) : !saved))}>{step < 2 ? 'Next' : <Busy on={busy} busy="Confirm in your wallet">Create agent</Busy>}</button></div>
+        <div className="row end-row"><button className="btn blue" disabled={!!busy}><Busy on={busy} busy="Confirm in your wallet">{asked ? 'Approve' : 'Create agent'}</Busy></button></div>
       </form>
     </Dialog>
   );
+}
+
+/** Give a new agent its name. The contract knows it only by number. */
+export async function settle(f: Fresh): Promise<Agent> {
+  const { agents } = await call<{ agents: Agent[] }>('GET', '/agents'), a = agents.find((x) => x.signer.toLowerCase() === f.signer.toLowerCase());
+  if (!a) throw new Error('The agent was created and will appear here in a moment.');
+  await call('PATCH', `/agents/${a.id}`, { name: f.name, purpose: f.purpose ?? '', categories: f.categories ?? null });
+  return { ...a, name: f.name };
 }

@@ -4,9 +4,9 @@ import Link from 'next/link';
 export const metadata: Metadata = { title: 'Product', description: 'Agent accounts, spending limits, payments, credits, receipts and settlement on Base.' };
 const FACTS: [string, string, string, string][] = [
   ['An account you own', 'Only your wallet controls it. Rovix cannot take your money or change a limit.', '/docs/accounts', 'About accounts'],
-  ['Agents with their own keys', 'Each agent gets its own key and its own money. Pause or close one at any time.', '/docs/agents', 'About agents'],
+  ['A budget for every agent', 'Give each agent its own money and limits. Pause one at any time.', '/docs/agents', 'About agents'],
   ['Limits in the contract', 'Choose how much an agent can spend, and who it can pay.', '/docs/spending-controls', 'About limits'],
-  ['Books that balance', 'Rovix checks its records against the chain. If they differ, payments stop.', '/docs/security', 'How we check'],
+  ['Checked all the time', 'If our records and Base ever disagree, payments stop.', '/docs/security', 'How we check'],
   ['A receipt for everything', 'Every payment gets a signed receipt anyone can check.', '/docs/receipts', 'About receipts'],
 ];
 

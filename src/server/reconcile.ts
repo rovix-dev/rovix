@@ -30,7 +30,7 @@ export async function reconcileAccount(address: string): Promise<{ ok: boolean; 
   if ((await cursor()) !== block) return null; // The ledger moved while we read. Try again next time.
 
   const check = (name: string, ledger: bigint, chain: bigint): Check => ({ name, ledger: ledger.toString(), chain: chain.toString(), ok: ledger === chain });
-  const perAgent = agents.map((g, i) => check(`Set aside for ${g.name}`, b.get(L.agent(g.id))! + b.get(L.held(g.id))!, (chainAgents[i] as any).allocation));
+  const perAgent = agents.map((g, i) => check(`With ${g.name}`, b.get(L.agent(g.id))! + b.get(L.held(g.id))!, (chainAgents[i] as any).allocation));
   const checks = [
     check('USDC in the account', b.get(L.vault(address))!, vault), check('Free to use', b.get(L.free(address))!, vault - allocated),
     check('Credits not given to an agent', b.get(L.credits(address))!, credits), ...perAgent,

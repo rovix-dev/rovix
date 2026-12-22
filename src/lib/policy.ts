@@ -35,8 +35,8 @@ export function evaluate(s: PolicyState, p: Spend): Decision {
   const total = p.amount + p.fee;
   if (!s.signatureValid) return no('credentials', 'bad_signature', "The signature does not match this agent's key.");
   if (s.status === 'disabled') return no('status', 'agent_disabled', 'This agent has been closed.');
-  if (s.status === 'suspended') return no('status', 'agent_suspended', 'This agent is suspended. The account owner can resume it.');
-  if (s.frozen) return no('status', 'account_frozen', 'The owner has frozen this account.');
+  if (s.status === 'suspended') return no('status', 'agent_suspended', 'This agent is paused. Its owner can let it spend again.');
+  if (s.frozen) return no('status', 'account_frozen', 'The owner has stopped all payments.');
   if (s.hold) return no('status', 'account_on_hold', `Payments are on hold: ${s.hold}`);
   if (p.amount <= 0n) return no('per_payment', 'invalid_amount', 'The amount must be more than zero.');
   if (total > s.perPayment) return no('per_payment', 'over_payment_limit', 'This is more than the agent may spend in one payment.');
@@ -44,7 +44,7 @@ export function evaluate(s: PolicyState, p: Spend): Decision {
   if (s.spentThisMonth + total > s.monthly) return no('monthly', 'over_monthly_budget', "This would go over the agent's 30-day budget.");
   if (s.approvedPayeesOnly && !s.payeeApproved) return no('destination', 'payee_not_approved', 'The owner has not approved this payee.');
   if (s.categories && (!p.category || !s.categories.includes(p.category))) return no('category', 'category_not_allowed', 'The owner has not allowed this type of service.');
-  if (total > s.allocated + s.reserved) return no('funds', 'insufficient_funds', 'The agent does not have enough money set aside.');
+  if (total > s.allocated + s.reserved) return no('funds', 'insufficient_funds', 'The agent does not have enough money.');
   if (total > s.allocated) return no('reserved', 'funds_reserved', "The rest of the agent's money is held for payments in progress.");
   return { ok: true };
 }

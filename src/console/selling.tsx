@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { isAddress } from 'viem';
 import { formatUsd, parseUsd } from '@/lib/money';
 import { CATEGORIES, CATEGORY_NAMES } from '@/lib/policy';
+import { ApiKeys } from './api-keys';
 import { call, useAction, useLoad, useRovix } from './state';
 import { Addr, Busy, Copy, Dialog, Empty, Field, Money, Skeleton, Tag, usd, when } from './ui';
 
@@ -17,10 +18,11 @@ export function Selling() {
     <>
       <div className="head"><h1 className="d d2">Selling</h1><button type="button" className="btn small quiet" onClick={() => setOpen('profile')}>Edit profile</button></div>
       <p className="lede">{provider.name}, paid to <Addr value={provider.payout} /></p>
-      <dl className="reads"><div><dt>Earned</dt><dd>{usd(t.earned)}</dd></div><div><dt>Waiting in credits</dt><dd>{usd(t.waiting)}</dd></div><div><dt>Refunded</dt><dd>{usd(t.refunded)}</dd></div><div><dt>Payments</dt><dd>{t.payments}</dd></div></dl>
+      <dl className="reads"><div><dt>Earned</dt><dd>{usd(t.earned)}</dd></div><div><dt>Ready to collect</dt><dd>{usd(t.waiting)}</dd></div><div><dt>Refunded</dt><dd>{usd(t.refunded)}</dd></div><div><dt>Payments</dt><dd>{t.payments}</dd></div></dl>
       {t.waiting !== '0' && <div className="row" style={{ marginTop: 24 }}><button type="button" className="btn blue" disabled={!!busy} onClick={() => run('Collecting', async () => { const r = await call('POST', '/provider/collect', {}); reload(); if (r.waiting !== '0') throw new Error('Part of it could not be collected yet. Try again in a minute.'); }, 'Collected to your payout address')}><Busy on={busy} busy="Collecting">Collect {usd(t.waiting)} now</Busy></button></div>}
       <section className="block" aria-labelledby="svc"><div className="head"><h2 id="svc" className="d d3">Services</h2><button type="button" className="btn small blue" onClick={() => setOpen({})}>Add a service</button></div>
         {!services.length ? <p className="lede">Add a service to get an ID for your code.</p> : <div className="scroll" tabIndex={0}><table className="rows acts"><tbody>{services.map((s: any) => <tr key={s.id}><th scope="row">{s.name}{!s.active && <span className="hint"> (closed)</span>}</th><td>{usd(s.unitPrice)} {s.pricing === 'metered' ? `for each ${s.unit}` : 'a call'}, {CATEGORY_NAMES[s.category as keyof typeof CATEGORY_NAMES]}</td><td><div className="row"><Copy text={s.id} label="Copy ID" /><button type="button" className="btn small quiet" onClick={() => setOpen(s)}>Edit</button></div></td></tr>)}</tbody></table></div>}</section>
+      {services.length > 0 && <ApiKeys heading="Key for your server" />}
       <section className="block" aria-labelledby="inc"><h2 id="inc" className="d d3" style={{ marginBottom: 12 }}>Payments received</h2>
         {!payments.length ? <p className="lede">None yet.</p> : <div className="scroll" tabIndex={0}><table className="rows hist"><tbody>{payments.map((p: any) => <tr key={p.id}><th scope="row">{p.serviceName ?? 'Direct payment'}</th><td><Tag s={p.status === 'accepted' ? 'accepted' : p.status} /></td><td className="m">{when(p.createdAt)}</td><td>{p.rail === 'credits' && p.status === 'accepted' && <button type="button" className="link" onClick={() => setOpen({ refund: p })}>Refund</button>}</td><td className="num">{usd(p.amount)}</td></tr>)}</tbody></table></div>}</section>
       {open === 'profile' ? <Profile onClose={() => setOpen(null)} /> : open?.refund ? <Refund p={open.refund} done={reload} onClose={() => setOpen(null)} /> : open && <Service s={open.id ? open : null} done={reload} onClose={() => setOpen(null)} />}
@@ -30,7 +32,7 @@ export function Selling() {
 
 function Profile({ onClose }: { onClose(): void }) {
   const { me, refresh } = useRovix(), { busy, error, run } = useAction(), p = me?.provider, [name, setName] = useState(p?.name ?? ''), [web, setWeb] = useState(p?.website ?? ''), [pay, setPay] = useState<string>(p?.payout ?? me?.wallet ?? ''), ok = isAddress(pay, { strict: false });
-  return <Dialog title="Your provider profile" onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Saving', async () => { await call('PUT', '/provider', { name, website: web, payout: pay }); await refresh(); }, 'Profile saved')) onClose(); }}>
+  return <Dialog title="Your seller profile" onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Saving', async () => { await call('PUT', '/provider', { name, website: web, payout: pay }); await refresh(); }, 'Profile saved')) onClose(); }}>
     <Field label="Name" hint="Customers see this.">{(x) => <input {...x} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />}</Field><Field label="Website" hint="Optional.">{(x) => <input {...x} type="url" value={web} onChange={(e) => setWeb(e.target.value)} placeholder="https://" />}</Field>
     <Field label="Pay me at" hint="You get paid here. It is public. Use one you control." error={pay && !ok ? 'That is not an address.' : undefined}>{(x) => <input {...x} className="m" spellCheck={false} value={pay} onChange={(e) => setPay(e.target.value.trim())} />}</Field>{error && <p className="err" role="alert">{error}</p>}
     <div className="row end-row"><button className="btn blue" disabled={!!busy || !name.trim() || !ok}><Busy on={busy} busy="Saving">Save profile</Busy></button></div></form></Dialog>;

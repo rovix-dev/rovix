@@ -59,6 +59,15 @@ export class Rovix {
     return new Rovix({ account: get('ROVIX_ACCOUNT'), agentId: get('ROVIX_AGENT_ID'), privateKey: get('ROVIX_AGENT_KEY'), apiUrl: get('ROVIX_API_URL') });
   }
 
+  /** The agent this key belongs to, once its owner has approved it. Until then, null. */
+  static async find(apiUrl: string, privateKey: string, http: typeof fetch = globalThis.fetch.bind(globalThis)): Promise<Rovix | null> {
+    const signer = privateKeyToAccount(privateKey as Hex), url = new URL(`${apiUrl.replace(/\/+$/, '')}/api/v1/agent/link`), ts = String(Math.floor(Date.now() / 1000));
+    try {
+      const { account, agentId } = await request(http, url.href, { headers: { accept: 'application/json', 'x-rovix-signer': signer.address, 'x-rovix-timestamp': ts, 'x-rovix-signature': await signer.signMessage({ message: requestMessage('GET', url.pathname, '', ts) }) } });
+      return new Rovix({ account, agentId, privateKey, apiUrl, fetch: http });
+    } catch (e) { if (e instanceof RovixError && e.code === 'not_linked') return null; throw e; }
+  }
+
   /** Balance, limits and what is left of each budget. */
   async status(): Promise<any> { return (await this.call('GET', '/agent')).agent; }
   async payments(): Promise<Payment[]> { return (await this.call('GET', '/agent/payments')).payments; }

@@ -1,5 +1,8 @@
 import { encodePacked, hashTypedData, keccak256, stringToHex, type Address, type Hex } from 'viem';
 
+/** Six characters an agent and its owner's screen both show, so the owner can see they are approving the right one. */
+export const linkCode = (address: string) => `${address.slice(2, 5)}-${address.slice(-3)}`.toUpperCase();
+
 /** What agents, the API and the contracts all sign and hash. One definition for all three. */
 
 export const paymentTypes = {

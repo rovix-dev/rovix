@@ -31,6 +31,7 @@
       "@contracts/*": [
         "./contracts/*"
       ],
+      "@rovix/sdk/node": ["./packages/sdk/src/node.ts"],
       "@rovix/sdk": [
         "./packages/sdk/src/index.ts"
       ]
