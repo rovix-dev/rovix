@@ -21,7 +21,7 @@ export default function Home() {
       </section>
       <section className="sec bluef on-blue end" aria-labelledby="end">
         <h2 id="end" className="d d1">Give an agent ten dollars</h2>
-        <div className="gate-go"><Link className="btn light" href="/app">Open an account</Link><Link className="btn" href="/developers">I am a developer</Link></div>
+        <div className="gate-go"><Link className="btn light" href="/app">Open an account</Link></div>
       </section>
     </>
   );

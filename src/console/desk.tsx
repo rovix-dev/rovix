@@ -21,10 +21,10 @@ export function Overview() {
           {n(t.free) > 0 && <div className="free" style={{ flexGrow: n(t.free) }} />}{agents.filter((a) => n(a.available) > 0).map((a) => <div key={a.id} className="share" style={{ flexGrow: n(a.available) }} />)}{n(t.reserved) > 0 && <div className="held" style={{ flexGrow: n(t.reserved) }} />}
         </div>}
         <dl className="reads"><div><dt>Free</dt><dd>{cents(t.free)}</dd></div><div><dt>With agents</dt><dd>{cents(BigInt(t.withAgents) + BigInt(t.reserved))}</dd></div><div><dt>Spent so far</dt><dd>{cents(t.spent)}</dd></div></dl>
-        <div className="row quick"><Link className="btn blue" href="/app/money?do=add">Add USDC</Link><Link className="btn quiet" href="/app/agents?do=add">Add an agent</Link>{t.free !== '0' && <Link className="btn quiet" href="/app/money?do=withdraw">Withdraw</Link>}</div>
+        <div className="row quick"><Link className="btn blue" href="/app/money?do=add">Add USDC</Link><Link className="btn quiet" href="/app/agents?do=add">Add an agent</Link></div>
       </section>
       {now > 0 && <section className="block" aria-labelledby="next"><h2 id="next" className="d d3">Next: {steps[now][0].toLowerCase()}</h2><ol className="todo">{steps.map(([name, what, href, done], i) => <li key={name} className={done ? 'done' : i === now ? 'now' : ''} aria-current={i === now ? 'step' : undefined}><b>{name}</b><p>{done ? 'Done' : what}</p>{i === now && <Link className="btn small blue" href={href}>{i === 3 ? 'See how' : name}</Link>}</li>)}</ol></section>}
-      {n(t.volume) > 0 && <section className="block" aria-labelledby="recent"><div className="head"><h2 id="recent" className="d d3">Latest payments</h2><Link className="btn small quiet" href="/app/payments">See all</Link></div><PaymentTable limit={5} /></section>}
+      {n(t.volume) > 0 && <section className="block" aria-labelledby="recent"><div className="head"><h2 id="recent" className="d d3">Latest payments</h2><Link className="link" href="/app/payments">See all</Link></div><PaymentTable limit={4} /></section>}
     </>
   );
 }
@@ -49,8 +49,8 @@ function Channel({ a, most }: { a: Agent; most: number }) {
     <li className={`chan${off ? ' off' : ''}`}>
       <div className="chan-top"><h3 className="d"><Link href={`/app/agents/${a.id}`}>{a.name}</Link></h3><Tag s={a.status} /></div>
       <Gauge left={left} whole={most} used={used} off={off} />
-      <dl><div><dt>Can spend</dt><dd className="big">{cents(BigInt(a.available) + BigInt(a.credits))}</dd></div><div><dt>Today</dt><dd>{cents(a.spentToday)} <span>of {usd(a.limits.daily)}</span></dd></div><div><dt>One payment</dt><dd>{usd(a.limits.perPayment)}</dd></div></dl>
-      <div className="chan-act">{a.status === 'suspended' ? <Link className="btn small quiet" href={`/app/agents/${a.id}`}>Open</Link> : <><Link className="btn small" href={`/app/agents/${a.id}`}>Open</Link><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} onClick={hold} disabled={!!busy}>{a.status === 'held' ? 'Lift hold' : 'Hold'}</button></>}</div>
+      <dl><div><dt>Can spend</dt><dd className="big">{cents(BigInt(a.available) + BigInt(a.credits))}</dd></div><div><dt>Today</dt><dd>{cents(a.spentToday)} <span>of {usd(a.limits.daily)}</span></dd></div></dl>
+      <div className="chan-act">{a.status === 'suspended' ? <Link className="btn small quiet" href={`/app/agents/${a.id}`}>Open</Link> : <><Link className="btn small quiet" href={`/app/agents/${a.id}`}>Open</Link><button type="button" className={a.status === 'held' ? 'btn small blue' : 'link'} onClick={hold} disabled={!!busy}>{a.status === 'held' ? 'Lift hold' : 'Hold'}</button></>}</div>
     </li>
   );
 }

@@ -13,7 +13,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       <header className="top">
         <Link href="/" className="home" aria-label="Rovix home"><Mark size={38} /><span className="wide" aria-hidden="true">Rovix</span></Link>
         <Track stops={stops} label="Main" />
-        <Link href="/app" className="top-go on-blue">Open account</Link>
+        {path === '/' ? <Link href="/app" className="top-help">Console</Link> : <Link href="/app" className="top-go on-blue">Open account</Link>}
       </header>
       {children}
     </div>

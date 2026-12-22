@@ -2,23 +2,23 @@
 import { useEffect, useState } from 'react';
 import { getAddress, isAddress, parseAbi, type Address } from 'viem';
 import { RovixAccountAbi } from '@contracts/abi';
-import { parseUsd } from '@/lib/money';
+import { formatCents, parseUsd } from '@/lib/money';
 import { STOCKS } from '@/lib/network';
 import { useAction, useLoad, useRovix } from './state';
 import { NETWORK, chainReader } from './wallet';
-import { Addr, Busy, Copy, Dialog, Field, Halves, Money, Skeleton, usd, useAsked, when } from './ui';
+import { Busy, Copy, Dialog, Field, Fold, Halves, Money, Skeleton, usd, useAsked, when } from './ui';
 
 export const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']);
 interface Entry { id: string; type: string; agentName: string | null; amount: string; received: string | null; fee: string; counterparty: string | null; txHash: string | null; createdAt: string }
 const NAMES: Record<string, string> = { deposit: 'Deposit', conversion: 'Stock sold', withdrawal: 'Withdrawal', allocation: 'Set aside', credit_issue: 'Bought credits', credit_redemption: 'Redeemed credits', credit_allocation: 'Credits to agent', credit_release: 'Credits back' };
 
 export function History({ types }: { types: string }) {
-  const { data, error } = useLoad<{ entries: Entry[] }>(`/account/money?type=${types}`);
+  const { data, error } = useLoad<{ entries: Entry[] }>(`/account/money?type=${types}`), [all, setAll] = useState(false);
   if (error && !data) return <p className="err" role="alert">{error}</p>;
   if (!data) return <Skeleton />;
   if (!data.entries.length) return <p className="lede">Nothing here yet.</p>;
-  const out = (e: Entry) => e.type === 'withdrawal' || (e.type === 'allocation' && e.amount[0] === '-');
-  return <div className="scroll" tabIndex={0}><table className="rows hist"><thead className="sr"><tr><th>What</th><th>When</th><th>Transaction</th><th>Amount</th></tr></thead><tbody>{data.entries.map((e) => <tr key={e.id}><th scope="row">{e.type === 'allocation' && e.amount[0] === '-' ? 'Freed up' : NAMES[e.type]}{e.agentName && `, ${e.agentName}`}{e.received && <span className="hint"> ({usd(e.received)} received)</span>}</th><td className="m">{when(e.createdAt)}</td><td>{e.txHash && <Addr value={e.txHash} kind="tx" />}</td><td className="num">{out(e) ? '-' : ''}{usd(e.amount.replace('-', ''))}</td></tr>)}</tbody></table></div>;
+  const rows = all ? data.entries : data.entries.slice(0, 6), out = (e: Entry) => e.type === 'withdrawal' || (e.type === 'allocation' && e.amount[0] === '-');
+  return <><table className="rows hist"><thead className="sr"><tr><th>What</th><th>When</th><th>Amount</th></tr></thead><tbody>{rows.map((e) => <tr key={e.id}><th scope="row">{e.type === 'allocation' && e.amount[0] === '-' ? 'Freed up' : NAMES[e.type]}{e.agentName && `, ${e.agentName}`}{e.received && <span className="hint"> ({usd(e.received)} received)</span>}</th><td>{e.txHash && NETWORK.explorer ? <a href={`${NETWORK.explorer}/tx/${e.txHash}`} target="_blank" rel="noreferrer">{when(e.createdAt)}</a> : when(e.createdAt)}</td><td className="num">{out(e) ? '-' : ''}{usd(e.amount.replace('-', ''))}</td></tr>)}</tbody></table>{data.entries.length > 6 && !all && <button type="button" className="link" style={{ marginTop: 14 }} onClick={() => setAll(true)}>Show all {data.entries.length}</button>}</>;
 }
 
 export function MoneyPage() {
@@ -26,12 +26,11 @@ export function MoneyPage() {
   return (
     <>
       <div className="head"><h1 className="d d2">Money</h1><Halves at="usdc" /></div>
-      <dl className="reads"><div><dt>In the account</dt><dd>{usd(t.inAccount)}</dd></div><div><dt>Free to withdraw</dt><dd>{usd(t.free)}</dd></div><div><dt>Put in, all time</dt><dd>{usd(t.funded)}</dd></div><div><dt>Taken out, all time</dt><dd>{usd(t.withdrawn)}</dd></div></dl>
+      <dl className="reads"><div><dt>In the account</dt><dd>{formatCents(t.inAccount)}</dd></div><div><dt>Free to withdraw</dt><dd>{formatCents(t.free)}</dd></div></dl>
       <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setAdd(true)}>Add USDC</button><button type="button" className="btn quiet" onClick={() => setOut(true)} disabled={t.free === '0'}>Withdraw</button></div>
-      <section className="block" aria-labelledby="where"><h2 id="where" className="d d3">Account address</h2><p style={{ margin: '10px 0 14px' }}>Send USDC on {NETWORK.name} here from any wallet. It shows up once the network confirms it. Do not send anything else.</p><div className="row"><code className="m addr">{account}</code><Copy text={account} label="Copy address" /></div></section>
-      <section className="block" aria-labelledby="stocks"><h2 id="stocks" className="d d3">Tokenized stocks</h2><p style={{ margin: '10px 0 14px', maxWidth: '44em' }}>Selling stock tokens for USDC is built and not switched on yet. These are the only two tokens it will accept, matched by address.</p>
-        <div className="scroll" tabIndex={0}><table className="rows"><thead><tr><th scope="col">Token</th><th scope="col">Address on Base</th><th scope="col">Status</th></tr></thead><tbody>{STOCKS.map((s) => <tr key={s.symbol}><th scope="row">{s.symbol}</th><td className="m">{s.address}</td><td>Not switched on yet</td></tr>)}</tbody></table></div></section>
       <section className="block" aria-labelledby="hist"><h2 id="hist" className="d d3" style={{ marginBottom: 12 }}>History</h2><History types="deposit,conversion,withdrawal,allocation" /></section>
+      <Fold title="Send from another wallet or exchange"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Send USDC on {NETWORK.name} to this address. Do not send anything else.</p><div className="row"><code className="m addr">{account}</code><Copy text={account} label="Copy address" /></div></Fold>
+      <Fold title="Tokenized stocks"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Selling stock tokens for USDC is built and not switched on yet. These are the only two it will accept, matched by address.</p><dl className="stocks">{STOCKS.map((x) => <div key={x.symbol}><dt>{x.symbol}</dt><dd className="m">{x.address}</dd></div>)}</dl></Fold>
       {add && <AddMoney usdc={health.contracts?.usdc} wallet={wallet} account={account} onClose={() => setAdd(false)} />}
       {out && <Withdraw onClose={() => setOut(false)} />}
     </>

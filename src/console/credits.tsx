@@ -4,7 +4,7 @@ import { RovixAccountAbi } from '@contracts/abi';
 import { feeFor, parseUsd } from '@/lib/money';
 import { useAction, useLoad, useRovix, type Agent } from './state';
 import { History } from './money';
-import { Busy, Dialog, Field, Halves, Money, usd, when } from './ui';
+import { Busy, Dialog, Field, Fold, Halves, Money, usd, when } from './ui';
 
 export function Credits() {
   const { data } = useRovix(), t = data!.totals, [open, setOpen] = useState<'buy' | 'redeem' | 'give' | Agent | null>(null), { busy, run } = useAction(), { tx } = useRovix();
@@ -13,13 +13,14 @@ export function Credits() {
     <>
       <div className="head"><h1 className="d d2">Money</h1><Halves at="credits" /></div>
       <p className="lede">Credits are for agents that make many tiny payments. One credit is one dollar, held one for one in USDC.</p>
-      <dl className="reads"><div><dt>Free credits</dt><dd>{usd(t.creditsFree)}</dd></div><div><dt>With agents</dt><dd>{usd(t.creditsWithAgents)}</dd></div><div><dt>USDC in the whole reserve</dt><dd>{pub ? usd(pub.reserve.held) : <span className="skel" />}</dd></div><div><dt>Credits owed by it</dt><dd>{pub ? usd(pub.reserve.owed) : <span className="skel" />}</dd></div></dl>
+      <dl className="reads"><div><dt>Free credits</dt><dd>{usd(t.creditsFree)}</dd></div><div><dt>With agents</dt><dd>{usd(t.creditsWithAgents)}</dd></div></dl>
       <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setOpen('buy')} disabled={t.free === '0'}>Buy credits</button><button type="button" className="btn quiet" onClick={() => setOpen('give')} disabled={t.creditsFree === '0' || !live.length}>Give to an agent</button><button type="button" className="btn quiet" onClick={() => setOpen('redeem')} disabled={t.creditsFree === '0'}>Redeem for USDC</button></div>
       {t.free === '0' && t.creditsFree === '0' && <p className="hint">You need free money in your account before you can buy credits.</p>}
       <section className="block" aria-labelledby="who"><h2 id="who" className="d d3">With agents</h2>
         {!holders.length ? <p className="lede" style={{ marginTop: 10 }}>No agent has credits yet.</p> : <div className="scroll" tabIndex={0}><table className="rows acts"><tbody>{holders.map((a) => { const ready = a.creditRelease && new Date(a.creditRelease.releaseAt) <= new Date(); return <tr key={a.id}><th scope="row">{a.name}</th><td>{usd(a.credits)}{a.creditRelease && <span className="hint"> {usd(a.creditRelease.amount)} {ready ? 'ready to come back' : `comes back ${when(a.creditRelease.releaseAt)}`}</span>}</td><td>{ready ? <button type="button" className="btn small blue" disabled={!!busy} onClick={() => run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'completeCreditRelease', args: [a.signer] }), 'Credits are back in your account')}><Busy on={busy} busy="Confirm in your wallet">Finish taking back</Busy></button> : <button type="button" className="btn small quiet" onClick={() => setOpen(a)}>Take back</button>}</td></tr>; })}</tbody></table></div>}
       </section>
       <section className="block" aria-labelledby="hist"><h2 id="hist" className="d d3" style={{ marginBottom: 12 }}>History</h2><History types="credit_issue,credit_redemption,credit_allocation,credit_release" /></section>
+      <Fold title="The reserve behind all credits"><dl className="reads" style={{ marginTop: 0 }}><div><dt>USDC held</dt><dd>{pub ? usd(pub.reserve.held) : <span className="skel" />}</dd></div><div><dt>Credits owed</dt><dd>{pub ? usd(pub.reserve.owed) : <span className="skel" />}</dd></div></dl></Fold>
       {open && <CreditForm kind={open} onClose={() => setOpen(null)} />}
     </>
   );

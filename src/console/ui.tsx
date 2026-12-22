@@ -68,3 +68,6 @@ export function useAsked(what: string): [boolean, (v: boolean) => void] {
 export function Halves({ at }: { at: 'usdc' | 'credits' }) {
   return <nav className="halves" aria-label="Kinds of money"><Link href="/app/money" aria-current={at === 'usdc' ? 'page' : undefined}>USDC</Link><Link href="/app/credits" aria-current={at === 'credits' ? 'page' : undefined}>Credits</Link></nav>;
 }
+
+/** Something needed now and then, one tap away. */
+export const Fold = ({ title, children }: { title: string; children: React.ReactNode }) => <details className="fold"><summary>{title}</summary><div>{children}</div></details>;

@@ -4,13 +4,13 @@ import { useEffect, useMemo, useState } from 'react';
 import { encodeFunctionData, getAddress, isAddress, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { RovixAccountAbi } from '@contracts/abi';
-import { formatUsd, parseUsd } from '@/lib/money';
+import { formatCents, formatUsd, parseUsd } from '@/lib/money';
 import type { Category } from '@/lib/policy';
 import { call, useAction, useRovix, type Agent } from './state';
 import { LimitFields, limitError, parsePayees, type LimitForm } from './limits';
 import { envBlock } from './new-agent';
 import { PaymentTable } from './payments';
-import { Addr, Busy, Copy, Dialog, Empty, Field, Gauge, Money, Tag, usd, when } from './ui';
+import { Addr, Busy, Copy, Dialog, Empty, Field, Fold, Gauge, Money, Tag, usd } from './ui';
 
 const plain = (v: string) => formatUsd(v, { symbol: false }).replace(/,/g, '').replace(/\.00$/, '');
 const formOf = (a: Agent): LimitForm => ({ per: plain(a.limits.perPayment), day: plain(a.limits.daily), month: plain(a.limits.monthly), only: a.limits.approvedPayeesOnly, payees: a.payees.join('\n'), categories: a.categories as Category[] | null });
@@ -42,26 +42,29 @@ export function AgentPage({ id }: { id: string }) {
       <p><Link className="link" href="/app/agents">All agents</Link></p>
       <header className="agent-top">
         <Gauge left={Number(a.available) + Number(a.credits)} whole={Math.max(Number(a.allocated) + Number(a.credits), 1)} used={day ? Number(a.spentToday) / day : 0} off={a.status !== 'active'} />
-        <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={a.status} /><span className="m">Agent {a.number}, key <Addr value={a.signer} /></span></p></div>
-        <dl className="reads"><div><dt>From the account</dt><dd>{usd(a.available)}</dd></div><div><dt>In credits</dt><dd>{usd(a.credits)}</dd></div><div><dt>Today</dt><dd>{usd(a.spentToday)}</dd></div><div><dt>These 30 days</dt><dd>{usd(a.spentThisMonth)}</dd></div><div><dt>In total</dt><dd>{usd(a.spentTotal)}</dd></div></dl>
+        <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={a.status} /><span className="m">Agent {a.number}</span></p></div>
+        <dl className="reads"><div><dt>Can spend</dt><dd>{formatCents(BigInt(a.available) + BigInt(a.credits))}</dd></div><div><dt>Today</dt><dd>{formatCents(a.spentToday)}</dd></div><div><dt>In total</dt><dd>{formatCents(a.spentTotal)}</dd></div></dl>
       </header>
       {closed ? <p className="lede">This agent is closed. Its remaining money went back to your account on the day you closed it.</p> : <>
         <section aria-labelledby="lim" className="block"><div className="head"><h2 id="lim" className="d d3">Limits</h2></div>
           <LimitFields f={f} set={setF} />
           {(bad || error) && <p className="err" role="alert">{bad || error}</p>}
-          <div className={`row savebar${dirty ? ' on' : ''}`}><button type="button" className="btn blue" disabled={!dirty || !!bad || !!busy} onClick={save}><Busy on={busy} busy="Confirm in your wallet">Save limits</Busy></button>{dirty && <button type="button" className="btn quiet" onClick={() => setF(start)} disabled={!!busy}>Undo changes</button>}{!dirty && <span className="hint">Move a slider or type an amount to change something.</span>}</div>
+          {dirty && <div className="row savebar on"><button type="button" className="btn blue" disabled={!dirty || !!bad || !!busy} onClick={save}><Busy on={busy} busy="Confirm in your wallet">Save limits</Busy></button><button type="button" className="btn quiet" onClick={() => setF(start)} disabled={!!busy}>Undo changes</button></div>}
         </section>
-        <section className="block" aria-labelledby="man"><div className="head"><h2 id="man" className="d d3">Manage</h2></div>
+        <section className="block" aria-labelledby="man"><div className="head"><h2 id="man" className="d d3">Money and control</h2></div>
           <table className="rows acts"><tbody>
-            <tr><th scope="row">Money set aside</th><td>{usd(a.allocated)}{a.reserved !== '0' && `, with ${usd(a.reserved)} held for payments`}</td><td><div className="row"><button type="button" className="btn small quiet" onClick={() => setOpen('share')}>Change</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another agent</button>}</div></td></tr>
-            <tr><th scope="row">Name and purpose</th><td>Only you see these.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('name')}>Edit</button></td></tr>
-            <tr><th scope="row">Hold</th><td>Rovix stops approving payments at once. No transaction.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'stop'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Lift hold' : 'Hold'}</button></td></tr>
-            <tr><th scope="row">Suspend</th><td>The contract itself refuses this agent until you resume it.</td><td><button type="button" className={`btn small ${a.status === 'suspended' ? 'blue' : 'stop'}`} disabled={!!busy} onClick={() => (a.status === 'suspended' ? status('resumeAgent', `${a.name} can spend again`) : status('suspendAgent', `${a.name} is suspended`))}>{a.status === 'suspended' ? 'Resume' : 'Suspend'}</button></td></tr>
-            <tr><th scope="row">Replace key</th><td>Use this if the key may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>Replace key</button></td></tr>
-            <tr><th scope="row">Close agent</th><td>Permanent. Its money returns to your account.</td><td><button type="button" className="btn small stop" onClick={() => setOpen('close')}>Close agent</button></td></tr>
+            <tr><th scope="row">Money set aside</th><td>{formatCents(a.allocated)}{a.reserved !== '0' && `, with ${usd(a.reserved)} held for payments`}</td><td><div className="row"><button type="button" className="btn small quiet" onClick={() => setOpen('share')}>Change</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another agent</button>}</div></td></tr>
+            <tr><th scope="row">Hold</th><td>Rovix stops approving payments at once. No transaction.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Lift hold' : 'Hold'}</button></td></tr>
           </tbody></table>
+          <Fold title="Suspend, replace key, rename or close"><table className="rows acts"><tbody>
+            <tr><th scope="row">Name and purpose</th><td>Only you see these.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('name')}>Edit</button></td></tr>
+            <tr><th scope="row">Public address</th><td><Addr value={a.signer} /></td><td><Copy text={a.signer} /></td></tr>
+            <tr><th scope="row">Suspend</th><td>The contract itself refuses this agent until you resume it.</td><td><button type="button" className={`btn small ${a.status === 'suspended' ? 'blue' : 'quiet'}`} disabled={!!busy} onClick={() => (a.status === 'suspended' ? status('resumeAgent', `${a.name} can spend again`) : status('suspendAgent', `${a.name} is suspended`))}>{a.status === 'suspended' ? 'Resume' : 'Suspend'}</button></td></tr>
+            <tr><th scope="row">Replace key</th><td>Use this if the key may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>Replace key</button></td></tr>
+            <tr><th scope="row">Close agent</th><td>Permanent. Its money returns to your account.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('close')}>Close agent</button></td></tr>
+          </tbody></table></Fold>
         </section></>}
-      <section className="block" aria-labelledby="pays"><div className="head"><h2 id="pays" className="d d3">Payments</h2><span className="hint">Last: {when(a.lastPaymentAt)}</span></div><PaymentTable agent={a.id} /></section>
+      <section className="block" aria-labelledby="pays"><div className="head"><h2 id="pays" className="d d3">Payments</h2></div><PaymentTable agent={a.id} limit={6} /><p style={{ marginTop: 18 }}><Link className="link" href="/app/payments">All payments</Link></p></section>
 
       {open === 'share' && <ShareDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'move' && <MoveDialog a={a} onClose={() => setOpen(null)} />}

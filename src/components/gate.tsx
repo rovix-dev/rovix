@@ -15,11 +15,10 @@ const START = 80;
 
 interface Buy { id: string; name: string; price: number; known: boolean }
 const BUYS: Buy[] = [
-  { id: 'model', name: 'Model call', price: 1.2, known: true }, { id: 'gpu', name: 'GPU hour', price: 16, known: true }, { id: 'odd', name: 'Unknown address', price: 4, known: false },
+  { id: 'model', name: 'Model call', price: 1.2, known: true }, { id: 'gpu', name: 'GPU hour', price: 16, known: true }, { id: 'odd', name: 'A stranger', price: 4, known: false },
 ];
 const DAY_BUDGET = 60;
 const micro = (n: number) => BigInt(Math.round(n * 1e6));
-const cents = (n: number) => BigInt(Math.round(n * 100)) * 10_000n;
 const radius = (dollars: number) => K * Math.sqrt(Math.max(dollars, 0));
 interface Coin { r: number; ok: boolean; t: number; total: number; done?: boolean }
 interface Line { ok: boolean; why: string }
@@ -32,8 +31,8 @@ const at = (u: number, v: number) => ({ x: U.x * u + V.x * v, y: U.y * u + V.y *
 export function Gate() {
   const canvas = useRef<HTMLCanvasElement>(null), wrap = useRef<HTMLDivElement>(null);
   const [per, setPer] = useState(12), day = DAY_BUDGET;
-  const [left, setLeft] = useState(START), [spent, setSpent] = useState(0), [last, setLast] = useState<Line | null>(null);
-  const sim = useRef({ coins: [] as Coin[], money: START, shown: START, spent: 0, shownSpent: 0, slot: 0, gate: 0, per, day, raf: 0, last: 0, n: 0, still: false });
+  const [last, setLast] = useState<Line | null>(null);
+  const sim = useRef({ coins: [] as Coin[], money: START, shown: START, spent: 0, slot: 0, gate: 0, per, day, raf: 0, last: 0, n: 0, still: false });
   sim.current.per = per; sim.current.day = day;
 
   const paint = useCallback((now: number) => {
@@ -48,7 +47,7 @@ export function Gate() {
     // Ease every reading toward its target, so changes look mechanical rather than sudden.
     const k = s.still ? 1 : 1 - Math.exp(-dt / 110), want = radius(s.per) * 1.16;
     const passing = s.coins.some((c) => c.ok && c.t > 0.24 && c.t < 0.8);
-    s.slot += (want - s.slot) * k; s.gate += ((passing ? 1 : 0) - s.gate) * (s.still ? 1 : 1 - Math.exp(-dt / 70)); s.shown += (s.money - s.shown) * k; s.shownSpent += (s.spent - s.shownSpent) * k;
+    s.slot += (want - s.slot) * k; s.gate += ((passing ? 1 : 0) - s.gate) * (s.still ? 1 : 1 - Math.exp(-dt / 70)); s.shown += (s.money - s.shown) * k; 
 
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
     const depth = R * 0.12, reach = mix(SHUT, OPEN, s.gate), slotW = Math.max(s.slot, 0.018);
@@ -72,14 +71,6 @@ export function Gate() {
     };
     const coin = (p: { x: number; y: number }, r: number, side: string, top: string) => slab((dx, dy) => { const [x, y] = px(p); g.beginPath(); g.arc(x + dx, y + dy, Math.max(r * R, 2), 0, Math.PI * 2); }, Math.max(3, depth * 0.34), side, top);
 
-    // Today's budget, as a dial around the outside.
-    const from = Math.PI * 0.62, span = Math.PI * 0.98, dial = R * 1.055, dx0 = cx - U.x * depth, dy0 = cy - U.y * depth, used = clamp(s.shownSpent / s.day);
-    g.lineCap = 'butt'; g.strokeStyle = col('--ink'); g.lineWidth = 1.25;
-    // On a phone the headline shares this space, so the dial stays out of its way.
-    const dialOn = w >= 900;
-    if (dialOn) for (let i = 0; i <= 40; i++) { const t = from + (span * i) / 40, big = i % 10 === 0; g.beginPath(); g.moveTo(dx0 + Math.cos(t) * dial, dy0 + Math.sin(t) * dial); g.lineTo(dx0 + Math.cos(t) * (dial + (big ? 16 : 8)), dy0 + Math.sin(t) * (dial + (big ? 16 : 8))); g.stroke(); }
-    if (dialOn && used > 0.002) { g.lineWidth = 9; g.strokeStyle = col(used > 0.98 ? '--orange' : '--blue'); g.beginPath(); g.arc(dx0, dy0, dial + 4.5, from, from + span * used); g.stroke(); }
-
     // Money, then the coins in flight, then the ring on top so coins pass between its walls.
     const wayOut = at(OPEN - 0.02, LANE);
     for (const c of s.coins) {
@@ -101,21 +92,23 @@ export function Gate() {
     slab((dx, dy) => { ring(dx, dy); }, depth, col('--concrete'), col('--ink'));
     s.coins = s.coins.filter((c) => !c.done);
 
-    const moving = s.coins.length || Math.abs(s.slot - want) > 0.0004 || Math.abs(s.shown - s.money) > 0.02 || Math.abs(s.shownSpent - s.spent) > 0.02 || s.gate > 0.004;
+    const moving = s.coins.length || Math.abs(s.slot - want) > 0.0004 || Math.abs(s.shown - s.money) > 0.02 || s.gate > 0.004;
     s.raf = moving && !s.still ? requestAnimationFrame(paint) : 0;
   }, []);
   const wake = useCallback(() => { const s = sim.current; if (!s.raf) { s.last = performance.now(); s.raf = requestAnimationFrame(paint); } }, [paint]);
 
   const buy = useCallback((b: Buy) => {
-    const s = sim.current, amount = micro(b.price), fee = feeFor(amount, 150), total = Number(amount + fee) / 1e6;
+    const s = sim.current;
+    // Top the model up once it runs low, so there is never anything to reset.
+    if (s.money < 25 || s.spent > DAY_BUDGET - 25) { s.money = START; s.spent = 0; }
+    const amount = micro(b.price), fee = feeFor(amount, 150), total = Number(amount + fee) / 1e6;
     const state: PolicyState = { status: 'active', frozen: false, hold: null, signatureValid: true, allocated: micro(s.money), reserved: 0n, perPayment: micro(s.per), daily: micro(s.day), monthly: micro(1000), spentToday: micro(s.spent), spentThisMonth: micro(s.spent), approvedPayeesOnly: true, payeeApproved: b.known, categories: null };
     const d = evaluate(state, { amount, fee });
-    if (d.ok) { s.money -= total; s.spent += total; setLeft(s.money); setSpent(s.spent); }
+    if (d.ok) { s.money -= total; s.spent += total; }
     s.coins.push({ r: Math.max(radius(b.price), 0.02), ok: d.ok, t: 0, total });
     s.n++; setLast({ ok: d.ok, why: d.ok ? `${b.name} paid` : d.message });
     wake();
   }, [wake]);
-  const reset = () => { const s = sim.current; s.spent = 0; s.money = START; setSpent(0); setLeft(START); setLast(null); wake(); };
 
   useEffect(() => {
     const s = sim.current; s.still = matchMedia('(prefers-reduced-motion: reduce)').matches; s.slot = radius(s.per) * 1.16; s.money = s.shown = START;
@@ -131,19 +124,16 @@ export function Gate() {
       <h1 className="gate-head d">Agents that&nbsp;pay. <br />Limits that&nbsp;hold.</h1>
       <div className="gate-say">
         <p className="lede">Give each AI agent its own USDC account on Base. You set the limits. It pays for APIs, models and tools by itself.</p>
-        <div className="gate-go"><a className="btn blue" href="/app">Open an account</a><a className="btn quiet" href="/docs/getting-started">See how</a></div>
+        <div className="gate-go"><a className="btn blue" href="/app">Open an account</a></div>
       </div>
       <div className="gate-desk">
-        <fieldset className="gate-buys"><legend>Make this agent buy something</legend>
-          <div>{BUYS.map((b) => <button key={b.id} type="button" onClick={() => buy(b)}><span>{b.name}</span><span className="m">{formatUsd(micro(b.price))}</span></button>)}</div>
+        <fieldset className="gate-buys"><legend>Try it. No real money moves.</legend>
+          <div>{BUYS.map((b) => <button key={b.id} type="button" onClick={() => buy(b)}><span>{b.name}</span><span className="m">${b.price.toFixed(2)}</span></button>)}</div>
         </fieldset>
-        <fieldset className="gate-set"><legend>Most it can spend at once</legend>
-          <label><span className="sr">Most it can spend at once</span><input type="range" min={1} max={24} value={per} aria-valuetext={formatUsd(micro(per))} onChange={(e) => setPer(+e.target.value)} /></label><output className="d">{formatUsd(micro(per))}</output>
+        <fieldset className="gate-set"><legend>Limit for one payment</legend>
+          <label><span className="sr">Limit for one payment</span><input type="range" min={1} max={24} value={per} aria-valuetext={formatUsd(micro(per))} onChange={(e) => setPer(+e.target.value)} /></label><output className="d">${per}</output>
         </fieldset>
-        <div className={`gate-read${last && !last.ok ? ' no' : ''}`} aria-live="polite">
-          <b>{last ? last.why : 'Nothing bought yet'}</b><span className="m">{formatUsd(cents(left))} left{spent > 0 && <button type="button" onClick={reset}>Start over</button>}</span>
-        </div>
-        <p className="gate-note m">A working model of the real rules. No money moves here.</p>
+        <p className={`gate-read d${last && !last.ok ? ' no' : ''}`} aria-live="polite">{last?.why}</p>
       </div>
     </section>
   );

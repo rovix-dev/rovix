@@ -67,6 +67,12 @@ code, pre { font: inherit; font-family: var(--mono); font-stretch: 75%; }
 }
 @media (max-height: 460px) and (max-width: 899px) { .top { position: static; } }
 
+.top-help { display: grid; place-items: center; padding: 0 var(--gut) 0 18px; font: 700 19px/1 var(--display); font-stretch: 88%; text-decoration: none; } .top-help:hover { text-decoration: underline; }
+@media (max-width: 899px) { .top-help { margin-left: auto; } }
+
+/* Folded away until asked for */
+.fold { border-top: 2px solid; margin-top: clamp(20px, 2vw, 28px); } .fold + .fold { margin-top: 0; } .fold summary { list-style: none; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 20px; min-height: 68px; font: 720 22px/1.1 var(--display); font-stretch: 82%; } .fold summary::-webkit-details-marker { display: none; } .fold summary::after { content: ''; width: 18px; height: 18px; flex: none; background: linear-gradient(currentColor, currentColor) 50% / 100% 2.5px no-repeat, linear-gradient(currentColor, currentColor) 50% / 2.5px 100% no-repeat; } .fold[open] summary::after { background-size: 100% 2.5px, 0 0; } .fold summary:hover { color: var(--blue-deep); } .fold > div { padding: 4px 0 34px; }
+
 /* Footer */
 .foot { background: var(--ink); color: var(--paper); padding: clamp(48px, 7vw, 110px) var(--gut) 0; overflow: clip; }
 .foot-top { display: flex; flex-wrap: wrap; gap: 32px clamp(32px, 7vw, 120px); } .foot-top ul { display: grid; gap: 4px; align-content: start; } .foot-top a { text-decoration: none; display: inline-block; padding: 6px 0; } .foot-top a:hover { text-decoration: underline; }
