@@ -61,3 +61,5 @@ pre.code { font-family: var(--mono); font-stretch: 75%; font-size: 14px; line-he
 @media (max-width: 899px) { .facts > div, .split { grid-template-columns: minmax(0, 1fr); } .docs { grid-template-columns: minmax(0, 1fr); } .docs-nav { display: none; } .docs-pick { display: block; padding: 18px var(--gut) 0; } .docs-pick select { width: 100%; min-height: 50px; background: var(--paper); border: 2px solid; padding: 0 14px; } .doc { padding-top: 26px; } }
 @media (max-width: 899px) { .codebox pre { padding-top: 54px; } }
 @media (max-width: 899px) { .bar100 { height: 160px; } }
+.gate-say .lede span { white-space: nowrap; }
+@media (max-width: 899px) and (orientation: portrait) { .gate-say .lede { text-align: center; } .gate-say .lede span { display: block; } }

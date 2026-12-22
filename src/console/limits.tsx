@@ -28,11 +28,11 @@ export function LimitFields({ f, set }: { f: LimitForm; set(f: LimitForm): void 
   const up = (p: Partial<LimitForm>) => set({ ...f, ...p }), all = f.categories === null;
   return (
     <>
-      <fieldset className="faders"><legend className="sr">Budgets, with fees included</legend><Fader label="One payment" value={f.per} set={(per) => up({ per })} /><Fader label="One day" value={f.day} set={(day) => up({ day })} /><Fader label="30 days" value={f.month} set={(month) => up({ month })} /></fieldset>
+      <fieldset className="faders"><legend className="sr">Limits include fees</legend><Fader label="One payment" value={f.per} set={(per) => up({ per })} /><Fader label="One day" value={f.day} set={(day) => up({ day })} /><Fader label="30 days" value={f.month} set={(month) => up({ month })} /></fieldset>
       <label className="check"><input type="checkbox" checked={f.only} onChange={(e) => up({ only: e.target.checked })} /><span>Only pay addresses I approve</span></label>
       {f.only && <Field label="Approved addresses" hint="One per line.">{(p) => <textarea {...p} rows={3} spellCheck={false} className="m" value={f.payees} onChange={(e) => up({ payees: e.target.value })} />}</Field>}
       <label className="check"><input type="checkbox" checked={!all} onChange={(e) => up({ categories: e.target.checked ? [] : null })} /><span>Only buy certain types of service</span></label>
-      {!all && <fieldset className="cats"><legend className="hint">Rovix keeps this rule. The contract does not know service types.</legend>{CATEGORIES.map((c) => <label key={c} className="check"><input type="checkbox" checked={f.categories!.includes(c)} onChange={(e) => up({ categories: e.target.checked ? [...f.categories!, c] : f.categories!.filter((x) => x !== c) })} /><span>{CATEGORY_NAMES[c]}</span></label>)}</fieldset>}
+      {!all && <fieldset className="cats"><legend className="hint">Checked by Rovix, not by the contract.</legend>{CATEGORIES.map((c) => <label key={c} className="check"><input type="checkbox" checked={f.categories!.includes(c)} onChange={(e) => up({ categories: e.target.checked ? [...f.categories!, c] : f.categories!.filter((x) => x !== c) })} /><span>{CATEGORY_NAMES[c]}</span></label>)}</fieldset>}
     </>
   );
 }

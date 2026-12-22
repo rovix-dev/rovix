@@ -8,9 +8,9 @@ export const metadata: Metadata = { title: 'Developers', description: 'SDK, API 
 export default function Developers() {
   return (
     <>
-      <header className="page-top"><h1 className="d d1">Two lines to spend, three to sell</h1><p className="lede">Add a wallet to an agent you already have, or charge agents for an API you already run. No rebuild on either side.</p></header>
+      <header className="page-top"><h1 className="d d1">Two lines to spend, three to sell</h1><p className="lede">Let your agent pay, or charge agents for your API.</p></header>
       <section className="sec paper split" aria-labelledby="buy">
-        <div className="prose"><h2 id="buy" className="d d2">Let an agent buy</h2><p className="lede" style={{ marginTop: 20 }}>Swap <code>fetch</code> for <code>agent.fetch</code>. Free services work as before. Paid ones get paid, up to the most you allow per call.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/sdk">SDK guide</Link></p></div>
+        <div className="prose"><h2 id="buy" className="d d2">Let an agent buy</h2><p className="lede" style={{ marginTop: 20 }}>Swap <code>fetch</code> for <code>agent.fetch</code>. It pays when a service asks, up to your limit.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/sdk">SDK guide</Link></p></div>
         <div><Code label="Install">{`npm install ${SITE}/sdk/rovix-sdk.tgz`}</Code><Code label="Agent code">{`import { Rovix } from '@rovix/sdk'
 
 const agent = Rovix.fromEnv()
@@ -20,7 +20,7 @@ const res = await agent.fetch('https://api.example.com/search?q=base', {}, {
 })`}</Code></div>
       </section>
       <section className="sec split" aria-labelledby="sell">
-        <div className="prose"><h2 id="sell" className="d d2">Charge agents</h2><p className="lede" style={{ marginTop: 20 }}>Wrap a handler. Rovix quotes the price, takes the payment and makes sure each receipt is used once.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/providers">Provider guide</Link></p></div>
+        <div className="prose"><h2 id="sell" className="d d2">Charge agents</h2><p className="lede" style={{ marginTop: 20 }}>Wrap your API. Rovix takes the payment.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/providers">Provider guide</Link></p></div>
         <Code label="Provider code">{`import { RovixProvider } from '@rovix/sdk'
 
 const rovix = new RovixProvider({
@@ -34,7 +34,7 @@ export const GET = rovix.protect(async (req, receipt) => {
 })`}</Code>
       </section>
       <section className="sec ink split" aria-labelledby="mcp">
-        <div className="prose"><h2 id="mcp" className="d d2">Or skip the code</h2><p className="lede" style={{ marginTop: 20 }}>The MCP server gives any MCP client five tools: check the budget, pay a request, pay an address, call a paid service, and list payments. It has no tool for changing limits.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/mcp">MCP guide</Link></p></div>
+        <div className="prose"><h2 id="mcp" className="d d2">Or skip the code</h2><p className="lede" style={{ marginTop: 20 }}>Connect any MCP client. It can pay, but it cannot change limits.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/mcp">MCP guide</Link></p></div>
         <Code label="MCP settings">{`{
   "mcpServers": {
     "rovix": {
@@ -51,7 +51,7 @@ export const GET = rovix.protect(async (req, receipt) => {
 }`}</Code>
       </section>
       <section className="sec paper" aria-labelledby="more"><h2 id="more" className="d d2">Everything else</h2><div className="facts" style={{ marginTop: 40 }}>
-        {[['API reference', 'Every endpoint, with its inputs and errors.', '/docs/api'], ['Run it locally', 'The whole system on your own machine with one command, with pretend USDC to play with.', '/docs/getting-started#local'], ['HTTP 402', 'How Rovix fits with the x402 standard, and how agents pay services that have never heard of Rovix.', '/docs/http-402'], ['Source', 'Contracts, server, SDK and this site are all in one repository.', 'https://github.com/rovix-dev/rovix']].map(([t, b, h]) => <div key={t}><h3 className="d d3">{t}</h3><div><p className="lede">{b}</p><p><Link className="link" href={h}>Open {t}</Link></p></div></div>)}
+        {[['API reference', 'Every endpoint and error.', '/docs/api'], ['Run it locally', 'One command, with test USDC.', '/docs/getting-started#local'], ['HTTP 402', 'How Rovix works with x402.', '/docs/http-402'], ['Source', 'All the code, in one place.', 'https://github.com/rovix-dev/rovix']].map(([t, b, h]) => <div key={t}><h3 className="d d3">{t}</h3><div><p className="lede">{b}</p><p><Link className="link" href={h}>Open {t}</Link></p></div></div>)}
       </div></section>
     </>
   );

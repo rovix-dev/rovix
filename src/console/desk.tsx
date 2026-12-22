@@ -11,7 +11,7 @@ const n = (v: string) => Number(v), cents = formatCents;
 export function Overview() {
   const { data } = useRovix(), t = data!.totals, agents = data!.agents.filter((a) => a.status !== 'disabled'), total = n(t.inAccount), credits = BigInt(t.creditsFree) + BigInt(t.creditsWithAgents);
   const steps: [string, string, string, boolean][] = [
-    ['Open your account', 'Done. Only your wallet controls it.', '', true], ['Add USDC', 'Send it from your wallet, or from anywhere on Base.', '/app/money?do=add', n(t.funded) > 0], ['Add an agent', 'Give it limits and a share of the money.', '/app/agents?do=add', data!.agents.length > 0], ['Make the first payment', 'Put the key in your agent and let it buy something.', '/docs/sdk', n(t.volume) > 0],
+    ['Open your account', 'Done.', '', true], ['Add USDC', 'Send it from your wallet.', '/app/money?do=add', n(t.funded) > 0], ['Add an agent', 'Give it money and limits.', '/app/agents?do=add', data!.agents.length > 0], ['Make the first payment', 'Give your agent its key.', '/docs/sdk', n(t.volume) > 0],
   ], now = steps.findIndex((s) => !s[3]);
   return (
     <>
@@ -23,7 +23,7 @@ export function Overview() {
         <dl className="reads"><div><dt>Free</dt><dd>{cents(t.free)}</dd></div><div><dt>With agents</dt><dd>{cents(BigInt(t.withAgents) + BigInt(t.reserved))}</dd></div><div><dt>Spent so far</dt><dd>{cents(t.spent)}</dd></div></dl>
         <div className="row quick"><Link className="btn blue" href="/app/money?do=add">Add USDC</Link><Link className="btn quiet" href="/app/agents?do=add">Add an agent</Link></div>
       </section>
-      {now > 0 && <section className="block" aria-labelledby="next"><h2 id="next" className="d d3">Next: {steps[now][0].toLowerCase()}</h2><ol className="todo">{steps.map(([name, what, href, done], i) => <li key={name} className={done ? 'done' : i === now ? 'now' : ''} aria-current={i === now ? 'step' : undefined}><b>{name}</b><p>{done ? 'Done' : what}</p>{i === now && <Link className="btn small blue" href={href}>{i === 3 ? 'See how' : name}</Link>}</li>)}</ol></section>}
+      {now > 0 && <section className="block" aria-labelledby="next"><h2 id="next" className="d d3">Next: {steps[now][0].replace(/^[A-Z]/, (c: string) => c.toLowerCase())}</h2><ol className="todo">{steps.map(([name, what, href, done], i) => <li key={name} className={done ? 'done' : i === now ? 'now' : ''} aria-current={i === now ? 'step' : undefined}><b>{name}</b><p>{done ? 'Done' : what}</p>{i === now && <Link className="btn small blue" href={href}>{i === 3 ? 'See how' : name}</Link>}</li>)}</ol></section>}
       {n(t.volume) > 0 && <section className="block" aria-labelledby="recent"><div className="head"><h2 id="recent" className="d d3">Latest payments</h2><Link className="link" href="/app/payments">See all</Link></div><PaymentTable limit={4} /></section>}
     </>
   );
@@ -35,7 +35,7 @@ export function Agents() {
   return (
     <>
       <div className="head"><h1 className="d d2">Agents</h1>{agents.length > 0 && <button type="button" className="btn blue" onClick={() => setAdding(true)}>Add an agent</button>}</div>
-      {agents.length === 0 ? <Empty title="Add your first agent"><p>Give it a name, some limits and a share of your money.</p><button type="button" className="btn blue" onClick={() => setAdding(true)}>Add an agent</button></Empty> : <ul className="desk">{agents.map((a) => <Channel key={a.id} a={a} most={most} />)}</ul>}
+      {agents.length === 0 ? <Empty title="Add your first agent"><p>Give it a name, money and limits.</p><button type="button" className="btn blue" onClick={() => setAdding(true)}>Add an agent</button></Empty> : <ul className="desk">{agents.map((a) => <Channel key={a.id} a={a} most={most} />)}</ul>}
       {closed > 0 && <p className="hint" style={{ marginTop: 18 }}>{closed} closed {closed === 1 ? 'agent is' : 'agents are'} not shown. Their payments are still under <Link href="/app/payments">Payments</Link>.</p>}
       {adding && <NewAgent onClose={() => setAdding(false)} onDone={() => setAdding(false)} />}
     </>

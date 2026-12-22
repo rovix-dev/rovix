@@ -21,6 +21,8 @@ const DAY_BUDGET = 60;
 const micro = (n: number) => BigInt(Math.round(n * 1e6));
 const radius = (dollars: number) => K * Math.sqrt(Math.max(dollars, 0));
 interface Coin { r: number; ok: boolean; t: number; total: number; done?: boolean }
+/** The same words the page uses further down. */
+const WHY: Record<string, string> = { over_payment_limit: 'Over your limit', over_daily_budget: 'Today\u2019s budget is used up', payee_not_approved: 'You did not approve the seller' };
 interface Line { ok: boolean; why: string }
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
@@ -106,7 +108,7 @@ export function Gate() {
     const d = evaluate(state, { amount, fee });
     if (d.ok) { s.money -= total; s.spent += total; }
     s.coins.push({ r: Math.max(radius(b.price), 0.02), ok: d.ok, t: 0, total });
-    s.n++; setLast({ ok: d.ok, why: d.ok ? `${b.name} paid` : d.message });
+    s.n++; setLast({ ok: d.ok, why: d.ok ? `${b.name} paid` : WHY[d.code] ?? d.message });
     wake();
   }, [wake]);
 
@@ -123,8 +125,8 @@ export function Gate() {
       <div className="gate-stage" ref={wrap}><canvas ref={canvas} aria-hidden="true" /></div>
       <h1 className="gate-head d">Agents that&nbsp;pay. <br />Limits that&nbsp;hold.</h1>
       <div className="gate-say">
-        <p className="lede">Give each AI agent its own USDC account on Base. You set the limits. It pays for APIs, models and tools by itself.</p>
-        <div className="gate-go"><a className="btn blue" href="/app">Open an account</a></div>
+        <p className="lede">Give your AI agent money to spend. <span>You set the limits.</span></p>
+        <div className="gate-go"><a className="btn blue" href="/app">Open account</a></div>
       </div>
       <div className="gate-desk">
         <fieldset className="gate-buys"><legend>Try it. No real money moves.</legend>

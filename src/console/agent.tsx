@@ -45,7 +45,7 @@ export function AgentPage({ id }: { id: string }) {
         <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={a.status} /><span className="m">Agent {a.number}</span></p></div>
         <dl className="reads"><div><dt>Can spend</dt><dd>{formatCents(BigInt(a.available) + BigInt(a.credits))}</dd></div><div><dt>Today</dt><dd>{formatCents(a.spentToday)}</dd></div><div><dt>In total</dt><dd>{formatCents(a.spentTotal)}</dd></div></dl>
       </header>
-      {closed ? <p className="lede">This agent is closed. Its remaining money went back to your account on the day you closed it.</p> : <>
+      {closed ? <p className="lede">This agent is closed. Its money is back in your account.</p> : <>
         <section aria-labelledby="lim" className="block"><div className="head"><h2 id="lim" className="d d3">Limits</h2></div>
           <LimitFields f={f} set={setF} />
           {(bad || error) && <p className="err" role="alert">{bad || error}</p>}
@@ -54,14 +54,14 @@ export function AgentPage({ id }: { id: string }) {
         <section className="block" aria-labelledby="man"><div className="head"><h2 id="man" className="d d3">Money and control</h2></div>
           <table className="rows acts"><tbody>
             <tr><th scope="row">Money set aside</th><td>{formatCents(a.allocated)}{a.reserved !== '0' && `, with ${usd(a.reserved)} held for payments`}</td><td><div className="row"><button type="button" className="btn small quiet" onClick={() => setOpen('share')}>Change</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another agent</button>}</div></td></tr>
-            <tr><th scope="row">Hold</th><td>Rovix stops approving payments at once. No transaction.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Lift hold' : 'Hold'}</button></td></tr>
+            <tr><th scope="row">Hold</th><td>Stops payments right away.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Lift hold' : 'Hold'}</button></td></tr>
           </tbody></table>
           <Fold title="Suspend, replace key, rename or close"><table className="rows acts"><tbody>
             <tr><th scope="row">Name and purpose</th><td>Only you see these.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('name')}>Edit</button></td></tr>
             <tr><th scope="row">Public address</th><td><Addr value={a.signer} /></td><td><Copy text={a.signer} /></td></tr>
-            <tr><th scope="row">Suspend</th><td>The contract itself refuses this agent until you resume it.</td><td><button type="button" className={`btn small ${a.status === 'suspended' ? 'blue' : 'quiet'}`} disabled={!!busy} onClick={() => (a.status === 'suspended' ? status('resumeAgent', `${a.name} can spend again`) : status('suspendAgent', `${a.name} is suspended`))}>{a.status === 'suspended' ? 'Resume' : 'Suspend'}</button></td></tr>
-            <tr><th scope="row">Replace key</th><td>Use this if the key may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>Replace key</button></td></tr>
-            <tr><th scope="row">Close agent</th><td>Permanent. Its money returns to your account.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('close')}>Close agent</button></td></tr>
+            <tr><th scope="row">Suspend</th><td>Blocks it in the contract too, until you resume it.</td><td><button type="button" className={`btn small ${a.status === 'suspended' ? 'blue' : 'quiet'}`} disabled={!!busy} onClick={() => (a.status === 'suspended' ? status('resumeAgent', `${a.name} can spend again`) : status('suspendAgent', `${a.name} is suspended`))}>{a.status === 'suspended' ? 'Resume' : 'Suspend'}</button></td></tr>
+            <tr><th scope="row">Replace key</th><td>If the key may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>Replace key</button></td></tr>
+            <tr><th scope="row">Close agent</th><td>Permanent. Its money comes back to you.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('close')}>Close agent</button></td></tr>
           </tbody></table></Fold>
         </section></>}
       <section className="block" aria-labelledby="pays"><div className="head"><h2 id="pays" className="d d3">Payments</h2></div><PaymentTable agent={a.id} limit={6} /><p style={{ marginTop: 18 }}><Link className="link" href="/app/payments">All payments</Link></p></section>
@@ -78,7 +78,7 @@ export function AgentPage({ id }: { id: string }) {
 function ShareDialog({ a, onClose }: { a: Agent; onClose(): void }) {
   const { data, tx } = useRovix(), { busy, error, run } = useAction(), [v, set] = useState(plain(a.allocated)), max = BigInt(data!.totals.free) + BigInt(a.allocated), n = parseUsd(v);
   return <Dialog title={`Money for ${a.name}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'setAllocation', args: [BigInt(a.number), n!] }), 'Money set aside')) onClose(); }}>
-    <Money label="Set aside in total" value={v} set={set} max={max} hint="Lower it to free money up. A payment already in progress may fail if you go below it." />{error && <p className="err" role="alert">{error}</p>}
+    <Money label="Set aside in total" value={v} set={set} max={max} hint="Lower it to free up money. A payment in progress may fail." />{error && <p className="err" role="alert">{error}</p>}
     <div className="row end-row"><button className="btn blue" disabled={!!busy || n === null || n > max || n === BigInt(a.allocated)}><Busy on={busy} busy="Confirm in your wallet">Set aside {n !== null ? usd(n) : ''}</Busy></button></div></form></Dialog>;
 }
 function MoveDialog({ a, onClose }: { a: Agent; onClose(): void }) {
@@ -94,7 +94,7 @@ function NameDialog({ a, onClose }: { a: Agent; onClose(): void }) {
 }
 function KeyDialog({ a, onClose }: { a: Agent; onClose(): void }) {
   const { data, tx } = useRovix(), { busy, error, run } = useAction(), key = useMemo(() => generatePrivateKey(), []), [own, setOwn] = useState(''), [saved, setSaved] = useState(false), signer = own || privateKeyToAccount(key).address, block = envBlock(data!.account.address, a.number, key);
-  return <Dialog title={`New key for ${a.name}`} onClose={onClose} wide><p>Save the new settings before you confirm. The old key stops working as soon as the transaction is confirmed.</p>{a.credits !== '0' && <p style={{ marginTop: 10 }}>Its {usd(a.credits)} in credits stay tied to the old key. Take them back under Credits first if that key has leaked.</p>}
+  return <Dialog title={`New key for ${a.name}`} onClose={onClose} wide><p>Save the new key before you confirm. The old one stops working right after.</p>{a.credits !== '0' && <p style={{ marginTop: 10 }}>Its {usd(a.credits)} in credits stay tied to the old key. Take them back under Credits first if that key has leaked.</p>}
     <pre className="code" tabIndex={0} aria-label="Agent settings">{block}</pre><div className="row"><Copy text={block} label="Copy all four lines" /></div>
     <Field label="Or use an address your agent already has" hint="Leave empty to use the key above." error={own && !isAddress(own, { strict: false }) ? 'That is not an address.' : undefined}>{(p) => <input {...p} className="m" spellCheck={false} value={own} onChange={(e) => setOwn(e.target.value.trim())} placeholder="0x..." />}</Field>
     <label className="check"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /><span>I have saved what I need</span></label>{error && <p className="err" role="alert">{error}</p>}

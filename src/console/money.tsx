@@ -29,8 +29,8 @@ export function MoneyPage() {
       <dl className="reads"><div><dt>In the account</dt><dd>{formatCents(t.inAccount)}</dd></div><div><dt>Free to withdraw</dt><dd>{formatCents(t.free)}</dd></div></dl>
       <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setAdd(true)}>Add USDC</button><button type="button" className="btn quiet" onClick={() => setOut(true)} disabled={t.free === '0'}>Withdraw</button></div>
       <section className="block" aria-labelledby="hist"><h2 id="hist" className="d d3" style={{ marginBottom: 12 }}>History</h2><History types="deposit,conversion,withdrawal,allocation" /></section>
-      <Fold title="Send from another wallet or exchange"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Send USDC on {NETWORK.name} to this address. Do not send anything else.</p><div className="row"><code className="m addr">{account}</code><Copy text={account} label="Copy address" /></div></Fold>
-      <Fold title="Tokenized stocks"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Selling stock tokens for USDC is built and not switched on yet. These are the only two it will accept, matched by address.</p><dl className="stocks">{STOCKS.map((x) => <div key={x.symbol}><dt>{x.symbol}</dt><dd className="m">{x.address}</dd></div>)}</dl></Fold>
+      <Fold title="Your account address"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Send only USDC on {NETWORK.name} here.</p><div className="row"><code className="m addr">{account}</code><Copy text={account} label="Copy address" /></div></Fold>
+      <Fold title="Tokenized stocks"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Not switched on yet. It will accept only these two.</p><dl className="stocks">{STOCKS.map((x) => <div key={x.symbol}><dt>{x.symbol}</dt><dd className="m">{x.address}</dd></div>)}</dl></Fold>
       {add && <AddMoney usdc={health.contracts?.usdc} wallet={wallet} account={account} onClose={() => setAdd(false)} />}
       {out && <Withdraw onClose={() => setOut(false)} />}
     </>
