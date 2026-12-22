@@ -20,10 +20,10 @@ export function findWallets(update: (w: WalletOption[]) => void): () => void {
   const others: WalletOption[] = [];
   if (projectId && NETWORK.id !== 31337) others.push({ id: 'walletconnect', name: 'WalletConnect', hint: 'Any phone wallet', warm: () => import('@walletconnect/ethereum-provider'), open: async () => {
     const { EthereumProvider } = await import('@walletconnect/ethereum-provider');
-    const p = await EthereumProvider.init({ projectId, optionalChains: [NETWORK.id], showQrModal: true, qrModalOptions: { themeMode: 'light', themeVariables: { '--wcm-accent-color': '#0052ff', '--wcm-container-border-radius': '0px', '--wcm-font-family': getComputedStyle(document.body).fontFamily } }, metadata: { name: 'Rovix', description: 'Spending accounts for AI agents', url: location.origin, icons: [`${location.origin}/logo.png`] } });
+    const p = await EthereumProvider.init({ projectId, logger: 'silent', optionalChains: [NETWORK.id], showQrModal: true, qrModalOptions: { themeMode: 'light', themeVariables: { '--wcm-accent-color': '#0052ff', '--wcm-container-border-radius': '0px', '--wcm-font-family': getComputedStyle(document.body).fontFamily } }, metadata: { name: 'Rovix', description: 'Spending accounts for AI agents', url: location.origin, icons: [`${location.origin}/logo.png`] } });
     const soon = p.connect(); void frameWindow(); await soon; return p as unknown as Provider;
   } });
-  if (NETWORK.id !== 31337) others.push({ id: 'base', name: 'Base Account', hint: 'No app needed. Use a passkey', open: async () => {
+  if (NETWORK.id !== 31337) others.push({ id: 'base', name: 'Base Account', hint: 'No app needed. Use a passkey', warm: () => import('@base-org/account'), open: async () => {
     const { createBaseAccountSDK } = await import('@base-org/account');
     return createBaseAccountSDK({ appName: 'Rovix', appLogoUrl: `${location.origin}/logo.png`, appChainIds: [NETWORK.id] }).getProvider() as unknown as Provider;
   } });

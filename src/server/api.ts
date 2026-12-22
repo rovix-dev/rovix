@@ -110,11 +110,14 @@ on('POST', '/auth/end', 'public', async (c) => {
   c.cookies.push(`${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
   return { ok: true };
 });
-on('GET', '/me', 'session', async (c) => {
-  const d = await db(), [a] = await d.query('select * from accounts where developer_id = $1', [c.dev!.id]);
-  const [p] = await d.query('select * from providers where developer_id = $1', [c.dev!.id]);
-  return { wallet: getAddress(c.dev!.wallet), account: a ? accountView(a) : null, provider: p ? providerView(p) : null };
-});
+const me = async (dev: Row) => {
+  const d = await db(), [a] = await d.query('select * from accounts where developer_id = $1', [dev.id]);
+  const [p] = await d.query('select * from providers where developer_id = $1', [dev.id]);
+  return { wallet: getAddress(dev.wallet), account: a ? accountView(a) : null, provider: p ? providerView(p) : null };
+};
+on('GET', '/me', 'session', (c) => me(c.dev!));
+/** The same, for a page that does not know yet whether anyone is signed in. Being signed out is an answer, not an error. */
+on('GET', '/session', 'public', async (c) => { const dev = await sessionDeveloper(cookie(c.req)); return { me: dev ? await me(dev) : null }; });
 
 // ------------------------------------------------------------------ account
 
@@ -416,6 +419,8 @@ export async function handle(req: Request): Promise<Response> {
     const out = await r.run(c);
     const res = out instanceof Response ? out : json(out, req.method === 'POST' && ['payment-requests', 'api-keys'].includes(parts[0]) ? 201 : 200);
     for (const k of c.cookies) res.headers.append('set-cookie', k);
+    // Anyone may read what is public from their own web page. A browser never sends cookies along with this.
+    if (r.auth === 'public' && req.method === 'GET' && parts[0] !== 'session') res.headers.set('access-control-allow-origin', '*');
     return res;
   } catch (e) {
     if (e instanceof ApiError) return json({ error: { code: e.code, message: e.message, ...e.detail } }, e.status, e.status === 429 ? { 'retry-after': String(e.detail?.retryAfter ?? 60) } : {});

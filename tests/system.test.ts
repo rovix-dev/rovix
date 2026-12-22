@@ -337,6 +337,16 @@ describe('real networks', () => {
   });
 });
 
+describe('from a web page', () => {
+  it('treats signed out as an answer and opens only public reads to other sites', async () => {
+    const hit = (path: string, headers: Record<string, string> = {}) => handle(new Request(`${origin}/api/v1${path}`, { headers }));
+    const out = await hit('/session'); expect(out.status).toBe(200); expect((await out.json()).me).toBeNull(); expect(out.headers.get('access-control-allow-origin')).toBeNull();
+    const inside = await call('GET', '/session', { session }); expect(inside.body.me.account.address.toLowerCase()).toBe(account.toLowerCase());
+    expect((await hit('/assets')).headers.get('access-control-allow-origin')).toBe('*');
+    expect((await hit('/me')).headers.get('access-control-allow-origin')).toBeNull(); expect((await hit('/me')).status).toBe(401);
+  });
+});
+
 describe('unreliable networks', () => {
   /** An endpoint that passes everything through except what `twist` changes. */
   const endpoint = async (twist: (m: any, real: any) => any) => {

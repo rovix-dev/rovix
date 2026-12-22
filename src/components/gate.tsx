@@ -66,7 +66,7 @@ export function Gate() {
       pt(Math.max(reach, ia), a); pt(Math.max(reach, ib), b); g.closePath();
       g.moveTo(cx + dx + R * INNER, cy + dy); g.arc(cx + dx, cy + dy, R * INNER, 0, Math.PI * 2, true); return false;
     };
-    const slab = (draw: (dx: number, dy: number) => void, d: number, side: string, top: string) => {
+    const slab = (draw: (dx: number, dy: number) => void, d: number, side: string | CanvasGradient, top: string) => {
       g.fillStyle = side; const n = Math.max(1, Math.ceil(d / 1.5));
       for (let i = n; i >= 1; i--) { draw((-U.x * d * i) / n, (-U.y * d * i) / n); g.fill('evenodd'); }
       draw(0, 0); g.fillStyle = top; g.fill('evenodd');
@@ -91,7 +91,10 @@ export function Gate() {
       if (c.t < 1) coin(p, c.r, tint ? col('--orange-ink') : col('--blue-deep'), tint ? col('--orange') : col('--blue')); else c.done = true;
     }
     if (s.shown > 0.05) coin(HOME, radius(s.shown), col('--blue-deep'), col('--blue'));
-    slab((dx, dy) => { ring(dx, dy); }, depth, col('--concrete'), col('--ink'));
+    // The side of the ring starts below the headline. Behind it, letters meet only plaster or ink, never a third tone.
+    const under = Number(css.getPropertyValue('--under')) * h, side = g.createLinearGradient(0, under, 0, under + R * 0.45);
+    side.addColorStop(0, col('--plaster')); side.addColorStop(1, col('--concrete'));
+    slab((dx, dy) => { ring(dx, dy); }, depth, side, col('--ink'));
     s.coins = s.coins.filter((c) => !c.done);
 
     const moving = s.coins.length || Math.abs(s.slot - want) > 0.0004 || Math.abs(s.shown - s.money) > 0.02 || s.gate > 0.004;

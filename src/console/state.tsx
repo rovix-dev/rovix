@@ -55,6 +55,7 @@ export function RovixState({ children }: { children: React.ReactNode }) {
         const h = await call('GET', '/health'); setHealth(h);
         if (h.missing?.length) return setStage('setup');
         stop = findWallets(setWallets);
+        if (!(await call<{ me: Me | null }>('GET', '/session')).me) return setStage('connect');
         await refresh(); void refresh(true).catch(() => {});
       } catch { setStage((s) => (s === 'loading' ? 'offline' : s)); }
     })();

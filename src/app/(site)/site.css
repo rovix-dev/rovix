@@ -1,5 +1,5 @@
 /* The machine */
-.gate { position: relative; --r: .4; --cx: .705; --cy: .5; background: var(--plaster); min-height: max(calc(100dvh - var(--top)), 640px); display: grid; grid-template: auto 1fr auto / minmax(0, 1fr); isolation: isolate; overflow: clip; }
+.gate { position: relative; --r: .4; --cx: .705; --cy: .5; --under: .42; background: var(--plaster); min-height: max(calc(100dvh - var(--top)), 640px); display: grid; grid-template: auto 1fr auto / minmax(0, 1fr); isolation: isolate; overflow: clip; }
 .gate-stage { position: absolute; inset: 0 0 184px 0; z-index: -1; } .gate-stage canvas { width: 100%; height: 100%; }
 .gate-head { padding: clamp(28px, 6vh, 72px) var(--gut) 0; font-size: clamp(58px, min(8.4vw, 17vh), 196px); line-height: .86; font-stretch: 66%; font-weight: 800; letter-spacing: -.004em; color: var(--plaster); mix-blend-mode: difference; pointer-events: none; }
 .gate-say { padding: 32px var(--gut) 48px; max-width: calc(min(33vw, 520px) + var(--gut) * 2); }
@@ -24,9 +24,9 @@ input[type=checkbox] { appearance: none; width: 24px; height: 24px; border: 2px 
 /* Phone, upright: everything is sized from the width, so the headline always crosses the
    top of the ring, clears the disc, and the button lands on the ring's lower edge. */
 @media (max-width: 899px) and (orientation: portrait) {
-  .gate { --r: .42; --cx: .5; --cy: .5; display: block; min-height: 0; } .gate-stage { inset: 0 0 auto 0; height: 106vw; }
+  .gate { --r: .42; --cx: .5; --cy: .5; --under: .3; display: block; min-height: 0; } .gate-stage { inset: 6vw 0 auto 0; height: 106vw; }
   .gate-head { padding: 9vw var(--gut) 0; font-size: 14vw; line-height: .86; text-align: center; white-space: nowrap; margin: 0 calc(var(--gut) * -1); }
-  .gate-say { display: flex; flex-direction: column-reverse; align-items: center; gap: max(34px, 9vw); margin-top: 54vw; padding: 0 calc(var(--gut) + 6px) 60px; max-width: none; } .gate .gate-go { margin: 0; } .gate .gate-go .btn { min-height: 60px; padding-inline: 38px; font-size: 18px; white-space: nowrap; }
+  .gate-say { display: flex; flex-direction: column-reverse; align-items: center; gap: max(34px, 9vw); margin-top: 60vw; padding: 0 calc(var(--gut) + 6px) 60px; max-width: none; } .gate .gate-go { margin: 0; } .gate .gate-go .btn { min-height: 60px; padding-inline: 38px; font-size: 18px; white-space: nowrap; }
 }
 @media (max-width: 899px) and (orientation: landscape) { .gate { --r: .42; min-height: 0; } .gate-stage { inset: 0 0 auto 0; height: 50vw; } .gate-say { max-width: 37vw; padding-right: 0; padding-bottom: 7vw; } }
 
@@ -63,3 +63,5 @@ pre.code { font-family: var(--mono); font-stretch: 75%; font-size: 14px; line-he
 @media (max-width: 899px) { .bar100 { height: 160px; } }
 .gate-say .lede span { white-space: nowrap; }
 @media (max-width: 899px) and (orientation: portrait) { .gate-say .lede { text-align: center; } .gate-say .lede span { display: block; } }
+/* Tables fit the phone instead of sliding off it */
+@media (max-width: 899px) { .scroll .rows th, .scroll .rows td { padding-right: 12px; } .scroll .rows td:last-child { padding-right: 0; } .scroll .rows code, .scroll .rows .m { overflow-wrap: anywhere; } } @media (max-width: 480px) { .scroll .rows { font-size: 15.5px; } .scroll .rows th, .scroll .rows td { padding-right: 9px; } }

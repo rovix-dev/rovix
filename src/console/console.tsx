@@ -91,6 +91,6 @@ function Gatehouse() {
   return <div className="gatehouse"><h1 className="d d1">Open your account</h1><p className="lede">Choose your wallet. Signing in is free and moves no money.</p><Wallets /></div>;
 
   function Wallets() {
-    return <>{err}{wallets.length ? <ul className="wallets">{wallets.map((w) => <li key={w.id}><button type="button" disabled={!!busy} onClick={() => run(w.id, () => connect(w))}>{w.icon ? <img src={w.icon} alt="" width={44} height={44} /> : <WalletIcon id={w.id} />}<span className="wallet-name">{w.name}<small>{busy === w.id ? (w.warm ? 'Opening' : 'Check your wallet') : w.hint}</small></span></button></li>)}</ul> : <p className="lede">No wallet found. On a phone, open this page in your wallet app.</p>}</>;
+    return <>{err}{wallets.length ? <ul className="wallets">{wallets.map((w) => <li key={w.id}><button type="button" disabled={!!busy} onClick={() => run(w.id, () => connect(w))}>{w.icon ? <img src={w.icon} alt="" width={44} height={44} /> : <WalletIcon id={w.id} />}<span className="wallet-name">{w.name}<small>{busy === w.id ? (w.id === 'walletconnect' ? 'Opening' : 'Check your wallet') : w.hint}</small></span></button></li>)}</ul> : <p className="lede">No wallet found. On a phone, open this page in your wallet app.</p>}</>;
   }
 }

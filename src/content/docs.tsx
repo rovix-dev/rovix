@@ -119,8 +119,8 @@ const ok = await verifyReceipt(receipt, receiptSigner)`}</Code>
     <p>Credits you gave to an agent take 24 hours to come back, so providers can collect what they have already earned. After that, redeem them at once.</p></> },
   { slug: 'tokenized-assets', group: 'Money', title: 'Tokenized stocks', about: 'Funding an account by selling stock tokens.', body: <>
     <p>The conversion contract is written and tested. It is not switched on yet.</p>
-    <T head={['Token', 'Address on Base', 'Issuer']} rows={STOCKS.map((s) => [s.symbol, <code key="a">{s.address}</code>, 'Coinbase'])} />
-    <p>Copies with the same ticker exist on Base, so Rovix only ever matches the address.</p>
+    <T head={['Token', 'Address on Base']} rows={STOCKS.map((s) => [s.symbol, <code key="a">{s.address}</code>])} />
+    <p>Coinbase issues both. Copies with the same ticker exist on Base, so Rovix only ever matches the address.</p>
     <h2>What we found when we checked</h2><ul><li>Coinbase offers them to eligible people in eligible places outside the United States.</li><li>Transfers go through issuer policies that can refuse an address, so a transfer can fail. A failed conversion moves nothing.</li><li>They trade around the clock, but the price can drift from the stock when the exchange is closed, and there may be little to trade against.</li><li>ANTc&rsquo;s main market we found is on Aerodrome. Our adapter uses Uniswap v3, so ANTc needs either a Uniswap pool with real depth or a second adapter.</li></ul>
     <h2>Borrowing against them</h2><p>Using stocks as collateral is not offered and is not simulated anywhere on this site. It needs a real lender, price feeds, liquidation and a legal review.</p></> },
   { slug: 'api', group: 'Reference', title: 'API reference', about: 'Every endpoint at /api/v1.', body: <>
