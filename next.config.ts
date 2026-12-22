@@ -2,7 +2,7 @@ import type { NextConfig } from 'next';
 
 const dev = process.env.NODE_ENV !== 'production';
 const csp = [
-  "default-src 'self'", `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "font-src 'self'",
+  "default-src 'self'", `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "font-src 'self' https://fonts.reown.com",
   "connect-src 'self' https: wss: http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*", "frame-src 'self' https://keys.coinbase.com https://verify.walletconnect.com https://verify.walletconnect.org", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'", "object-src 'none'",
 ].join('; ');
 

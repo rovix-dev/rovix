@@ -18,14 +18,14 @@ const projectId = process.env.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID;
 export function findWallets(update: (w: WalletOption[]) => void): () => void {
   const found = new Map<string, WalletOption>();
   const others: WalletOption[] = [];
-  if (NETWORK.id !== 31337) others.push({ id: 'base', name: 'Base Account (passkey, no extension)', open: async () => {
+  if (projectId && NETWORK.id !== 31337) others.push({ id: 'walletconnect', name: 'WalletConnect', open: async () => {
+    const { EthereumProvider } = await import('@walletconnect/ethereum-provider');
+    const p = await EthereumProvider.init({ projectId, optionalChains: [NETWORK.id], showQrModal: true, qrModalOptions: { themeMode: 'light', themeVariables: { '--wcm-accent-color': '#0052ff', '--wcm-container-border-radius': '0px', '--wcm-font-family': getComputedStyle(document.body).fontFamily } }, metadata: { name: 'Rovix', description: 'Spending accounts for AI agents', url: location.origin, icons: [`${location.origin}/logo.png`] } });
+    await p.connect(); return p as unknown as Provider;
+  } });
+  if (NETWORK.id !== 31337) others.push({ id: 'base', name: 'Base Account (passkey)', open: async () => {
     const { createBaseAccountSDK } = await import('@base-org/account');
     return createBaseAccountSDK({ appName: 'Rovix', appLogoUrl: `${location.origin}/logo.png`, appChainIds: [NETWORK.id] }).getProvider() as unknown as Provider;
-  } });
-  if (projectId && NETWORK.id !== 31337) others.push({ id: 'walletconnect', name: 'WalletConnect (phone wallets)', open: async () => {
-    const { EthereumProvider } = await import('@walletconnect/ethereum-provider');
-    const p = await EthereumProvider.init({ projectId, chains: [NETWORK.id], showQrModal: true, metadata: { name: 'Rovix', description: 'Spending accounts for AI agents', url: location.origin, icons: [`${location.origin}/logo.png`] } });
-    await p.connect(); return p as unknown as Provider;
   } });
   const publish = () => {
     const list = [...found.values()], legacy = (window as any).ethereum as Provider | undefined;
@@ -69,6 +69,6 @@ export function explain(e: unknown): string {
     return `The network did not accept this: ${e.shortMessage}`;
   }
   const x = e as any;
-  if (x?.code === 4001 || /reject|denied|cancel|closed/i.test(x?.message ?? '')) return 'You declined it in your wallet. Nothing changed.';
+  if (x?.code === 4001 || /reject|denied|cancel|closed|request reset/i.test(x?.message ?? '')) return 'You declined it in your wallet. Nothing changed.';
   return x?.message || 'Something went wrong. Try again.';
 }
