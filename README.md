@@ -19,7 +19,7 @@ The terminal prints a test wallet. Import its key into a browser wallet, open ht
 
 1. Import this repository into Vercel and deploy it. The website and documentation work straight away.
 2. Create a Postgres database (Neon or Supabase) and set `DATABASE_URL`. Turn on point-in-time recovery: credit payments that have not been collected exist only there.
-3. Open `/setup` on the site and connect a wallet with a little ETH on Base. It deploys the contracts in one transaction, makes the server's key, and gives you the settings to paste.
+3. Open `/setup` on the site, on a phone or a computer. Paste the wallet address that will be the admin, save the settings it shows into Vercel, and send 0.003 ETH on Base to the address it gives you. The page then deploys the contracts. No wallet has to be connected.
 4. Redeploy. Open `/app`.
 
 This runs on Base with real USDC. To rehearse first with free tokens, set `NEXT_PUBLIC_ROVIX_CHAIN=84532` for Base Sepolia. For steady traffic, set `ROVIX_RPC_URL` to your own Base endpoint, because the public one is shared and rate limited.

@@ -1,38 +1,79 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { formatEther, isAddress, parseEther, type Address } from 'viem';
+import { createWalletClient, formatEther, getContractAddress, http, isAddress, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { NETWORK, chainReader, explain, findWallets, signerFor, switchChain, type Provider, type WalletOption } from './wallet';
-import { Addr, Busy, Copy, Field, Skeleton } from './ui';
+import { CHAIN, NETWORK, chainReader, explain } from './wallet';
+import { Busy, Copy, Field, Skeleton } from './ui';
 
-/** Connects a new copy of the site to its own contracts, from any wallet, phone included. */
+const live = async (a: Address) => ((await chainReader().getCode({ address: a })) ?? '0x').length > 2;
+
+/**
+ * Connects a new copy of the site to its own contracts, with no wallet connected here.
+ *
+ * The page makes the server's key. The owner saves it, sends that address a little ETH from
+ * anywhere, and the key deploys the contracts itself, naming the owner's wallet as admin. What
+ * is left of the ETH pays for settlements. A first deployment lands at an address that can be
+ * worked out beforehand, so every setting can be saved before any money moves.
+ */
 export function Setup() {
-  const [health, setHealth] = useState<any>(), [wallets, setWallets] = useState<WalletOption[]>([]), [me, setMe] = useState<{ p: Provider; a: Address }>(), [protocol, setProtocol] = useState(''), [busy, setBusy] = useState<string | null>(null), [error, setError] = useState(''), [gas, setGas] = useState<bigint>(), [copied, setCopied] = useState(false);
-  const key = useMemo(() => generatePrivateKey(), []), op = privateKeyToAccount(key).address, cron = useMemo(() => generatePrivateKey().slice(2, 50), []);
-  useEffect(() => { fetch('/api/v1/health').then((r) => r.json()).then(setHealth).catch(() => setHealth({ missing: [], offline: true })); return findWallets(setWallets); }, []);
-  // The server's key exists only in this tab until it is copied, so closing it by accident must not be silent.
-  useEffect(() => { if (!protocol || copied) return; const f = (e: BeforeUnloadEvent) => e.preventDefault(); addEventListener('beforeunload', f); return () => removeEventListener('beforeunload', f); }, [protocol, copied]);
-  const run = async (label: string, fn: () => Promise<void>) => { setBusy(label); setError(''); try { await fn(); } catch (e) { setError(explain(e)); } finally { setBusy(null); } };
-  const wait = async (hash: `0x${string}`) => { const r = await chainReader().waitForTransactionReceipt({ hash }); if (r.status !== 'success') throw new Error('The network rejected the transaction.'); return r; };
+  const [health, setHealth] = useState<any>(), [admin, setAdmin] = useState(''), [pasted, setPasted] = useState(''), [saved, setSaved] = useState(false), [gas, setGas] = useState(0n), [done, setDone] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const fresh = useMemo(() => generatePrivateKey(), []), cron = useMemo(() => generatePrivateKey().slice(2, 50), []);
+  const old = pasted.match(/0x[0-9a-fA-F]{64}(?![0-9a-fA-F])/)?.[0] as Hex | undefined, key = old ?? fresh, server = useMemo(() => privateKeyToAccount(key), [key]), protocol = getContractAddress({ from: server.address, nonce: 0n });
+
+  useEffect(() => { void (async () => {
+    const h = await fetch('/api/v1/health').then((r) => r.json()).catch(() => ({ missing: [], offline: true }));
+    // The settings may have been saved before the contracts were deployed. Then carry on from there.
+    if (h.protocol && !h.contracts) h.waiting = !(await live(h.protocol).catch(() => true));
+    setHealth(h);
+  })(); }, []);
+  const ready = saved || !!old;
+  useEffect(() => {
+    if (!ready || done) return;
+    let on = true; setGas(0n);
+    const look = async () => { try { const [g, d] = await Promise.all([chainReader().getBalance({ address: server.address }), live(protocol)]); if (on) { setGas(g); if (d) setDone(true); } } catch { /* asked again shortly */ } };
+    void look(); const t = setInterval(look, 3000); return () => { on = false; clearInterval(t); };
+  }, [ready, done, server, protocol]);
+
+  const deploy = async () => {
+    setBusy(true); setError('');
+    try {
+      const [{ RovixProtocolAbi }, { RovixProtocolBytecode }] = await Promise.all([import('@contracts/abi'), import('@contracts/abi/bytecode')]), pub = chainReader();
+      if (await pub.getTransactionCount({ address: server.address }) !== 0) throw new Error('This server key has been used before. Reload this page to start with a new one.');
+      // Base needs only a token tip. Leaving the fee to defaults could ask for more ETH than the page did.
+      const { baseFeePerGas } = await pub.getBlock(), tip = 1_000_000n, fees = { maxPriorityFeePerGas: tip, maxFeePerGas: (baseFeePerGas ?? 0n) * 2n + tip };
+      const tx = { abi: RovixProtocolAbi, bytecode: RovixProtocolBytecode, args: [NETWORK.usdc!, admin.trim() as Address, server.address] } as const;
+      const hash = await createWalletClient({ account: server, chain: CHAIN, transport: http(CHAIN.rpcUrls.default.http[0]) }).deployContract({ ...tx, ...fees, nonce: 0 });
+      if ((await pub.waitForTransactionReceipt({ hash })).status !== 'success') throw new Error('The network rejected the transaction.');
+      setDone(true);
+    } catch (e) { const m = e instanceof Error ? e.message : ''; setError(/insufficient funds|exceeds the balance|exceeds allowance|out of gas/i.test(m) ? 'That is not quite enough ETH. Send a little more to the same address.' : explain(e)); }
+    finally { setBusy(false); }
+  };
 
   if (!health) return <div className="gatehouse"><Skeleton /></div>;
-  if (health.protocol) return <div className="gatehouse"><h1 className="d d1">{health.ok ? 'This site is connected' : 'Almost there'}</h1>{health.missing?.length > 0 && <table className="rows"><tbody>{health.missing.map((m: any) => <tr key={m.name}><th scope="row" className="m">{m.name}</th><td>{m.what}</td></tr>)}</tbody></table>}{health.operator && !health.operator.allowed && <p className="err">The server&rsquo;s operator key is not approved on the contract. Its address is {health.operator.address}.</p>}{health.operator?.low && <p className="err">The operator address {health.operator.address} needs ETH on {NETWORK.name} for gas. It has {health.operator.gas}.</p>}<Link className="btn blue" href="/app">Open the console</Link></div>;
+  if (health.protocol && !health.waiting) return <div className="gatehouse"><h1 className="d d1">{health.ok ? 'This site is connected' : 'Almost there'}</h1>{health.missing?.length > 0 && <table className="rows"><tbody>{health.missing.map((m: any) => <tr key={m.name}><th scope="row" className="m">{m.name}</th><td>{m.what}</td></tr>)}</tbody></table>}{health.chainError && <p className="err">{health.chainError} Try again in a minute.</p>}{health.operator && !health.operator.allowed && <p className="err">The server&rsquo;s operator key is not approved on the contract. Its address is {health.operator.address}.</p>}{health.operator?.low && <p className="err">The operator address {health.operator.address} needs ETH on {NETWORK.name} for gas. It has {health.operator.gas}.</p>}<Link className="btn blue" href="/app">Open the console</Link></div>;
 
-  const block = `NEXT_PUBLIC_ROVIX_CHAIN=${NETWORK.id}\nNEXT_PUBLIC_ROVIX_PROTOCOL=${protocol}\nROVIX_OPERATOR_KEY=${key}\nCRON_SECRET=${cron}`, noDb = health.missing.some((m: any) => m.name === 'DATABASE_URL');
+  const to = admin.trim(), good = isAddress(to), noDb = health.missing?.some((m: any) => m.name === 'DATABASE_URL');
+  const block = `NEXT_PUBLIC_ROVIX_CHAIN=${NETWORK.id}\nNEXT_PUBLIC_ROVIX_PROTOCOL=${protocol}\nROVIX_OPERATOR_KEY=${key}\nCRON_SECRET=${cron}`;
   return (
-    <div className="gatehouse" style={{ maxWidth: 820 }}>
-      <h1 className="d d1">Set up this site</h1><p className="lede">Two transactions on {NETWORK.name}, then four settings to paste into your host. You need about 0.003 ETH on {NETWORK.name}. Keep this tab open until you have copied them.</p>
-      {error && <p className="err" role="alert">{error}</p>}
-      <section className="block" style={{ width: '100%', marginTop: 10 }}><h2 className="d d3">1. Connect the admin wallet</h2><p style={{ margin: '10px 0' }}>It can name operators, pause payments and lower the fee. It cannot touch customers&rsquo; money.</p>
-        {me ? <p>Connected: <Addr value={me.a} /></p> : wallets.length ? <ul className="wallets">{wallets.map((w) => <li key={w.id}><button type="button" onClick={() => run('connect', async () => { const p = await w.open(), [a] = await p.request({ method: 'eth_requestAccounts' }); setMe({ p, a }); })}><span className="dot" />{w.name}</button></li>)}</ul> : <p>No wallet was found. On a phone, open this page inside your wallet app&rsquo;s browser.</p>}</section>
-      <section className="block" style={{ width: '100%', marginTop: 10 }}><h2 className="d d3">2. Deploy the contracts</h2><p style={{ margin: '10px 0' }}>One transaction creates all of them. This browser also made a separate key for the server, which will submit payments.</p>
-        {protocol ? <p>Deployed at <Addr value={protocol} /></p> : <button type="button" className="btn blue" disabled={!me || !!busy || !NETWORK.usdc} onClick={() => run('Confirm in your wallet', async () => { const [{ RovixProtocolAbi }, { RovixProtocolBytecode }] = await Promise.all([import('@contracts/abi'), import('@contracts/abi/bytecode')]); await switchChain(me!.p); const hash = await signerFor(me!.p, me!.a).deployContract({ abi: RovixProtocolAbi, bytecode: RovixProtocolBytecode, args: [NETWORK.usdc!, me!.a, op] }); setProtocol((await wait(hash)).contractAddress!); })}><Busy on={busy} busy="Confirm in your wallet">Deploy contracts</Busy></button>}
-        {!protocol && <Field label="Already deployed them?" hint="Paste the protocol address. The operator key below will then need approving with setOperator.">{(p) => <input {...p} className="m" placeholder="0x..." onChange={(e) => isAddress(e.target.value) && setProtocol(e.target.value)} />}</Field>}</section>
-      <section className="block" style={{ width: '100%', marginTop: 10 }}><h2 className="d d3">3. Give the server gas</h2><p style={{ margin: '10px 0' }}>The server pays the network fee for each settlement from <Addr value={op} />. 0.002 ETH covers roughly a thousand payments at usual Base prices. Come back to this page any time to see if it is running low.</p>
-        {gas !== undefined && gas > 0n ? <p>It has {formatEther(gas)} ETH.</p> : <button type="button" className="btn blue" disabled={!me || !protocol || !!busy} onClick={() => run('Confirm in your wallet', async () => { await switchChain(me!.p); await wait(await signerFor(me!.p, me!.a).sendTransaction({ to: op, value: parseEther('0.002') })); setGas(await chainReader().getBalance({ address: op })); })}><Busy on={busy} busy="Confirm in your wallet">Send 0.002 ETH</Busy></button>}</section>
-      <section className="block" style={{ width: '100%', marginTop: 10 }}><h2 className="d d3">4. Paste these into your host</h2><p style={{ margin: '10px 0' }}>On Vercel: Settings, then Environment Variables. The operator key and secret are private and will not be shown again. Then redeploy.</p>{noDb && <p style={{ margin: '10px 0' }}>This site has no database yet. Add one in Vercel under Storage, which sets DATABASE_URL for you.</p>}
-        {protocol ? <><pre className="code" tabIndex={0} aria-label="Environment variables">{block}</pre><div className="row" style={{ marginTop: 12 }} onClick={() => setCopied(true)}><Copy text={block} label="Copy all" /></div></> : <p className="hint">They appear here after step 2.</p>}</section>
+    <div className="gatehouse setup">
+      <h1 className="d d1">Set up this site</h1><p className="lede">Four steps. You do not need to connect a wallet.</p>
+      <section className="block"><h2 className="d d3">1. Your wallet address</h2>
+        <Field label="This wallet will be the admin" hint="From any wallet app you control, on a phone or computer. Not an exchange address." error={to && !good ? 'That is not an address.' : undefined}>{(p) => <input {...p} className="m" placeholder="0x..." autoComplete="off" spellCheck={false} value={admin} disabled={busy || done} onChange={(e) => setAdmin(e.target.value)} />}</Field></section>
+      {good && !old && <section className="block"><h2 className="d d3">2. Save these settings</h2>
+        <p>Copy them into Vercel, under Settings, then Environment Variables. Keep a second copy somewhere private. They are shown only once.</p>
+        {noDb && <p>This site has no database yet. Add one in Vercel under Storage, which sets DATABASE_URL for you.</p>}
+        <pre className="code" tabIndex={0} aria-label="Environment variables">{block}</pre><div className="row"><Copy text={block} label="Copy all" /></div>
+        <label className="check"><input type="checkbox" checked={saved} disabled={busy || done} onChange={(e) => setSaved(e.target.checked)} /><span>I have saved them</span></label></section>}
+      {good && ready && <section className="block"><h2 className="d d3">3. Send 0.003 ETH</h2>
+        {done ? <p>Done.</p> : <><p>Send it on the <b>{NETWORK.name}</b> network, from any wallet or exchange. It pays to switch the site on, then covers network fees.</p>
+          <div className="row"><code className="m addr">{server.address}</code><Copy text={server.address} label="Copy address" /></div>
+          <p role="status">{gas > 0n ? `${formatEther(gas)} ETH has arrived.` : 'Waiting for it to arrive. This page checks by itself.'}</p>
+          {gas > 0n && <p>Your admin wallet will be <span className="m addr-in">{to}</span>. Make sure it is right. Only that wallet can change it later.</p>}
+          {error && <p className="err" role="alert">{error}</p>}
+          <button type="button" className="btn blue" disabled={gas === 0n || busy || !NETWORK.usdc} onClick={deploy}><Busy on={busy ? 'deploy' : null} busy="Switching on">Switch it on</Busy></button></>}</section>}
+      {done && <section className="block"><h2 className="d d3">4. Redeploy</h2><p>The contracts are live. In Vercel, open Deployments and press Redeploy. Then reload this page.</p></section>}
+      {!done && !saved && <details className="fold"><summary>I already started</summary><div><Field label="Paste the settings you saved" hint="They stay in this browser." error={pasted && !old ? 'The server key is not in there.' : undefined}>{(p) => <textarea {...p} className="m" rows={4} autoComplete="off" spellCheck={false} value={pasted} onChange={(e) => setPasted(e.target.value)} />}</Field></div></details>}
     </div>
   );
 }
