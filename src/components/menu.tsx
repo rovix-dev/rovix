@@ -14,10 +14,12 @@ export function Menu({ stops, children }: { stops: Stop[]; children?: React.Reac
   useEffect(() => { box.current?.close(); }, [path]);
   // A phone turned on its side, or a window made wider, must not leave the menu stranded.
   useEffect(() => { const m = matchMedia('(min-width: 900px)'); m.addEventListener('change', close); return () => m.removeEventListener('change', close); }, []);
+  // Focus the panel, not the first link in it: iPhones outline whatever gets focus here.
+  const open = () => { box.current?.showModal(); box.current?.focus(); };
   return (
     <>
-      <button type="button" className="menu-btn" aria-haspopup="dialog" onClick={() => box.current?.showModal()}>Menu</button>
-      <dialog className="menu" ref={box} aria-label="Menu">
+      <button type="button" className="menu-btn" aria-haspopup="dialog" onClick={open}>Menu</button>
+      <dialog className="menu" ref={box} tabIndex={-1} aria-label="Menu">
         <div className="menu-top"><Link href="/" className="home" aria-label="Rovix home" onClick={close}><Mark size={38} /><span className="wide" aria-hidden="true">Rovix</span></Link><button type="button" className="menu-btn" onClick={close}>Close</button></div>
         <nav aria-label="All pages"><ul>{stops.map((s) => <li key={s.href}><Link href={s.href} aria-current={s.on ? 'page' : undefined} onClick={close}>{s.label}</Link></li>)}</ul></nav>
         {children && <div className="menu-end">{children}</div>}

@@ -19,9 +19,9 @@ export function Addr({ value, kind = 'address' }: { value: string; kind?: 'addre
 
 export function Dialog({ title, onClose, children, wide }: { title: string; onClose(): void; children: React.ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null), id = useId();
-  useEffect(() => { const d = ref.current!; d.showModal(); return () => d.close(); }, []);
+  useEffect(() => { const d = ref.current!; d.showModal(); d.focus(); return () => d.close(); }, []);
   return (
-    <dialog ref={ref} className={`dlg${wide ? ' wide-dlg' : ''}`} aria-labelledby={id} onCancel={(e) => { e.preventDefault(); onClose(); }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <dialog ref={ref} tabIndex={-1} className={`dlg${wide ? ' wide-dlg' : ''}`} aria-labelledby={id} onCancel={(e) => { e.preventDefault(); onClose(); }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="dlg-in"><div className="dlg-top"><h2 id={id} className="d d3">{title}</h2><button type="button" className="btn small quiet" onClick={onClose}>Close</button></div>{children}</div>
     </dialog>
   );
