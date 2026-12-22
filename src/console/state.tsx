@@ -28,7 +28,7 @@ interface Me { wallet: Address; account: { address: Address } | null; provider: 
 interface Ctx {
   stage: Stage; health: any; me?: Me; wallet?: Address; wallets: WalletOption[]; data?: Account; version: number; note?: { ok: boolean; text: string };
   connect(w: WalletOption): Promise<void>; signIn(as?: Address): Promise<void>; signOut(): Promise<void>; refresh(sync?: boolean): Promise<boolean>; say(ok: boolean, text: string): void;
-  tx(t: { address: Address; abi: any; functionName: string; args?: readonly unknown[] }): Promise<Hex>;
+  tx(t: { address: Address; abi: any; functionName: string; args?: readonly unknown[]; /** It spends money that has only just arrived. */ patient?: boolean }): Promise<Hex>;
   /** Set while something is waiting for a wallet. */
   asking?: { pick(w: WalletOption): Promise<void>; cancel(): void };
 }

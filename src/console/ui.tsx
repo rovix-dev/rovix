@@ -9,9 +9,9 @@ export const usd = (v: string | bigint | number | undefined) => (v === undefined
 export const short = (a: string) => `${a.slice(0, 6)}\u2026${a.slice(-4)}`;
 export const when = (d: string | null | undefined) => (d ? new Date(d).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Never');
 
-export function Copy({ text, label = 'Copy', main }: { text: string; label?: string; main?: boolean }) {
+export function Copy({ text, label = 'Copy', main, onCopied }: { text: string; label?: string; main?: boolean; onCopied?(): void }) {
   const [s, set] = useState('');
-  return <button type="button" className={main ? 'btn blue' : 'btn small quiet'} onClick={async () => { try { await navigator.clipboard.writeText(text); set('Copied'); } catch { set('Could not copy'); } setTimeout(() => set(''), 1600); }}><span aria-live="polite">{s || label}</span></button>;
+  return <button type="button" className={main ? 'btn blue' : 'btn small quiet'} onClick={async () => { try { await navigator.clipboard.writeText(text); set('Copied'); onCopied?.(); } catch { set('Could not copy'); } setTimeout(() => set(''), 1600); }}><span aria-live="polite">{s || label}</span></button>;
 }
 export function Addr({ value, kind = 'address' }: { value: string; kind?: 'address' | 'tx' }) {
   return NETWORK.explorer ? <a className="m" href={`${NETWORK.explorer}/${kind}/${value}`} target="_blank" rel="noreferrer" title={value}>{short(value)}</a> : <span className="m" title={value}>{short(value)}</span>;
@@ -21,7 +21,7 @@ export function Dialog({ title, onClose, children, wide, top }: { title: string;
   const ref = useRef<HTMLDialogElement>(null), id = useId();
   useEffect(() => { const d = ref.current!; d.showModal(); d.focus(); return () => d.close(); }, []);
   return (
-    <dialog ref={ref} tabIndex={-1} className={`dlg${wide ? ' wide-dlg' : ''}${top ? ' top-dlg' : ''}`} aria-labelledby={id} onCancel={(e) => { e.preventDefault(); onClose(); }} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <dialog ref={ref} tabIndex={-1} className={`dlg${wide ? ' wide-dlg' : ''}${top ? ' top-dlg' : ''}`} aria-labelledby={id} onCancel={(e) => { e.preventDefault(); onClose(); }} onMouseDown={(e) => { if (e.target === e.currentTarget && e.currentTarget.matches(':modal')) onClose(); }}>
       <div className="dlg-in"><div className="dlg-top"><h2 id={id} className="d d3">{title}</h2><button type="button" className="btn small quiet" onClick={onClose}>Close</button></div>{children}</div>
     </dialog>
   );
@@ -33,9 +33,9 @@ export function Field({ label, hint, error, children }: { label: string; hint?: 
 }
 
 /** An amount in dollars. `max` offers a one-tap way to use everything. */
-export function Money({ label, value, set, hint, max, error }: { label: string; value: string; set(v: string): void; hint?: React.ReactNode; max?: bigint; error?: string }) {
+export function Money({ label, value, set, hint, max, quick = max, error }: { label: string; value: string; set(v: string): void; hint?: React.ReactNode; max?: bigint; quick?: bigint; error?: string }) {
   const n = parseUsd(value), bad = value && n === null ? 'Enter an amount in dollars, such as 25 or 0.50.' : max !== undefined && n !== null && n > max ? `The most you can use here is ${usd(max)}.` : error;
-  return <Field label={label} hint={hint} error={bad}>{(p) => <div className="money"><span aria-hidden="true">$</span><input {...p} inputMode="decimal" autoComplete="off" value={value} placeholder="0.00" onChange={(e) => set(e.target.value)} />{max !== undefined && <button type="button" onClick={() => set(formatUsd(max, { symbol: false }).replace(/,/g, ''))}>Use {usd(max)}</button>}</div>}</Field>;
+  return <Field label={label} hint={hint} error={bad}>{(p) => <div className="money"><span aria-hidden="true">$</span><input {...p} inputMode="decimal" autoComplete="off" value={value} placeholder="0.00" onChange={(e) => set(e.target.value)} />{!!quick && <button type="button" onClick={() => set(formatUsd(quick, { symbol: false }).replace(/,/g, ''))}>Use {usd(quick)}</button>}</div>}</Field>;
 }
 
 /** The mark as a gauge: the disc is what is left, the outer arc is today's budget. */
@@ -50,8 +50,10 @@ export function Gauge({ left, whole, used, off }: { left: number; whole: number;
 }
 
 const TAGS: Record<string, [string, string]> = {
-  active: ['on', 'Active'], held: ['no', 'Paused'], suspended: ['no', 'Locked'], disabled: ['', 'Closed'], authorized: ['part', 'Sending'], submitted: ['part', 'Sending'], settled: ['on', 'Paid'], accepted: ['on', 'Paid, in credits'], failed: ['no', 'Not paid'], refunded: ['', 'Refunded'],
+  active: ['on', 'Active'], empty: ['part', 'Needs money'], held: ['no', 'Paused'], suspended: ['no', 'Locked'], disabled: ['', 'Closed'], authorized: ['part', 'Sending'], submitted: ['part', 'Sending'], settled: ['on', 'Paid'], accepted: ['on', 'Paid, in credits'], failed: ['no', 'Not paid'], refunded: ['', 'Refunded'],
 };
+/** An agent with nothing to spend is not really active. */
+export const stateOf = (a: { status: string; available: string; reserved: string; credits: string }) => (a.status === 'active' && BigInt(a.available) + BigInt(a.credits) < 10_000n && a.reserved === '0' ? 'empty' : a.status);
 export const Tag = ({ s }: { s: string }) => <span className={`tag ${TAGS[s]?.[0] ?? ''}`}>{TAGS[s]?.[1] ?? s}</span>;
 export const Skeleton = ({ rows = 4 }: { rows?: number }) => <div role="status" className="skels"><span className="sr">Loading</span>{Array.from({ length: rows }, (_, i) => <span key={i} className="skel" style={{ width: `${92 - (i % 3) * 14}%` }} />)}</div>;
 export const Empty = ({ title, children }: { title: string; children: React.ReactNode }) => <div className="empty"><h3 className="d d3">{title}</h3><div className="lede">{children}</div></div>;

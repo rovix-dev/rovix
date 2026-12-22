@@ -9,8 +9,9 @@ import type { Category } from '@/lib/policy';
 import { call, useAction, useRovix, type Agent } from './state';
 import { LimitFields, limitError, parsePayees, type LimitForm } from './limits';
 import { ConnectAgent, keep, type Fresh } from './connect-agent';
+import { GiveMoney } from './funds';
 import { PaymentTable } from './payments';
-import { Addr, Busy, Copy, Dialog, Empty, Field, Fold, Gauge, Money, Tag, usd } from './ui';
+import { Addr, Busy, Copy, Dialog, Empty, Field, Fold, Gauge, Money, Tag, stateOf, usd } from './ui';
 
 const plain = (v: string) => formatUsd(v, { symbol: false }).replace(/,/g, '').replace(/\.00$/, '');
 const formOf = (a: Agent): LimitForm => ({ per: plain(a.limits.perPayment), day: plain(a.limits.daily), month: plain(a.limits.monthly), only: a.limits.approvedPayeesOnly, payees: a.payees.join('\n'), categories: a.categories as Category[] | null });
@@ -42,7 +43,7 @@ export function AgentPage({ id }: { id: string }) {
       <p><Link className="link" href="/app/agents">All agents</Link></p>
       <header className="agent-top">
         <Gauge left={Number(a.available) + Number(a.credits)} whole={Math.max(Number(a.allocated) + Number(a.credits), 1)} used={day ? Number(a.spentToday) / day : 0} off={a.status !== 'active'} />
-        <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={a.status} /></p></div>
+        <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={stateOf(a)} /></p></div>
         <dl className="reads"><div><dt>Can spend</dt><dd>{formatCents(BigInt(a.available) + BigInt(a.credits))}</dd></div><div><dt>Today</dt><dd>{formatCents(a.spentToday)}</dd></div><div><dt>In total</dt><dd>{formatCents(a.spentTotal)}</dd></div></dl>
       </header>
       {closed ? <p className="lede">This agent is closed. Its money is back in your account.</p> : <>
@@ -53,7 +54,7 @@ export function AgentPage({ id }: { id: string }) {
         </section>
         <section className="block" aria-labelledby="man"><div className="head"><h2 id="man" className="d d3">Manage</h2></div>
           <table className="rows acts"><tbody>
-            <tr><th scope="row">Its money</th><td>{formatCents(a.allocated)}{a.reserved !== '0' && `, ${usd(a.reserved)} of it being paid now`}</td><td><div className="row"><button type="button" className="btn small quiet" onClick={() => setOpen('share')}>Change</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another</button>}</div></td></tr>
+            <tr><th scope="row">Its money</th><td>{formatCents(a.allocated)}{a.reserved !== '0' && `, ${usd(a.reserved)} of it being paid now`}</td><td><div className="row"><button type="button" className={`btn small ${a.allocated === '0' ? 'blue' : 'quiet'}`} onClick={() => setOpen('share')}>{a.allocated === '0' ? 'Give it money' : 'Change'}</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another</button>}</div></td></tr>
             <tr><th scope="row">Setup</th><td>To move it to another app, or if its setup may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>New setup</button></td></tr>
             <tr><th scope="row">Pause</th><td>Stops its payments right away.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Resume' : 'Pause'}</button></td></tr>
           </tbody></table>
@@ -66,7 +67,7 @@ export function AgentPage({ id }: { id: string }) {
         </section></>}
       <section className="block" aria-labelledby="pays"><div className="head"><h2 id="pays" className="d d3">Payments</h2></div><PaymentTable agent={a.id} limit={6} /><p style={{ marginTop: 18 }}><Link className="link" href="/app/payments">All payments</Link></p></section>
 
-      {open === 'share' && <ShareDialog a={a} onClose={() => setOpen(null)} />}
+      {open === 'share' && <GiveMoney a={a} onClose={() => setOpen(null)} />}
       {open === 'move' && <MoveDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'name' && <NameDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'key' && <KeyDialog a={a} onClose={() => setOpen(null)} />}
@@ -75,12 +76,6 @@ export function AgentPage({ id }: { id: string }) {
   );
 }
 
-function ShareDialog({ a, onClose }: { a: Agent; onClose(): void }) {
-  const { data, tx } = useRovix(), { busy, error, run } = useAction(), [v, set] = useState(plain(a.allocated)), max = BigInt(data!.totals.free) + BigInt(a.allocated), n = parseUsd(v);
-  return <Dialog title={`Money for ${a.name}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'setAllocation', args: [BigInt(a.number), n!] }), 'Money changed')) onClose(); }}>
-    <Money label="Money it can use" value={v} set={set} max={max} hint="Lower it to free up money. A payment in progress may fail." />{error && <p className="err" role="alert">{error}</p>}
-    <div className="row end-row"><button className="btn blue" disabled={!!busy || n === null || n > max || n === BigInt(a.allocated)}><Busy on={busy} busy="Confirm in your wallet">Give it {n !== null ? usd(n) : ''}</Busy></button></div></form></Dialog>;
-}
 function MoveDialog({ a, onClose }: { a: Agent; onClose(): void }) {
   const { data, tx } = useRovix(), { busy, error, run } = useAction(), others = data!.agents.filter((x) => x.id !== a.id && x.status !== 'disabled'), [to, setTo] = useState(others[0]?.id), [v, set] = useState(''), n = parseUsd(v), max = BigInt(a.available), t = others.find((x) => x.id === to);
   return <Dialog title={`Move money from ${a.name}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'moveAllocation', args: [BigInt(a.number), BigInt(t!.number), n!] }), `${usd(n!)} moved to ${t!.name}`)) onClose(); }}>

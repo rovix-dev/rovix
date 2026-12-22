@@ -16,8 +16,14 @@ export function limitError(f: LimitForm): string {
   return '';
 }
 
-// Sliders move in even steps by feel, from ten cents to ten thousand dollars.
-const STEPS = [0.1, 0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 7500, 10000];
+/**
+ * Where a new agent starts. The money it is given is the real ceiling, so these only stop
+ * one mistake from taking all of it at once. They should not get in the way of normal work.
+ */
+export const START: LimitForm = { per: '100', day: '500', month: '5000', only: false, payees: '', categories: null };
+
+// Sliders move in even steps by feel, from ten cents to a hundred thousand dollars. Any amount can be typed.
+const STEPS = [0.1, 0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 7500, 10000, 15000, 25000, 50000, 100000];
 const near = (v: string) => { const n = Number((parseUsd(v) ?? 0n)) / 1e6; let b = 0; STEPS.forEach((s, i) => { if (Math.abs(Math.log(s) - Math.log(n || 0.1)) < Math.abs(Math.log(STEPS[b]) - Math.log(n || 0.1))) b = i; }); return b; };
 
 function Fader({ label, value, set }: { label: string; value: string; set(v: string): void }) {

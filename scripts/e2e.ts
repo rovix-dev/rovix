@@ -17,6 +17,7 @@ const problems: string[] = [], ok = (m: string) => console.log('  ok', m), fail 
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 const finish = async () => { await browser.close(); web.kill(); c.stop(); };
 
+let slow = 0; // How long the owner takes to confirm.
 async function context(who: typeof owner | null, viewport = { width: 1440, height: 900 }) {
   const ctx = await browser.newContext({ viewport, hasTouch: viewport.width < 900, isMobile: viewport.width < 900, permissions: ['clipboard-read', 'clipboard-write'] });
   if (who) {
@@ -25,7 +26,7 @@ async function context(who: typeof owner | null, viewport = { width: 1440, heigh
       if (m === 'eth_accounts' || m === 'eth_requestAccounts') return [who.address];
       if (m === 'eth_chainId') return numberToHex(31337);
       if (m === 'personal_sign') return who.signMessage({ message: { raw: p[0] } });
-      if (m === 'eth_sendTransaction') return w.sendTransaction({ to: p[0].to, data: p[0].data, value: p[0].value ? BigInt(p[0].value) : undefined } as any);
+      if (m === 'eth_sendTransaction') { if (slow) await new Promise((r) => setTimeout(r, slow)); return w.sendTransaction({ to: p[0].to, data: p[0].data, value: p[0].value ? BigInt(p[0].value) : undefined } as any); }
       return c.pub.request({ method: m, params: p } as any);
     });
     // Plain text, because the TypeScript runner adds helpers the page does not have.
@@ -70,6 +71,14 @@ try {
     await dlg.getByRole('button', { name: 'Done' }).click(); await page.getByRole('link', { name, exact: true }).waitFor({ timeout: 30_000 });
     if (await page.evaluate(() => sessionStorage.getItem('rovix-new-agent'))) fail('the key was left behind after setup');
   };
+  // The owner taps outside, then closes the form, while the wallet is still asking. The agent still ends in its setup.
+  { const p = await context(owner, { width: 390, height: 844 }); await p.context().addCookies((await page.context().storageState()).cookies); const pd = p.getByRole('dialog'); slow = 2500;
+    await p.goto(`${URL_}/app/agents?do=add`); await pd.getByLabel('Name').fill('Early bird'); await pd.getByText('in your account and').waitFor(); await look(p, 'c5-phone-add', false); await pd.getByRole('button', { name: 'Create agent' }).click(); await pd.getByRole('button', { name: 'Wallet in this browser' }).click(); await pd.getByText('Confirm in your wallet').waitFor(); await p.waitForTimeout(700);
+    await p.mouse.click(300, 90); await p.waitForTimeout(200); if (!await pd.getByText('Confirm in your wallet').count()) fail('a stray tap closed the form'); await pd.getByRole('button', { name: 'Close' }).click();
+    await pd.getByRole('heading', { name: 'Early bird is ready' }).waitFor({ timeout: 30_000 }); await look(p, 'c5-phone-ready', false); ok('a stray tap or a closed form does not lose the setup'); await pd.getByRole('button', { name: 'Close' }).click();
+    await p.getByText('Needs money').waitFor(); await p.getByRole('link', { name: 'Early bird', exact: true }).waitFor(); await look(p, 'c5-phone-card'); await p.getByRole('button', { name: 'Get its setup' }).click(); await pd.getByRole('button', { name: 'Copy setup' }).click(); await pd.getByRole('button', { name: 'Give it money' }).click();
+    await pd.getByLabel('Money it can use').fill('510'); await pd.getByText('$10.00 of this comes from your wallet').waitFor(); await look(p, 'c5-phone-give', false); await pd.getByRole('button', { name: 'Give it $510.00' }).click(); await pd.getByText('Confirm 1 of 2').waitFor(); await pd.getByText('Confirm 2 of 2').waitFor({ timeout: 30_000 }); await p.getByRole('status').getByText('Early bird can use $510.00').waitFor({ timeout: 30_000 }); ok('gave an agent money straight from the wallet');
+    slow = 0; await p.getByRole('link', { name: 'Open' }).click(); await p.getByRole('button', { name: 'Change', exact: true }).click(); await pd.getByLabel('Money it can use').fill('0'); await pd.getByText('$510.00 goes back to your account').waitFor(); await pd.getByRole('button', { name: 'Give it $0.00' }).click(); await p.getByRole('button', { name: 'Give it money' }).waitFor({ timeout: 30_000 }); await p.context().close(); }
   await addAgent('Research', '10', '40', '300', '120', true); await addAgent('Coding', '25', '80', '600', '180'); await addAgent('Market data', '2', '10', '100', '45'); ok('created three agents');
 
   console.log('Seller'); const shop = await context(seller), sd = shop.getByRole('dialog');
@@ -84,7 +93,7 @@ try {
   await agent.pay({ payee: user(5).address, amount: usd(11) }).then(() => fail('an over-limit payment went through'), (e) => e.code === 'over_payment_limit' ? ok('refused a payment over the limit') : fail(e.message)); ok('paid a service and an address');
 
   await page.goto(`${URL_}/app/credits`); await page.getByRole('button', { name: 'Buy credits' }).click(); await dlg.getByLabel('Amount').fill('30'); await dlg.getByRole('button', { name: 'Buy credits' }).click(); await done('Credits bought');
-  await page.getByRole('button', { name: 'Give to an agent' }).click(); await dlg.getByLabel('Amount').fill('20'); await dlg.getByRole('button', { name: 'Give credits' }).click(); await done('Research has the credits');
+  await page.getByRole('button', { name: 'Give to an agent' }).click(); await dlg.getByLabel('Agent').selectOption({ label: 'Research' }); await dlg.getByLabel('Amount').fill('20'); await dlg.getByRole('button', { name: 'Give credits' }).click(); await done('Research has the credits');
   for (let i = 0; i < 12; i++) await agent.pay({ requestId: (await provider.createRequest()).id }); ok('bought credits and made 12 credit payments');
   await page.getByRole('button', { name: 'Swap back to USDC' }).click(); await dlg.getByLabel('Amount').fill('5'); await dlg.getByText('$4.90').waitFor(); await dlg.getByRole('button', { name: 'Swap back' }).click(); await done('USDC is back in your account'); await look(page, 'c7-credits');
   await shop.goto(`${URL_}/app/selling`); await shop.getByRole('button', { name: /Collect .* now/ }).click(); await shop.getByRole('status').getByText('Collected to your payout address').waitFor({ timeout: 30_000 }); await look(shop, 'c8-selling'); ok('seller collected');

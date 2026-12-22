@@ -20,9 +20,13 @@ export async function switchChain(p: Provider) {
 export const signerFor = (p: Provider, account: Address) => createWalletClient({ account, chain: CHAIN, transport: custom(p as any) });
 
 /** Checked first, then sent, so a transaction that would fail is explained before it costs anything. */
-export async function sendTx(p: Provider, account: Address, tx: { address: Address; abi: any; functionName: string; args?: readonly unknown[] }): Promise<Hex> {
+export async function sendTx(p: Provider, account: Address, { patient, ...tx }: { address: Address; abi: any; functionName: string; args?: readonly unknown[]; patient?: boolean }): Promise<Hex> {
   await switchChain(p);
-  await chainReader().simulateContract({ account, ...tx } as any);
+  // Just after money arrives, a node can still be a block or two behind.
+  for (let i = 0; ; i++) {
+    try { await chainReader().simulateContract({ account, ...tx } as any); break; }
+    catch (e) { if (!patient || i === 6 || !/NotEnoughUnallocated/.test(String((e as Error)?.message))) throw e; await new Promise((r) => setTimeout(r, 900)); }
+  }
   return signerFor(p, account).writeContract(tx as any);
 }
 

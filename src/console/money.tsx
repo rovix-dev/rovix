@@ -1,15 +1,14 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
-import { getAddress, isAddress, parseAbi, type Address } from 'viem';
+import { useState } from 'react';
+import { getAddress, isAddress, type Address } from 'viem';
 import { RovixAccountAbi } from '@contracts/abi';
 import { formatCents, parseUsd } from '@/lib/money';
 import { useAction, useLoad, useRovix } from './state';
-import { chainReader } from './signing';
+import { erc20, useWalletUsdc } from './funds';
 import { NETWORK } from './wallet';
 import { Busy, Copy, Dialog, Field, Fold, Halves, Money, Skeleton, usd, useAsked, when } from './ui';
 
-export const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']);
 interface Entry { id: string; type: string; agentName: string | null; amount: string; received: string | null; fee: string; counterparty: string | null; txHash: string | null; createdAt: string }
 const NAMES: Record<string, string> = { deposit: 'Deposit', conversion: 'Stock sold', withdrawal: 'Withdrawal', allocation: 'To agent', credit_issue: 'Bought credits', credit_redemption: 'Credits to USDC', credit_allocation: 'Credits to agent', credit_release: 'Credits back' };
 
@@ -23,7 +22,7 @@ export function History({ types }: { types: string }) {
 }
 
 export function MoneyPage() {
-  const { data, health, wallet } = useRovix(), [add, setAdd] = useAsked('add'), [out, setOut] = useAsked('withdraw'), t = data!.totals, account = data!.account.address;
+  const { data, health } = useRovix(), [add, setAdd] = useAsked('add'), [out, setOut] = useAsked('withdraw'), t = data!.totals, account = data!.account.address;
   return (
     <>
       <div className="head"><h1 className="d d2">Money</h1>{(t.creditsFree !== '0' || t.creditsWithAgents !== '0') && <Halves at="usdc" />}</div>
@@ -32,17 +31,16 @@ export function MoneyPage() {
       <section className="block" aria-labelledby="hist"><h2 id="hist" className="d d3" style={{ marginBottom: 12 }}>History</h2><History types="deposit,conversion,withdrawal,allocation" /></section>
       <Fold title="Your account address"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Send only USDC on {NETWORK.name} here.</p><div className="row"><code className="m addr">{account}</code><Copy text={account} label="Copy address" /></div></Fold>
       {t.creditsFree === '0' && t.creditsWithAgents === '0' && <p style={{ marginTop: 28 }}><Link className="link" href="/app/credits">Paying less than 5 cents at a time?</Link></p>}
-      {add && <AddMoney usdc={health.contracts?.usdc} wallet={wallet} account={account} onClose={() => setAdd(false)} />}
+      {add && <AddMoney usdc={health.contracts?.usdc} account={account} onClose={() => setAdd(false)} />}
       {out && <Withdraw onClose={() => setOut(false)} />}
     </>
   );
 }
 
-function AddMoney({ usdc, wallet, account, onClose }: { usdc: Address; wallet?: Address; account: Address; onClose(): void }) {
-  const { tx } = useRovix(), { busy, error, run } = useAction(), [v, set] = useState(''), [have, setHave] = useState<bigint>(), n = parseUsd(v);
-  useEffect(() => { if (wallet && usdc) chainReader().readContract({ address: usdc, abi: erc20, functionName: 'balanceOf', args: [wallet] }).then(setHave).catch(() => {}); }, [wallet, usdc]);
+function AddMoney({ usdc, account, onClose }: { usdc: Address; account: Address; onClose(): void }) {
+  const { tx } = useRovix(), { busy, error, run } = useAction(), [v, set] = useState(''), have = useWalletUsdc(), n = parseUsd(v);
   return <Dialog title="Add USDC" onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', () => tx({ address: usdc, abi: erc20, functionName: 'transfer', args: [account, n!] }), `${usd(n!)} added`)) onClose(); }}>
-    <Money label="Amount" value={v} set={set} max={have} hint={!wallet ? 'Connect your wallet to send from here.' : have === undefined ? 'Reading your wallet balance.' : have === 0n ? `Your wallet has no USDC on ${NETWORK.name}.` : 'Sent from your wallet to your Rovix account.'} />
+    <Money label="Amount" value={v} set={set} max={have} hint={have === undefined ? 'Reading your wallet balance.' : have === 0n ? `Your wallet has no USDC on ${NETWORK.name}.` : 'Sent from your wallet to your Rovix account.'} />
     {have === 0n && NETWORK.id === 84532 && <p style={{ marginTop: 8 }}><a href="https://faucet.circle.com" target="_blank" rel="noreferrer">Get free test USDC from Circle</a></p>}
     {error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button className="btn blue" disabled={!!busy || !n || (have !== undefined && n > have)}><Busy on={busy} busy="Confirm in your wallet">Add {n ? usd(n) : 'USDC'}</Busy></button></div></form></Dialog>;
 }
