@@ -60,9 +60,20 @@ function Opening({ stage }: { stage: string }) {
   return <ol className="track opening" aria-label="Opening an account">{['Connect wallet', 'Open account', 'Add USDC'].map((t, i) => <li key={t} aria-current={i === at ? 'step' : undefined} className={i < at ? 'done' : ''}><span>{t}</span>{i === at && <i className="ball" aria-hidden="true" />}</li>)}</ol>;
 }
 
+/** Plain signs for the ways in that bring no picture of their own: a code to scan, a key, a wallet. */
+function WalletIcon({ id }: { id: string }) {
+  return <svg viewBox="0 0 44 44" width="44" height="44" aria-hidden="true"><path d="M0 0H33L44 12V44H0Z" fill="var(--ink)" /><g fill="none" stroke="var(--paper)" strokeWidth="2.6">
+    {id === 'walletconnect' ? <><path d="M11.5 11.5H19.5V19.5H11.5ZM11.5 24.5H19.5V32.5H11.5ZM24.5 11.5H32.5V19.5H24.5Z" /><path d="M23 25.5H27.5M31 25.5H34M27 29.5H31.5M23 33H27M31 33H34" /></>
+      : id === 'base' ? <><circle cx="17" cy="22" r="6" /><path d="M23 22H34V28M29 22V27" /></>
+      : <><path d="M33 17V12.5H11V31.5H33V27" /><path d="M34 17H27.5A5 5 0 0 0 27.5 27H34Z" /></>}
+  </g></svg>;
+}
+
 /** Everything before the desk: not set up, connect, sign in, open an account. */
 function Gatehouse() {
   const { stage, wallets, wallet, connect, signIn, signOut, tx, health, refresh } = useRovix(), { busy, error, run } = useAction();
+  // Fetched while people read, so the window opens on the first tap instead of seconds later.
+  useEffect(() => { if (stage !== 'connect') return; const t = setTimeout(() => wallets.forEach((w) => void w.warm?.().catch(() => {})), 600); return () => clearTimeout(t); }, [stage, wallets]);
   const err = error && <p className="err" role="alert">{error}</p>;
   if (stage === 'loading') return <div className="gatehouse"><Skeleton rows={3} /></div>;
   if (stage === 'offline') return <div className="gatehouse"><h1 className="d d1">Rovix cannot be reached</h1><p className="lede">Check your connection. Your money is not affected.</p><button type="button" className="btn blue" onClick={() => location.reload()}>Try again</button></div>;
@@ -74,6 +85,6 @@ function Gatehouse() {
   return <div className="gatehouse"><h1 className="d d1">Open your account</h1><p className="lede">Choose your wallet. Signing in is free and moves no money.</p><Wallets /></div>;
 
   function Wallets() {
-    return <>{err}{wallets.length ? <ul className="wallets">{wallets.map((w) => <li key={w.id}><button type="button" disabled={!!busy} onClick={() => run(w.id, () => connect(w))}>{w.icon ? <img src={w.icon} alt="" width={30} height={30} /> : <span className="dot" aria-hidden="true" />}<span>{busy === w.id ? 'Check your wallet' : w.name}</span></button></li>)}</ul> : <p className="lede">No wallet found. On a phone, open this page in your wallet app.</p>}</>;
+    return <>{err}{wallets.length ? <ul className="wallets">{wallets.map((w) => <li key={w.id}><button type="button" disabled={!!busy} onClick={() => run(w.id, () => connect(w))}>{w.icon ? <img src={w.icon} alt="" width={44} height={44} /> : <WalletIcon id={w.id} />}<span className="wallet-name">{w.name}<small>{busy === w.id ? (w.warm ? 'Opening' : 'Check your wallet') : w.hint}</small></span></button></li>)}</ul> : <p className="lede">No wallet found. On a phone, open this page in your wallet app.</p>}</>;
   }
 }
