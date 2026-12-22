@@ -46,26 +46,39 @@ code, pre { font: inherit; font-family: var(--mono); font-stretch: 75%; }
 .btn:focus-visible { clip-path: none; }
 .link { font-weight: 600; } .link:hover { text-decoration-thickness: 3px; }
 
-/* Shell: one line across the top. On a phone the stops move under the thumb. */
+/* Shell: one line across the top. On a phone the website folds it into one menu and the console keeps a tab bar. */
 .shell { min-height: 100dvh; display: flex; flex-direction: column; } .shell > main { flex: 1; min-width: 0; }
 .top { position: sticky; top: 0; z-index: 40; height: var(--top); background: var(--plaster); border-bottom: 3px solid var(--ink); display: flex; align-items: stretch; padding-left: var(--gut); }
 .home { display: flex; align-items: center; gap: 13px; text-decoration: none; flex: none; } .home .wide { font-size: 23px; line-height: 1; }
 .track { position: relative; flex: 1; display: flex; justify-content: center; align-items: stretch; gap: clamp(4px, 1.4vw, 26px); min-width: 0; }
-.track a, .track button { display: grid; place-items: center; padding: 0 clamp(10px, 1.1vw, 18px); text-decoration: none; font: 700 19px/1 var(--display); font-stretch: 88%; white-space: nowrap; position: relative; }
-.track a::after, .track button::after { content: ''; position: absolute; left: 50%; bottom: 0; width: 3px; height: 9px; margin-left: -1.5px; background: var(--ink); transition: height .16s; } .track a:hover::after, .track button:hover::after { height: 17px; }
+.track a { display: grid; place-items: center; padding: 0 clamp(10px, 1.1vw, 18px); text-decoration: none; font: 700 19px/1 var(--display); font-stretch: 88%; white-space: nowrap; position: relative; }
+.track a::after { content: ''; position: absolute; left: 50%; bottom: 0; width: 3px; height: 9px; margin-left: -1.5px; background: var(--ink); transition: height .16s; } .track a:hover::after { height: 17px; }
 .ball { position: absolute; left: -11px; bottom: -12.5px; width: 22px; height: 22px; border-radius: 50%; background: var(--blue); transition: transform .52s var(--move), opacity .2s; pointer-events: none; z-index: 2; } .ball.off { opacity: 0; }
 .top-go { background: var(--blue); color: var(--paper); display: grid; place-items: center; padding: 0 clamp(18px, 2vw, 34px); text-decoration: none; font: 700 19px/1 var(--display); font-stretch: 88%; white-space: nowrap; clip-path: polygon(20px 0, 100% 0, 100% 100%, 0 100%, 0 23px); flex: none; } .top-go:hover { background: var(--ink); } .top-go:focus-visible { clip-path: none; outline-offset: -5px; }
-.sheet { position: fixed; inset: auto 0 0 0; z-index: 60; background: var(--paper); color: var(--ink); padding: 10px var(--gut) calc(18px + env(safe-area-inset-bottom)); border: 0; border-top: 3px solid var(--ink); width: 100%; max-width: none; max-height: 80dvh; margin: auto 0 0; overflow: auto; } .sheet::backdrop { background: rgb(13 15 19 / .6); }
-.sheet a, .sheet button { display: flex; width: 100%; align-items: center; min-height: 58px; border-bottom: 1.5px solid var(--rule); text-decoration: none; font: 700 23px/1 var(--display); font-stretch: 86%; text-align: left; } .sheet :last-child { border: 0; }
+.track svg, .menu-btn, .menu { display: none; }
 @media (max-width: 899px) {
   :root { --top: 60px; }
-  .shell { padding-bottom: calc(62px + env(safe-area-inset-bottom)); }
-  .home .wide { font-size: clamp(16px, 5.2vw, 20px); } .top-go { margin-left: auto; font-size: 18px; }
-  .track { position: fixed; inset: auto 0 0 0; z-index: 45; height: calc(62px + env(safe-area-inset-bottom)); padding: 0 6px env(safe-area-inset-bottom); background: var(--plaster); border-top: 3px solid var(--ink); gap: 0; }
-  .track a, .track button { flex: 1 1 0; min-width: 0; padding: 4px 2px 0; font-size: clamp(14.5px, 4.2vw, 18px); font-stretch: 78%; } .track a::after, .track button::after { bottom: auto; top: 0; }
+  .home .wide { font-size: clamp(16px, 5.2vw, 20px); }
+  .top > .top-go, .top > .top-help.wide-only, .top:has(.track:not(.opening)) > .top-help { display: none; }
+  .menu-btn { display: grid; place-items: center; margin-left: auto; padding: 0 var(--gut) 0 24px; font: 700 20px/1 var(--display); font-stretch: 88%; }
+  .shell:not(.con) .track { display: none; }
+  /* The console's tab bar: four everyday places, always the same four */
+  .shell.con { padding-bottom: calc(70px + env(safe-area-inset-bottom)); }
+  .track { position: fixed; inset: auto 0 0 0; z-index: 45; height: calc(70px + env(safe-area-inset-bottom)); padding: 0 6px env(safe-area-inset-bottom); background: var(--plaster); border-top: 3px solid var(--ink); gap: 0; }
+  .track a { flex: 1 1 0; min-width: 0; padding: 10px 2px 0; gap: 5px; align-content: center; font-size: 15.5px; font-stretch: 84%; color: var(--dim); } .track a[aria-current] { color: var(--ink); } .track a::after { display: none; } .track a:nth-of-type(n + 5) { display: none; }
+  .track svg { display: block; fill: none; stroke: currentColor; stroke-width: 2.4; }
   .ball { bottom: auto; top: -12.5px; left: -11px; }
+  /* The menu: the same line, upright */
+  .menu[open] { display: flex; } .menu { flex-direction: column; position: fixed; inset: 0; width: 100%; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0 0 env(safe-area-inset-bottom); border: 0; background: var(--plaster); color: var(--ink); overflow: auto; overscroll-behavior: contain; }
+  .menu-top { display: flex; align-items: stretch; flex: none; height: var(--top); border-bottom: 3px solid var(--ink); padding-left: var(--gut); }
+  .menu ul { margin: 26px var(--gut) 0 calc(var(--gut) + 11px); border-left: 3px solid var(--ink); } .menu li a { display: flex; align-items: center; min-height: 62px; padding-left: 27px; position: relative; text-decoration: none; font: 750 30px/1 var(--display); font-stretch: 80%; }
+  .menu li a::before { content: ''; position: absolute; left: 0; top: 50%; width: 10px; height: 3px; margin-top: -1.5px; background: var(--ink); } .menu li a[aria-current]::before { left: -13px; width: 23px; height: 23px; margin-top: -11.5px; border-radius: 50%; background: var(--blue); }
+  .menu-end { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 34px var(--gut) 30px; } .menu-end .btn { flex: 1 0 100%; min-height: 60px; font-size: 18px; justify-content: center; } .menu-end .link { display: inline-flex; align-items: center; min-height: 44px; font-size: 18px; }
 }
-@media (max-height: 460px) and (max-width: 899px) { .top { position: static; } }
+@media (max-height: 460px) and (max-width: 899px) {
+  :root { --top: 52px; } .shell.con { padding-bottom: calc(52px + env(safe-area-inset-bottom)); } .track { height: calc(52px + env(safe-area-inset-bottom)); } .track a { grid-auto-flow: column; gap: 9px; padding-top: 4px; justify-content: center; }
+  .menu ul { display: grid; grid-template-columns: 1fr 1fr; border: 0; margin-top: 12px; } .menu li a { min-height: 50px; font-size: 25px; } .menu-end { padding-top: 14px; } .menu-end .btn { flex: 0 1 auto; min-height: 50px; }
+}
 
 .top-help { display: grid; place-items: center; padding: 0 var(--gut) 0 18px; font: 700 19px/1 var(--display); font-stretch: 88%; text-decoration: none; } .top-help:hover { text-decoration: underline; }
 @media (max-width: 899px) { .top-help { margin-left: auto; } }

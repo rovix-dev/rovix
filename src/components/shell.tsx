@@ -2,6 +2,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Mark } from './mark';
+import { Menu } from './menu';
 import { Track } from './track';
 
 const STOPS = [['/product', 'Product'], ['/developers', 'Developers'], ['/token', 'Token'], ['/docs', 'Docs']] as const;
@@ -14,6 +15,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <Link href="/" className="home" aria-label="Rovix home"><Mark size={38} /><span className="wide" aria-hidden="true">Rovix</span></Link>
         <Track stops={stops} label="Main" />
         {path === '/' ? <Link href="/app" className="top-help">Console</Link> : <Link href="/app" className="top-go on-blue">Open account</Link>}
+        <Menu stops={[{ href: '/', label: 'Home', on: path === '/' }, ...stops]}><Link href="/app" className="btn blue">Open account</Link><Link href="/app" className="link">I have one. Sign in</Link></Menu>
       </header>
       {children}
     </div>

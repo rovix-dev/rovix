@@ -14,7 +14,7 @@ export const DOCS: Doc[] = [
     <p>You need a wallet with USDC on Base and a little ETH on Base for gas. A few cents of ETH covers all the steps below. Start with a small amount of USDC while you try it out.</p>
     <h2>Set up the account</h2>
     <ol><li>Open the <Link href="/app">console</Link>, choose your wallet and sign the message. Signing in costs nothing.</li><li>Choose <b>Open account</b> and confirm. This creates a contract that only your wallet controls.</li><li>Choose <b>Add USDC</b>. It shows up after a few seconds.</li><li>Choose <b>Add an agent</b>, set its limits and the amount to set aside, and confirm.</li><li>Save the agent&rsquo;s key when it is shown. Your browser makes it, Rovix never receives it, and it is shown once.</li></ol>
-    <p>The blue ball on the line at the top shows where you are. The Overview page always shows the next step.</p>
+    <p>The blue ball shows where you are. On a phone the four everyday pages are at the bottom of the screen, and <b>Menu</b> lists the rest. The Overview page always shows the next step.</p>
     <h2>Give it to your agent</h2>
     <Code label="Environment">{`ROVIX_ACCOUNT=0x...      # your account address, from the console
 ROVIX_AGENT_ID=1

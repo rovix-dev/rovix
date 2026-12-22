@@ -1,9 +1,10 @@
 'use client';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
 import { RovixProtocolAbi } from '@contracts/abi';
 import { Mark } from '@/components/mark';
+import { Menu } from '@/components/menu';
 import { Track } from '@/components/track';
 import { AgentPage } from './agent';
 import { Credits } from './credits';
@@ -17,22 +18,29 @@ import { Busy, Empty, Skeleton, short } from './ui';
 import { NETWORK } from './wallet';
 
 const STOPS = [['', 'Overview'], ['money', 'Money'], ['agents', 'Agents'], ['payments', 'Payments'], ['selling', 'Selling'], ['settings', 'Settings']] as const;
+/** The four that sit in the phone's tab bar. */
+const ICONS: Record<string, React.ReactNode> = {
+  '': <path d="M3.5 11 12 3.5 20.5 11V20.5H14.5V14.5H9.5V20.5H3.5Z" />,
+  money: <><path d="M20.5 8V4.5H3.5V19.5H20.5V16" /><path d="M21.5 8H15.5A4 4 0 0 0 15.5 16H21.5Z" /></>,
+  agents: <><path d="M19.8 8.2A8.7 8.7 0 1 0 19.8 15.8" /><circle cx="12" cy="12" r="2.6" fill="currentColor" /></>,
+  payments: <path d="M5 3.5H19V20.5L16.7 18.7 14.3 20.5 12 18.7 9.7 20.5 7.3 18.7 5 20.5ZM9 8.5H15M9 13H15" />,
+};
 const VIEWS: Record<string, () => React.ReactNode> = { '': Overview, money: MoneyPage, credits: Credits, agents: Agents, payments: Payments, selling: Selling, settings: Settings };
 
 export function Console() { return <RovixState><Frame /></RovixState>; }
 
 function Frame() {
-  const { stage, note, data } = useRovix(), path = usePathname(), parts = path.replace(/^\/app\/?/, '').split('/').filter(Boolean), view = parts[0] ?? '', ready = stage === 'ready', sheet = useRef<HTMLDialogElement>(null), [phone, setPhone] = useState(false);
+  const { stage, note, data } = useRovix(), path = usePathname(), parts = path.replace(/^\/app\/?/, '').split('/').filter(Boolean), view = parts[0] ?? '', ready = stage === 'ready';
   const View = VIEWS[view], here = (v: string) => v === view || (v === 'money' && view === 'credits');
-  useEffect(() => { sheet.current?.close(); window.scrollTo(0, 0); }, [path]);
-  useEffect(() => { const m = matchMedia('(max-width: 899px)'), f = () => setPhone(m.matches); f(); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
-  const all = STOPS.map(([v, label]) => ({ href: `/app${v && `/${v}`}`, label, on: here(v) })), late = all.slice(4), inMore = late.some((s) => s.on);
+  useEffect(() => { window.scrollTo(0, 0); }, [path]);
+  const stops = STOPS.map(([v, label]) => ({ href: `/app${v && `/${v}`}`, label, on: here(v), icon: ICONS[v] && <svg viewBox="0 0 24 24" width="25" height="25" aria-hidden="true">{ICONS[v]}</svg> }));
   return (
     <div className="shell con">
       <header className="top">
         <Link href="/" className="home" aria-label="Rovix home"><Mark size={38} /><span className="wide" aria-hidden="true">Rovix</span></Link>
-        {ready ? <Track stops={phone ? all.slice(0, 4) : all} label="Console" more={phone && <button type="button" aria-haspopup="dialog" aria-current={inMore ? 'page' : undefined} onClick={() => sheet.current?.showModal()}>{inMore ? late.find((s) => s.on)!.label : 'More'}</button>} /> : <Opening stage={stage} />}
-        <Link href="/docs" className="top-help">Help</Link>
+        {ready ? <Track stops={stops} label="Console" /> : <Opening stage={stage} />}
+        <Link href="/docs" className={`top-help${ready ? ' wide-only' : ''}`}>Help</Link>
+        {ready && <Menu stops={stops}><Link href="/docs" className="link">Help</Link><Link href="/" className="link">Rovix website</Link></Menu>}
       </header>
       <main id="main" className="con-main">
         {NETWORK.testnet && <p className="net m">{NETWORK.name}, not real USDC.{data && <> Account {short(data.account.address)}</>}</p>}
@@ -40,7 +48,6 @@ function Frame() {
         {ready && data?.account.frozen && <p className="alarm" role="alert">You froze this account, so no agent can spend from it. <Link href="/app/settings">Unfreeze it in Settings</Link></p>}
         {!ready ? <Gatehouse /> : view === 'agents' && parts[1] ? <AgentPage key={parts[1]} id={parts[1]} /> : View ? <View /> : <Empty title="Nothing here"><p>That page does not exist.</p><Link className="btn quiet" href="/app">Go to Overview</Link></Empty>}
       </main>
-      <dialog className="sheet" ref={sheet} aria-label="More" onMouseDown={(e) => { if (e.target === e.currentTarget) sheet.current?.close(); }}>{late.map((s) => <Link key={s.href} href={s.href} onClick={() => sheet.current?.close()}>{s.label}</Link>)}<Link href="/docs">Help</Link><button type="button" onClick={() => sheet.current?.close()}>Close</button></dialog>
       <div className="note" role="status">{note && <p className={note.ok ? '' : 'no'}>{note.text}</p>}</div>
     </div>
   );
