@@ -63,7 +63,7 @@ export async function chargeEarnings(everything: boolean, submit: (to: Address, 
     await d.query('update ai_calls set charge_ref = $1 where id = any($2)', [ref, taken]); items.push(item);
   }
   if (!items.length) return 0;
-  await submit(address(), [items], items.map((i) => i.ref), 100_000n + 700_000n * BigInt(items.length));
+  await submit(address(), [items], items.map((i) => i.ref), 200_000n + 1_000_000n * BigInt(items.length));
   return items.length;
 }
 /** A charge that did not go through. Its calls are owed again. */

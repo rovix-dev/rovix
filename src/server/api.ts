@@ -15,6 +15,8 @@ import { requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
 import { link, publicAgent, registration, statement } from './identity';
+import { changeDesk, checkDesk, deskOf, deskOfAgent, history, openDesk, order, overviewOf, publicDesk, test } from './trading';
+import { marketOf } from '@/lib/trading';
 import { earnView } from './earn';
 import { approve, connections, describe, disconnect } from './oauth';
 import { reconcileAccount, reconcileReserve } from './reconcile';
@@ -285,6 +287,20 @@ on('GET', '/ai/calls', 'read', async (c) => {
 on('GET', '/stocks', 'read', async (c) => { requireOffered(c.req.headers.get('x-vercel-ip-country')); return stocksOverview((await accountOf(c.dev!)).address); });
 
 on('GET', '/earn', 'read', async (c) => { const a = await accountOf(c.dev!); return earnView(a.address, a.owner); });
+
+// Practice trading: live prices, pretend money.
+const deskLimits = z.object({ perTrade: amount, daily: amount, slippageBps: z.number().int(), monthlyLossBps: z.number().int() }).transform((l) => ({ ...l, perTrade: BigInt(l.perTrade), daily: BigInt(l.daily) }));
+const deskPlan = z.object({ plan: z.enum(['agent', 'steady', 'dips', 'trend']), market: text(12).optional(), cash: amount.transform((v) => BigInt(v)), limits: deskLimits });
+const offeredTo = (c: Ctx) => stocksOffered(c.req.headers.get('x-vercel-ip-country'));
+on('GET', '/trade', 'read', async (c) => overviewOf((await accountOf(c.dev!)).address, offeredTo(c)));
+on('POST', '/trade/desks', 'session', async (c) => { const a = await accountOf(c.dev!), b = read(c, deskPlan.extend({ agentId: text(40) })); checkDesk(b, offeredTo(c)); await rateLimit(`desk:${a.address}`, 30, 3600); return { id: await openDesk(a.address, b) }; });
+on('GET', '/trade/desks/:id', 'read', async (c) => deskOf((await accountOf(c.dev!)).address, c.params[0]));
+on('PATCH', '/trade/desks/:id', 'session', async (c) => { await changeDesk((await accountOf(c.dev!)).address, c.params[0], read(c, z.object({ frozen: z.boolean().optional(), public: z.boolean().optional(), close: z.boolean().optional(), limits: deskLimits.optional() }))); return { ok: true }; });
+on('POST', '/trade/backtest', 'session', async (c) => { await rateLimit(`backtest:${c.dev!.id}`, 60, 600); return test(read(c, deskPlan), offeredTo(c)); });
+on('GET', '/trade/public/:id', 'public', (c) => publicDesk(c.params[0]));
+on('GET', '/trade/prices/:market', 'public', async (c) => { const m = marketOf(c.params[0]); if (!m) throw notFound('That market'); return { market: m.symbol, closes: await history(m.symbol) }; });
+on('GET', '/agent/desk', 'agent', (c) => deskOfAgent(c.agent!.id));
+on('POST', '/agent/trades', 'agent', async (c) => { const b = read(c, z.object({ market: text(12), side: z.enum(['buy', 'sell']), usd: amount.optional(), units: amount.optional() })); return order(c.agent!, { market: b.market, side: b.side, usd: b.usd ? BigInt(b.usd) : undefined, units: b.units ? BigInt(b.units) : undefined }); });
 
 /** The public record. Totals and seals, and the latest receipts without saying whose they are. */
 let record: { at: number; value: unknown } | undefined;

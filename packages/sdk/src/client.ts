@@ -79,6 +79,16 @@ export class Rovix {
   /** The price, the fee, and whether the owner's limits allow it. Moves nothing. */
   quote(target: PayTarget, rail: Rail = 'account', stock?: string): Promise<Quote> { return this.call('POST', '/quotes', { rail, ...(stock ? { stock } : {}), ...plain(target) }); }
 
+  /**
+   * Trade on this agent's practice desk: live prices, pretend money. `usd` has six decimals and
+   * `units` has eight. Refused if it breaks a limit the owner set.
+   */
+  trade(order: { market: string; side: 'buy' | 'sell'; usd?: bigint; units?: bigint }): Promise<{ practice: true; id: string; market: string; side: string; units: string; usd: string; price: string; gain: string | null }> {
+    return this.call('POST', '/agent/trades', { market: order.market, side: order.side, usd: order.usd?.toString(), units: order.units?.toString() });
+  }
+  /** The practice desk: cash, holdings, limits, value and latest trades. */
+  desk(): Promise<any> { return this.call('GET', '/agent/desk'); }
+
   /** A key for AI models, for any tool that works with OpenAI's API. It spends from this agent's balance and nothing else. Making one stops the last. */
   aiKey(): Promise<{ key: string; baseUrl: string }> { return this.call('POST', '/agent/ai-key', {}); }
 

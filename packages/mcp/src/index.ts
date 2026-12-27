@@ -12,7 +12,7 @@ const usd = (v: string | bigint) => { const n = BigInt(v); return `$${n / 1_000_
 const units = (dollars: number) => BigInt(Math.round(dollars * 1e6));
 const say = (text: string) => ({ content: [{ type: 'text' as const, text }] });
 const run = async (fn: () => Promise<string>) => {
-  try { return say(await fn()); } catch (e) { return { ...say(e instanceof RovixError && e.code === 'not_connected' ? e.message : e instanceof RovixError ? `Not paid (${e.code}): ${e.message}` : `Failed: ${(e as Error).message}`), isError: true }; }
+  try { return say(await fn()); } catch (e) { return { ...say(e instanceof RovixError && e.code === 'not_connected' ? e.message : e instanceof RovixError ? `Refused (${e.code}): ${e.message}` : `Failed: ${(e as Error).message}`), isError: true }; }
 };
 const summary = (p: any) => `Paid ${usd(p.amount)} plus a ${usd(p.fee)} fee. Payment ${p.id}, receipt ${p.receipt?.id ?? p.receiptId}, ${p.status === 'accepted' ? 'paid in credits' : `settled in ${p.txHash}`}.`;
 
@@ -41,6 +41,10 @@ server.registerTool('rovix_fetch', { title: 'Call a paid service', description: 
     const text = await r.text();
     return `Status ${r.status}\n\n${text.length > 40_000 ? `${text.slice(0, 40_000)}\n[cut at 40,000 characters]` : text}`;
   }));
+
+server.registerTool('rovix_desk', { title: 'Practice desk', description: "This agent's practice trading desk: pretend cash, holdings, limits and results. No real money.", inputSchema: {}, annotations: { readOnlyHint: true } }, () => run(async () => { const d = await (await rovix()).desk(); return JSON.stringify({ practice: true, plan: d.planName, worthUsd: Number(d.value) / 1e6, cashUsd: Number(d.cash) / 1e6, returnPercent: d.returnBps / 100, frozen: d.frozen, notBuying: d.stopped, limits: { perTradeUsd: Number(d.limits.perTrade) / 1e6, perDayUsd: Number(d.limits.daily) / 1e6, tradedTodayUsd: Number(d.tradedToday) / 1e6 }, holdings: d.holdings.map((h: any) => ({ market: h.market, units: Number(h.units) / 1e8, worthUsd: h.value === null ? null : Number(h.value) / 1e6 })) }, null, 1); }));
+
+server.registerTool('rovix_trade', { title: 'Practice trade', description: 'Buy or sell on the practice desk at live prices with pretend money, within the owner\'s limits. Markets include ETH, cbBTC and stocks such as NVDAc. Give usd to spend, or units to buy or sell.', inputSchema: { market: z.string().max(12), side: z.enum(['buy', 'sell']), usd: z.number().positive().optional(), units: z.number().positive().optional() } }, ({ market, side, usd, units }) => run(async () => { const t = await (await rovix()).trade({ market, side, usd: usd ? BigInt(Math.round(usd * 1e6)) : undefined, units: units ? BigInt(Math.round(units * 1e8)) : undefined }); return `Practice trade done: ${t.side} ${Number(t.units) / 1e8} ${t.market} for $${(Number(t.usd) / 1e6).toFixed(2)} at $${(Number(t.price) / 1e8).toFixed(2)}.`; }));
 
 server.registerTool('rovix_payments', { title: 'Recent payments', description: "This agent's latest payments and their status.", inputSchema: { limit: z.number().int().min(1).max(50).default(10) }, annotations: { readOnlyHint: true } }, ({ limit }) => run(async () => {
   const rows = (await (await rovix()).payments()).slice(0, limit) as any[];

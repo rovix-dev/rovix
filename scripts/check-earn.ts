@@ -24,7 +24,7 @@ for (const url of URLS) try {
 } catch (e) { console.log('  could not use', url, (e as Error).message); }
 if (!out) process.exit(1);
 let bad = 0; const why = (d: Hex) => { try { return decodeErrorResult({ abi: E as any, data: d }).errorName; } catch { return d?.slice(0, 74); } };
-[now, later].forEach((calls, b) => calls.forEach((c, i) => { const x = out![b].calls[i], ok = c.fails ? x.status !== '0x1' && why(x.returnData) === c.fails : x.status === '0x1'; if (!ok) bad++; const read = ['earned', 'owner has', 'left inside'].includes(c.name) ? ` $${Number(BigInt(x.returnData || '0x0')) / 1e6}` : ''; console.log(ok ? 'ok' : 'XX', c.name + read, x.status === '0x1' ? `gas ${Number(x.gasUsed)}` : why(x.returnData)); }));
+[now, later].forEach((calls, b) => calls.forEach((c, i) => { const x = out![b].calls[i], ok = c.fails ? x.status !== '0x1' && why(x.error?.data ?? x.returnData) === c.fails : x.status === '0x1'; if (!ok) bad++; const read = ['earned', 'owner has', 'left inside'].includes(c.name) ? ` $${Number(BigInt(x.returnData || '0x0')) / 1e6}` : ''; console.log(ok ? 'ok' : 'XX', c.name + read, x.status === '0x1' ? `gas ${Number(x.gasUsed)}` : why(x.error?.data ?? x.returnData)); }));
 const n = (i: number) => BigInt(out![1].calls[i].returnData || '0x0'), earned = n(0), back = n(5);
 if (earned < usd(1.5) || earned > usd(15) || back < usd(999) + earned - 5n || n(6) !== 0n) { bad++; console.log('XX the amounts do not add up'); }
 if (bad) process.exit(1);

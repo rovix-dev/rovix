@@ -3,6 +3,7 @@ import { closeLost } from './models';
 import { chargeModels, collectCredits, sealReceipts, sendEarnings, sendStatements, settlePending } from './payments';
 import { reconcileAccount, reconcileReserve } from './reconcile';
 import { sync } from './sync';
+import { fillHistory, recordValues, runPlans } from './trading';
 
 /** Everything that has to happen even when nobody is looking. Each step stands alone. */
 export async function runJobs() {
@@ -15,6 +16,8 @@ export async function runJobs() {
   await step('earnings', () => sendEarnings());
   await step('receipts', () => sealReceipts());
   await step('statements', () => sendStatements());
+  await step('prices', () => fillHistory());
+  await step('practice', async () => ({ trades: await runPlans(), desks: await recordValues() }));
   await step('reserve', async () => (await reconcileReserve())?.ok ?? null);
   await step('accounts', async () => {
     const rows = await (await db()).query("select address from accounts order by reconciled_at nulls first limit 50");

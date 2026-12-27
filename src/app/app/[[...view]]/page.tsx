@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: 'Console', description: 'Fund your ac
 
 /** The page itself is the same for everyone, so it is built once and moving between screens needs no server. */
 export const dynamic = 'force-static';
-export const generateStaticParams = () => ['', 'money', 'credits', 'agents', 'payments', 'selling', 'settings', 'allow'].map((v) => ({ view: v ? [v] : [] }));
+export const generateStaticParams = () => ['', 'money', 'credits', 'agents', 'payments', 'selling', 'settings', 'allow', 'trade'].map((v) => ({ view: v ? [v] : [] }));
 
 /** Asks who is signed in while the page's code is still on its way. */
 const EARLY = "window.__rovix=fetch('/api/v1/session').then(function(r){return r.ok?r.json():null}).catch(function(){return null})";

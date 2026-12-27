@@ -10,10 +10,10 @@ import { RovixState, useAction, useRovix } from './state';
 import { Busy, Dialog, Empty, Skeleton, short } from './ui';
 import { NETWORK, type WalletOption } from './wallet';
 
-const STOPS = [['', 'Overview'], ['money', 'Money'], ['agents', 'Agents'], ['payments', 'Payments'], ['selling', 'Selling'], ['settings', 'Settings']] as const;
+const STOPS = [['', 'Overview'], ['money', 'Money'], ['agents', 'Agents'], ['payments', 'Payments'], ['trade', 'Trade'], ['settings', 'Settings']] as const;
 /** Each screen is its own download. All of them are fetched once the first one is up, so moving between them never waits. */
-const parts = { agent: () => import('./agent'), money: () => import('./money'), credits: () => import('./credits'), payments: () => import('./payments'), selling: () => import('./selling'), settings: () => import('./settings'), allow: () => import('./apps') };
-const AgentPage = lazy(() => parts.agent().then((m) => ({ default: m.AgentPage }))), MoneyPage = lazy(() => parts.money().then((m) => ({ default: m.MoneyPage }))), Credits = lazy(() => parts.credits().then((m) => ({ default: m.Credits }))), Payments = lazy(() => parts.payments().then((m) => ({ default: m.Payments }))), Selling = lazy(() => parts.selling().then((m) => ({ default: m.Selling }))), Settings = lazy(() => parts.settings().then((m) => ({ default: m.Settings }))), Allow = lazy(() => parts.allow().then((m) => ({ default: m.Allow })));
+const parts = { agent: () => import('./agent'), money: () => import('./money'), credits: () => import('./credits'), payments: () => import('./payments'), selling: () => import('./selling'), settings: () => import('./settings'), allow: () => import('./apps'), trade: () => import('./trade') };
+const AgentPage = lazy(() => parts.agent().then((m) => ({ default: m.AgentPage }))), MoneyPage = lazy(() => parts.money().then((m) => ({ default: m.MoneyPage }))), Credits = lazy(() => parts.credits().then((m) => ({ default: m.Credits }))), Payments = lazy(() => parts.payments().then((m) => ({ default: m.Payments }))), Selling = lazy(() => parts.selling().then((m) => ({ default: m.Selling }))), Settings = lazy(() => parts.settings().then((m) => ({ default: m.Settings }))), Allow = lazy(() => parts.allow().then((m) => ({ default: m.Allow }))), TradePage = lazy(() => parts.trade().then((m) => ({ default: m.TradePage }))), DeskPage = lazy(() => parts.trade().then((m) => ({ default: m.DeskPage })));
 
 /** The four that sit in the phone's tab bar. */
 const ICONS: Record<string, React.ReactNode> = {
@@ -22,13 +22,13 @@ const ICONS: Record<string, React.ReactNode> = {
   agents: <><path d="M19.8 8.2A8.7 8.7 0 1 0 19.8 15.8" /><circle cx="12" cy="12" r="2.6" fill="currentColor" /></>,
   payments: <path d="M5 3.5H19V20.5L16.7 18.7 14.3 20.5 12 18.7 9.7 20.5 7.3 18.7 5 20.5ZM9 8.5H15M9 13H15" />,
 };
-const VIEWS: Record<string, React.ComponentType> = { '': Overview, money: MoneyPage, credits: Credits, agents: Agents, payments: Payments, selling: Selling, settings: Settings, allow: Allow };
+const VIEWS: Record<string, React.ComponentType> = { '': Overview, money: MoneyPage, credits: Credits, agents: Agents, payments: Payments, selling: Selling, settings: Settings, allow: Allow, trade: TradePage };
 
 export function Console() { return <RovixState><Frame /></RovixState>; }
 
 function Frame() {
   const { stage, note, data } = useRovix(), path = usePathname(), where = path.replace(/^\/app\/?/, '').split('/').filter(Boolean), view = where[0] ?? '', ready = stage === 'ready';
-  const View = VIEWS[view], here = (v: string) => v === view || (v === 'money' && view === 'credits');
+  const View = VIEWS[view], here = (v: string) => v === view || (v === 'money' && view === 'credits') || (v === 'settings' && view === 'selling');
   useEffect(() => { window.scrollTo(0, 0); }, [path]);
   useEffect(() => { if (!ready) return; const t = setTimeout(() => [...Object.values(parts), warmDesk].forEach((p) => void p().catch(() => {})), 500); return () => clearTimeout(t); }, [ready]);
   const stops = STOPS.map(([v, label]) => ({ href: `/app${v && `/${v}`}`, label, on: here(v), icon: ICONS[v] && <svg viewBox="0 0 24 24" width="25" height="25" aria-hidden="true">{ICONS[v]}</svg> }));
@@ -44,7 +44,7 @@ function Frame() {
         {NETWORK.testnet && <p className="net m">{NETWORK.name}, not real USDC.{data && <> Account {short(data.account.address)}</>}</p>}
         {ready && data?.account.hold && <p className="alarm" role="alert">Payments are on hold. {data.account.hold}</p>}
         {ready && data?.account.frozen && <p className="alarm" role="alert">Your account is frozen, so agents cannot spend. <Link href="/app/settings">Unfreeze it</Link></p>}
-        <Suspense fallback={<Skeleton rows={4} />}>{!ready ? <Gatehouse /> : view === 'agents' && where[1] ? <AgentPage key={where[1]} id={where[1]} /> : View ? <View /> : <Empty title="Nothing here"><p>That page does not exist.</p><Link className="btn quiet" href="/app">Go to Overview</Link></Empty>}</Suspense>
+        <Suspense fallback={<Skeleton rows={4} />}>{!ready ? <Gatehouse /> : view === 'agents' && where[1] ? <AgentPage key={where[1]} id={where[1]} /> : view === 'trade' && where[1] ? <DeskPage key={where[1]} id={where[1]} /> : View ? <View /> : <Empty title="Nothing here"><p>That page does not exist.</p><Link className="btn quiet" href="/app">Go to Overview</Link></Empty>}</Suspense>
       </main>
       <AskWallet />
       <div className="note" role="status">{note && <p className={note.ok ? '' : 'no'}>{note.text}</p>}</div>

@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useState } from 'react';
 import { getAddress, isAddress } from 'viem';
 import { RovixAccountAbi } from '@contracts/abi';
@@ -16,6 +17,7 @@ export function Settings() {
         <tr><th scope="row">Signed in as</th><td><Addr value={a.owner} /></td><td><button type="button" className="btn small quiet" onClick={() => run('Signing out', signOut)}>Sign out</button></td></tr>
         <tr><th scope="row">All agents</th><td>{a.frozen ? 'Stopped. None of them can spend.' : 'Can spend within their limits.'}</td><td><button type="button" className={`btn small ${a.frozen ? 'blue' : 'quiet'}`} disabled={!!busy} onClick={() => run('Confirm in your wallet', () => tx({ address: a.address, abi: RovixAccountAbi, functionName: 'setFrozen', args: [!a.frozen] }), a.frozen ? 'Your agents can spend again' : 'All agents are stopped')}><Busy on={busy} busy="Confirm in your wallet">{a.frozen ? 'Let them spend' : 'Stop them all'}</Busy></button></td></tr>
         <AppsRow />
+        <tr><th scope="row">Selling</th><td>Charge other people&rsquo;s agents for a service you run.</td><td><Link className="btn small quiet" href="/app/selling">Open</Link></td></tr>
         <tr><th scope="row">Fee</th><td>{(data!.feeBps / 100).toFixed(2)}% of each payment{health.modelFeeBps !== null && `, and ${health.modelFeeBps / 100}% on top of AI model prices`}</td><td /></tr>
       </tbody></table>
       <details className="fold" style={{ marginTop: 56 }} onToggle={(e) => setMore((e.target as HTMLDetailsElement).open || more)}><summary>Advanced</summary><div>{more && <Advanced />}</div></details>

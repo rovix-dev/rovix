@@ -184,4 +184,20 @@ export const MIGRATIONS: string[] = [
   create index on ai_calls (account) where source = 'earnings' and settled_tx is null;
   create index on ai_calls (charge_ref) where charge_ref is not null;
   `,
+  /* 5 */ `
+  -- Practice trading. Pretend money only: nothing here is part of the ledger.
+  create table trade_desks (
+    id text primary key, agent_id text not null references agents(id), account text not null, plan text not null check (plan in ('agent','steady','dips','trend')), market text, start_cash bigint not null, cash bigint not null check (cash >= 0),
+    per_trade bigint not null, daily bigint not null, slippage_bps int not null, monthly_loss_bps int not null, frozen boolean not null default false, public boolean not null default false,
+    traded_today bigint not null default 0, day text not null, month text not null, month_start bigint not null, last_run date, created_at timestamptz not null default now(), closed_at timestamptz
+  );
+  create unique index on trade_desks (agent_id) where closed_at is null;
+  create table trade_holdings (desk_id text not null references trade_desks(id), market text not null, units bigint not null check (units > 0), cost bigint not null, primary key (desk_id, market));
+  create table trade_fills (id text primary key, desk_id text not null references trade_desks(id), market text not null, side text not null, units bigint not null, usd bigint not null, price bigint not null, gain bigint, by text not null, created_at timestamptz not null default now());
+  create index on trade_fills (desk_id, created_at desc);
+  create table trade_values (desk_id text not null references trade_desks(id), day date not null, value bigint not null, primary key (desk_id, day));
+  -- Daily closes, read once from the price feeds on Base.
+  create table market_days (market text not null, day date not null, price bigint not null, primary key (market, day));
+  create table market_blocks (day date primary key, block bigint not null);
+  `,
 ];

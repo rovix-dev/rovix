@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { MODELS_ON } from '@/content/live';
+import { EARN_ON, MODELS_ON } from '@/content/live';
 
 export const metadata: Metadata = { title: 'Product', description: 'One balance for AI agents on Base: AI models, payments, stocks and a public record.' };
 const FACTS: [string, string, string, string][] = [
@@ -9,11 +9,13 @@ const FACTS: [string, string, string, string][] = [
   ['Holdings that pay their way', 'An agent can settle a bill from a stock you hold. Just enough is sold, in the same transaction.', '/docs/stocks', 'About stocks'],
   ['A record on Base', 'Every AI call and payment gets a signed receipt, sealed on Base every hour.', '/analytics', 'See the record'],
   ['A name of its own', 'Make an agent public and it gets an ERC-8004 identity, with a statement for each day it is used.', '/docs/record', 'About public agents'],
+  ['Practice before real money', 'Let an agent trade on live prices with pretend money, inside hard limits. Share how it does.', '/docs/trade', 'About Trade'],
+  ...(EARN_ON ? [['Idle money pays for AI', 'Lend USDC you are not using. What it earns pays for AI, and your deposit stays yours.', '/docs/earn', 'About Earn'] as [string, string, string, string]] : []),
   ['Inside Claude and ChatGPT', 'Ask how your agents are doing, or pause one, without leaving the chat.', '/docs/mcp', 'How to connect'],
 ];
 const NEXT: [string, string][] = [
-  ['Earn', 'Deposit USDC or stocks into lending vaults on Base. Keep your position while the yield pays for AI.'],
-  ['Trade', 'Agents that trade inside hard limits, with paper trading first and a public track record.'],
+  ...(EARN_ON ? [] : [['Earn', 'Lend idle USDC and let what it earns pay for AI. Built, and not open yet.'] as [string, string]]),
+  ['Trade with real money', 'The same limits as practice, kept by a contract.'],
 ];
 
 export default function Product() {
@@ -45,7 +47,7 @@ export default function Product() {
           {[['Withdraw money', 'Yes', 'Never', 'Never'], ['Set or raise a limit', 'Yes', 'Never', 'Never'], ['Sign a payment', 'No need', 'Within limits', 'Never'], ['Submit a signed payment', 'Yes', 'Yes', 'Yes'], ['Charge for AI use', 'n/a', 'Never', 'Only if you allow it'], ['Pause an agent', 'Yes', 'Never', 'If the books do not match'], ['Pause every payment', 'Yours', 'Never', 'In an emergency'], ['Block a withdrawal', 'n/a', 'Never', 'Never']].map((r) => <tr key={r[0]}><th scope="row">{r[0]}</th><td>{r[1]}</td><td>{r[2]}</td><td>{r[3]}</td></tr>)}
         </tbody></table></div>
       </section>
-      <section className="sec paper" aria-labelledby="next"><h2 id="next" className="d d2">What comes next</h2><p className="lede" style={{ marginTop: 18 }}>Planned. None of this is open yet.</p>
+      <section className="sec paper" aria-labelledby="next"><h2 id="next" className="d d2">What comes next</h2><p className="lede" style={{ marginTop: 18 }}>None of this is open yet.</p>
         <div className="facts" style={{ marginTop: 40 }}>{NEXT.map(([t, b]) => <div key={t}><h3 className="d d3">{t}</h3><div className="lede"><p>{b}</p></div></div>)}</div>
       </section>
       <section className="sec bluef on-blue end"><h2 className="d d2">Give an agent ten dollars</h2><div className="gate-go"><Link className="btn light" href="/app">Open account</Link></div></section>
