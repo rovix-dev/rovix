@@ -7,11 +7,12 @@ import { RovixAccountAbi as A, RovixProtocolAbi as P, RovixSettlementAbi as S } 
 import { NETWORKS, STOCKS } from '../src/lib/network';
 import { FACTORY, release } from '../src/server/release';
 
-const ADMIN = '0xbacd5bce1683bb6c0ef3771621f826f137c0487f' as Address, OPERATOR = '0x90c4761f5B05EE8D3563740fFe3d3e5FED5335dE' as Address, USDC = NETWORKS[8453].usdc!;
+// A made-up admin, so the rehearsal never lands on the contracts that are already live.
+const ADMIN = privateKeyToAccount(generatePrivateKey()).address, OPERATOR = '0x90c4761f5B05EE8D3563740fFe3d3e5FED5335dE' as Address, USDC = NETWORKS[8453].usdc!;
 const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']);
 const URLS = process.argv[2] ? [process.argv[2]] : ['https://mainnet.base.org', 'https://base-rpc.publicnode.com', 'https://base.drpc.org'];
 const r = release(USDC, ADMIN, OPERATOR), owner = privateKeyToAccount(generatePrivateKey()).address, agent = privateKeyToAccount(generatePrivateKey()), payee = privateKeyToAccount(generatePrivateKey()).address;
-console.log('protocol would be at', r.address, 'init code', (r.data.length - 66) / 2, 'bytes');
+console.log('rehearsing at', r.address, 'init code', (r.data.length - 66) / 2, 'bytes');
 
 type Call = { name: string; from: Address; to: Address; data: Hex; gas?: Hex };
 async function simulate(calls: Call[]) {
