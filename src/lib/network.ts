@@ -29,6 +29,13 @@ export function networkFor(id: string | undefined): Network {
   return n;
 }
 
+/**
+ * Where idle USDC is lent: the Gauntlet USDC Prime vault on Morpho, read from Base on 27 December
+ * 2026. It held $262 million, takes no fee, and needs seven days' notice for a riskier change.
+ * RovixEarn stands between it and us, at an address known in advance like the other contracts.
+ */
+export const EARN = { chain: 8453, open: false, vault: '0xeE8F4eC5672F09119b96Ab6fB59C27E1b7e44b61' as Address, address: '0x440a5416B1EC8dE2d15Ed9aB029C2a5C571cF63f' as Address };
+
 /** The ERC-8004 registries, at the addresses their authors publish. A local chain gets stand-ins. */
 export const REGISTRIES: Record<number, { identity: Address; reputation: Address } | undefined> = {
   8453: { identity: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', reputation: '0x8004BAa17C55a88189AE136b182e5fdA19dE9b63' },

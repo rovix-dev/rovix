@@ -15,15 +15,17 @@ export const PAYMENT_SELECT = `select p.*, a.name as agent_name, s.name as servi
   left join services s on s.id = p.service_id left join providers pr on pr.id = s.provider_id left join receipts r on r.payment_id = p.id`;
 
 /** AI use that has not reached the chain yet. It counts against today's limits until it does. */
-export const AI_WAITING = "coalesce((select sum(case when status = 'open' then held else price end) from ai_calls where agent_id = a.id and charge_id is null and status in ('open','done')), 0)";
+export const AI_WAITING = "coalesce((select sum(case when status = 'open' then held else price end) from ai_calls where agent_id = a.id and source = 'agent' and charge_id is null and status in ('open','done')), 0)";
+/** AI use paid from earnings never becomes a payment, so it is counted from the calls themselves. */
+export const aiFromEarnings = (since: string) => `coalesce((select sum(case when status = 'open' then held else price end) from ai_calls where agent_id = a.id and source = 'earnings' and status in ('open','done') and created_at >= ${since}), 0)`;
 
 export async function agentViews(account: string, id?: string) {
   const d = await db(), now = Math.floor(Date.now() / 1000);
   const rows = await d.query(
     `select a.*, coalesce((select array_agg(address order by address) from agent_payees where agent_id = a.id), '{}') as payees,
-      (coalesce((select sum(amount + fee) from payments where agent_id = a.id and status <> 'failed' and created_at >= to_timestamp($2)), 0) + ${AI_WAITING})::text as today,
-      (coalesce((select sum(amount + fee) from payments where agent_id = a.id and status <> 'failed' and created_at >= to_timestamp($3)), 0) + ${AI_WAITING})::text as month,
-      (coalesce((select sum(amount + fee - refunded) from payments where agent_id = a.id and status in ('settled','accepted','refunded')), 0) + ${AI_WAITING})::text as total,
+      (coalesce((select sum(amount + fee) from payments where agent_id = a.id and status <> 'failed' and created_at >= to_timestamp($2)), 0) + ${AI_WAITING} + ${aiFromEarnings('to_timestamp($2)')})::text as today,
+      (coalesce((select sum(amount + fee) from payments where agent_id = a.id and status <> 'failed' and created_at >= to_timestamp($3)), 0) + ${AI_WAITING} + ${aiFromEarnings('to_timestamp($3)')})::text as month,
+      (coalesce((select sum(amount + fee - refunded) from payments where agent_id = a.id and status in ('settled','accepted','refunded')), 0) + ${AI_WAITING} + ${aiFromEarnings("'-infinity'")})::text as total,
       (select count(*) from ai_calls where agent_id = a.id and status <> 'failed')::int as calls, (select max(created_at) from ai_calls where agent_id = a.id) as last_call, (select hint from agent_keys where agent_id = a.id and revoked_at is null order by created_at desc limit 1) as key_hint,
       (select count(*) from payments where agent_id = a.id and rail <> 'models')::int as payments, (select max(created_at) from payments where agent_id = a.id) as last_payment, (select number from identities where agent_id = a.id) as identity
      from agents a where a.account = $1 and ($4::text is null or a.id = $4) order by a.chain_id_num`, [account, windowStart(now, DAY), windowStart(now, MONTH), id ?? null]);

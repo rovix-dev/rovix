@@ -1,6 +1,6 @@
 import { db } from './db';
 import { closeLost } from './models';
-import { chargeModels, collectCredits, sealReceipts, sendStatements, settlePending } from './payments';
+import { chargeModels, collectCredits, sealReceipts, sendEarnings, sendStatements, settlePending } from './payments';
 import { reconcileAccount, reconcileReserve } from './reconcile';
 import { sync } from './sync';
 
@@ -12,6 +12,7 @@ export async function runJobs() {
   await step('settle', async () => { await settlePending(); return 'done'; });
   await step('collect', () => collectCredits());
   await step('models', async () => { await closeLost(); return chargeModels(); });
+  await step('earnings', () => sendEarnings());
   await step('receipts', () => sealReceipts());
   await step('statements', () => sendStatements());
   await step('reserve', async () => (await reconcileReserve())?.ok ?? null);

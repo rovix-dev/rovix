@@ -2,7 +2,7 @@ import { createPublicClient, defineChain, fallback, http, type Address, type Hex
 import { base, baseSepolia } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 import { RovixProtocolAbi } from '@contracts/abi';
-import { RELEASE } from '@/lib/network';
+import { EARN, RELEASE } from '@/lib/network';
 import { env } from './env';
 
 
@@ -43,14 +43,26 @@ export class NotDeployed extends Error { constructor() { super('The Rovix contra
 
 /** Puts the current contracts on chain if they are not there yet. They can only land at this one address, once. */
 async function deployRelease(address: Address) {
+  const { release } = await import('./release');
+  await land(address, () => release(env().network.usdc!, RELEASE.admin, operator().address), 13_000_000n);
+}
+let earnReady = false;
+/** The same for RovixEarn, which came later and stands on its own. */
+export async function deployEarn() {
+  const e = env().earn; if (!e || earnReady) return;
+  const { earnRelease } = await import('./release');
+  if (env().network.id === EARN.chain) await land(e.address, () => earnRelease(protocolAddress(), e.vault), 2_500_000n);
+  earnReady = true;
+}
+async function land(address: Address, make: () => { address: Address; data: Hex }, gas: bigint) {
   const live = async () => ((await pub().getCode({ address })) ?? '0x').length > 2;
   if (await live()) return;
-  const { release, FACTORY } = await import('./release'), { withLease } = await import('./db'), me = operator(), r = release(env().network.usdc!, RELEASE.admin, me.address);
-  if (r.address !== address) throw new Error(`These contracts would land at ${r.address}, not ${address}. Update RELEASE before shipping a change to them.`);
+  const { FACTORY } = await import('./release'), { withLease } = await import('./db'), me = operator(), r = make();
+  if (r.address !== address) throw new Error(`These contracts would land at ${r.address}, not ${address}. Update the address before shipping a change to them.`);
   await withLease('release', 90, async () => {
     if (await live()) return;
     const [nonce, fees] = await Promise.all([pub().getTransactionCount({ address: me.address, blockTag: 'pending' }), pub().estimateFeesPerGas()]);
-    const raw = await me.signTransaction({ chainId: chainOf().id, type: 'eip1559', to: FACTORY, data: r.data, gas: 13_000_000n, nonce, maxFeePerGas: fees.maxFeePerGas * 2n, maxPriorityFeePerGas: fees.maxPriorityFeePerGas });
+    const raw = await me.signTransaction({ chainId: chainOf().id, type: 'eip1559', to: FACTORY, data: r.data, gas, nonce, maxFeePerGas: fees.maxFeePerGas * 2n, maxPriorityFeePerGas: fees.maxPriorityFeePerGas });
     const hash = await pub().sendRawTransaction({ serializedTransaction: raw });
     console.log('deploying the contracts in', hash);
     await pub().waitForTransactionReceipt({ hash, timeout: 40_000 });
@@ -74,6 +86,6 @@ export function getContracts(): Promise<Contracts> {
 
 export const operator = () => { const k = env().operatorKey; if (!k) throw new NotDeployed(); return privateKeyToAccount(k); };
 export const receiptSigner = () => { const k = env().receiptKey; if (!k) throw new NotDeployed(); return privateKeyToAccount(k); };
-export const resetChain = () => { client = undefined; contracts = undefined; };
+export const resetChain = () => { client = undefined; contracts = undefined; earnReady = false; };
 export const lower = (a: string) => a.toLowerCase() as Address;
 export type { Hex };

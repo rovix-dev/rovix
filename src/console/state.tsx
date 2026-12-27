@@ -22,7 +22,7 @@ export interface Agent {
 }
 export interface Account { account: { address: Address; owner: Address; frozen: boolean; hold: string | null; reconciledAt: string | null }; feeBps: number; totals: Record<'funded' | 'withdrawn' | 'spent' | 'volume' | 'fees' | 'inAccount' | 'free' | 'withAgents' | 'reserved' | 'creditsFree' | 'creditsWithAgents', string> & { pending: number; activeAgents: number }; agents: Agent[] }
 type Stage = 'loading' | 'setup' | 'offline' | 'connect' | 'signin' | 'open' | 'ready';
-interface Boot { missing: { name: string; what: string }[]; protocol: Address | null; models: boolean; modelFeeBps: number | null; stocks: boolean; registry: Address | null; contracts: { usdc: Address | null }; me: Me | null; account: Account | null }
+interface Boot { missing: { name: string; what: string }[]; protocol: Address | null; models: boolean; modelFeeBps: number | null; stocks: boolean; registry: Address | null; earn: Address | null; contracts: { usdc: Address | null }; me: Me | null; account: Account | null }
 interface Me { wallet: Address; account: { address: Address } | null; provider: any }
 
 interface Ctx {

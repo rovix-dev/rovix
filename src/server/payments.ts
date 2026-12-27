@@ -1,5 +1,5 @@
 import { decodeErrorResult, encodeFunctionData, getAddress, hashTypedData, isAddress, keccak256, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
-import { RovixAccountAbi, RovixReserveAbi, RovixSettlementAbi } from '@contracts/abi';
+import { RovixAccountAbi, RovixEarnAbi, RovixReserveAbi, RovixSettlementAbi } from '@contracts/abi';
 import { merkleTree, paymentTypedData, receiptLeaf, refFor, stockPaymentTypedData, voucherTypedData } from '@rovix/sdk';
 import { DAY, MONTH, evaluate, windowStart, type PolicyState } from '@/lib/policy';
 import { feeFor, formatUsd } from '@/lib/money';
@@ -12,7 +12,8 @@ import { L, balances, post } from './ledger';
 import { issueReceipt } from './receipts';
 import { releaseHold, sync, syncTo } from './sync';
 import { budgetOf, offer } from './stocks';
-import { AI_WAITING } from './views';
+import { AI_WAITING, aiFromEarnings } from './views';
+import { chargeEarnings, releaseCharge } from './earn';
 import { postStatements, reputationAbi } from './identity';
 import { SITE } from '@/content/site';
 
@@ -44,7 +45,7 @@ export async function policyState(q: Query, agent: Row, rail: Rail, payee: strin
   const now = Math.floor(Date.now() / 1000), day = windowStart(now, DAY), month = windowStart(now, MONTH);
   const [acct] = await q('select frozen, hold from accounts where address = $1', [agent.account]);
   const [spent] = await q(
-    `select coalesce(sum(amount + fee) filter (where created_at >= to_timestamp($2)), 0)::text as today, coalesce(sum(amount + fee), 0)::text as month, (select ${AI_WAITING} from agents a where a.id = $1)::text as ai
+    `select coalesce(sum(amount + fee) filter (where created_at >= to_timestamp($2)), 0)::text as today, coalesce(sum(amount + fee), 0)::text as month, (select ${AI_WAITING} from agents a where a.id = $1)::text as ai, (select ${aiFromEarnings('to_timestamp($2)')} from agents a where a.id = $1)::text as earned_today, (select ${aiFromEarnings('to_timestamp($3)')} from agents a where a.id = $1)::text as earned_month
      from payments where agent_id = $1 and status <> 'failed' and created_at >= to_timestamp($3)`, [agent.id, day, month]);
   const [ok] = await q('select 1 from agent_payees where agent_id = $1 and address = $2', [agent.id, payee]);
   let allocated: bigint, reserved: bigint;
@@ -59,7 +60,7 @@ export async function policyState(q: Query, agent: Row, rail: Rail, payee: strin
   }
   return {
     status: agent.held && agent.status === 'active' ? 'suspended' : agent.status, frozen: acct.frozen, hold: acct.hold, signatureValid: true, allocated, reserved,
-    perPayment: agent.per_payment, daily: agent.daily, monthly: agent.monthly, spentToday: BigInt(spent.today) + BigInt(spent.ai), spentThisMonth: BigInt(spent.month) + BigInt(spent.ai),
+    perPayment: agent.per_payment, daily: agent.daily, monthly: agent.monthly, spentToday: BigInt(spent.today) + BigInt(spent.ai) + BigInt(spent.earned_today), spentThisMonth: BigInt(spent.month) + BigInt(spent.ai) + BigInt(spent.earned_month),
     approvedPayeesOnly: agent.approved_only, payeeApproved: !!ok, categories: agent.categories,
   };
 }
@@ -297,6 +298,7 @@ async function finishSent() {
       // Every payment inside has a deadline of at most an hour. Past that, it cannot settle.
       if (t.age > 3900) {
         await d.query("update settlement_txs set status = 'dropped' where hash = $1", [t.hash]);
+        if (t.kind === 'earn') await releaseCharge(d.query, t.payload.refs);
         if (t.kind === 'statement') await d.query('update statements set sent_at = null, tries = tries + 1 where id = $1', [t.payload.statement]);
         for (const id of t.payload.payments ?? []) await fail(id, 'payment_expired', REASONS.PaymentExpired);
       }
@@ -315,6 +317,7 @@ async function finishSent() {
         await fail(p.id, why.code, why.message);
       }
     }
+    if (t.kind === 'earn' && r.status !== 'success') await releaseCharge(d.query, t.payload.refs);
     if (t.kind === 'statement') await d.query(`update statements set ${r.status === 'success' ? 'tx_hash = $2' : 'sent_at = null, tries = tries + 1'} where id = $1`, r.status === 'success' ? [t.payload.statement, t.hash] : [t.payload.statement]);
     await d.query("update settlement_txs set status = 'mined' where hash = $1", [t.hash]);
   }
@@ -355,14 +358,14 @@ export async function chargeModels(everything = false): Promise<number> {
   return (await withLease('settle', 60, async () => {
     await finishSent();
     const d = await db(), c = await getContracts(), due = await d.query(
-      `select a.* from agents a join lateral (select sum(price) as owed, min(created_at) as since from ai_calls where agent_id = a.id and charge_id is null and status = 'done' and price > 0) x on true
+      `select a.* from agents a join lateral (select sum(price) as owed, min(created_at) as since from ai_calls where agent_id = a.id and source = 'agent' and charge_id is null and status = 'done' and price > 0) x on true
        where a.status = 'active' and (x.owed >= 1000000 or ($1 and x.owed > 0) or (x.owed >= 10000 and x.since < now() - interval '1 hour') or x.since < now() - interval '1 day')
        and not exists (select 1 from payments where agent_id = a.id and rail = 'models' and status in ('authorized','submitted')) order by x.since limit ${BATCH}`, [everything]);
     const items: { account: Address; agentId: bigint; amount: bigint; nonce: bigint }[] = [], ids: string[] = [];
     for (const a of due) {
       const made = await d.tx(async (q) => {
         const [g] = await q('select * from agents where id = $1 for update', [a.id]), have = (await balances(q, [L.ai(g.id)])).get(L.ai(g.id))!;
-        const calls = await q("select id, price from ai_calls where agent_id = $1 and charge_id is null and status = 'done' and price > 0 order by created_at, id limit 5000", [g.id]);
+        const calls = await q("select id, price from ai_calls where agent_id = $1 and source = 'agent' and charge_id is null and status = 'done' and price > 0 order by created_at, id limit 5000", [g.id]);
         // The owner took this money back before it could be charged. That is their right, and our loss.
         if (!have) { await q("update ai_calls set status = 'written_off' where id = any($1)", [calls.map((x) => x.id)]); return null; }
         const most = have < g.per_payment ? have : g.per_payment, taken: string[] = []; let amount = 0n;
@@ -411,6 +414,17 @@ export async function anchorReceipts(minimum = 1): Promise<number> {
     await send('receipts', RovixSettlementAbi, 'commitReceipts', [root, BigInt(rows.length)], 200_000n, { batch: onChain, count: rows.length, root }, async () => {});
     await finishSent();
     return rows.length;
+  })) ?? 0;
+}
+
+/** AI that earnings paid for, charged to them. The contract refuses anything beyond what was earned. */
+export async function sendEarnings(everything = false): Promise<number> {
+  return (await withLease('settle', 60, async () => {
+    await finishSent();
+    if (await stillSending('earn')) return 0;
+    const n = await chargeEarnings(everything, (to, args, refs, gas) => send('earn', RovixEarnAbi, 'charge', args, gas, { refs }, async () => {}, to));
+    if (n) await finishSent();
+    return n;
   })) ?? 0;
 }
 

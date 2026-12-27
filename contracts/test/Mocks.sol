@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
+import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
@@ -254,5 +256,29 @@ contract TestReputation {
         bytes32 hash
     ) private {
         emit NewFeedback(agentId, msg.sender, ++given[agentId], value, decimals, tag1, tag1, tag2, "", uri, hash);
+    }
+}
+
+/// @dev A lending vault that earns when someone sends it USDC and loses when told to.
+contract TestVault is ERC4626 {
+    bool public dry;
+
+    constructor(IERC20 usdc_) ERC20("Test Vault", "tvUSDC") ERC4626(usdc_) {}
+
+    function _decimalsOffset() internal pure override returns (uint8) {
+        return 12;
+    }
+
+    function lose(uint256 amount) external {
+        SafeERC20.safeTransfer(IERC20(asset()), address(0xdead), amount);
+    }
+
+    function setDry(bool dry_) external {
+        dry = dry_;
+    }
+
+    function _withdraw(address caller, address to, address owner, uint256 assets, uint256 shares) internal override {
+        require(!dry, "no liquidity");
+        super._withdraw(caller, to, owner, assets, shares);
     }
 }

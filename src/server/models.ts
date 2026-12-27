@@ -6,6 +6,7 @@ import { env } from './env';
 import { ApiError } from './errors';
 import { feeBpsFor, standardFeeBps } from './fees';
 import { L, balance, post } from './ledger';
+import { earnedFor, earningsLeft } from './earn';
 import { policyState } from './payments';
 import { issueCallReceipt } from './receipts';
 import { audit, rateLimit, sha256 } from './auth';
@@ -91,22 +92,29 @@ async function open(agentId: string, asked: string, body: any): Promise<Open> {
   const model = asked === AUTO ? choose(all, ask) : all.find((m) => m.id === asked);
   if (!model) throw asked === AUTO ? new ApiError(400, 'no_model_fits', 'No model on offer can take this request. It may be too long, or need something none of them do.') : new ApiError(404, 'model_not_found', `There is no model called "${asked}". See /v1/models, or use ${AUTO}.`);
   if (!fits(model, { ...ask, outputTokens: 1 })) throw new ApiError(400, 'model_cannot', `${model.id} cannot take this request. It may be too long for it, or need tools, images or files it does not handle.`);
-  const [{ account }] = await d.query('select account from agents where id = $1', [agentId]), bps = await feeFor(d.query, account); // Reads the chain, so it stays outside the lock.
+  const [{ account }] = await d.query('select account from agents where id = $1', [agentId]), [bps, earned] = await Promise.all([feeFor(d.query, account), earnedFor(d.query, account)]); // Both read the chain, so they stay outside the lock.
   return d.tx(async (q) => {
     const [agent] = await q('select * from agents where id = $1 for update', [agentId]), state = await policyState(q, agent, 'account', '');
     if (!agent.models) throw new ApiError(403, 'models_not_allowed', 'The owner has not let this agent use AI models.');
     const least = (...v: bigint[]) => v.reduce((x, y) => (x < y ? x : y)), left = (x: bigint, y: bigint) => (x > y ? x - y : 0n);
-    const room = least(state.allocated, state.perPayment, left(state.daily, state.spentToday), left(state.monthly, state.spentThisMonth));
     const wanted = Number(body.max_completion_tokens ?? body.max_tokens) || 0, cost = (out: number) => charge(costOf(model, ask.inputTokens, out), bps);
-    let max = Math.min(wanted || 16_384, model.maxOutput, Math.max(1, model.context - ask.inputTokens));
-    // Long answers are cut to what the agent can still afford, rather than refused.
-    if (cost(max) > room && model.output > 0) { const spare = Number(room) / 1e6 / (1 + bps / 10_000) - ask.inputTokens * model.input; max = Math.floor(spare / model.output); }
-    const enough = max >= Math.min(wanted || 256, 256), amount = enough ? cost(max) : cost(Math.min(wanted || 256, 256));
-    const decision = evaluate({ ...state, approvedPayeesOnly: false }, { category: 'models', amount, fee: 0n });
+    const size = (money: bigint) => {
+      const room = least(money, state.perPayment, left(state.daily, state.spentToday), left(state.monthly, state.spentThisMonth));
+      let max = Math.min(wanted || 16_384, model.maxOutput, Math.max(1, model.context - ask.inputTokens)), cut = false;
+      // Long answers are cut to what the agent can still afford, rather than refused.
+      if (cost(max) > room && model.output > 0) { const spare = Number(room) / 1e6 / (1 + bps / 10_000) - ask.inputTokens * model.input; max = Math.floor(spare / model.output); cut = true; }
+      const enough = max >= Math.min(wanted || 256, 256);
+      return { max, enough, cut, amount: enough ? cost(max) : cost(Math.min(wanted || 256, 256)) };
+    };
+    // One call at a time per account decides what earnings are left. They pay when they cover the whole answer, or when the agent has nothing else.
+    if (earned) await q('select pg_advisory_xact_lock(hashtext($1))', [`earnings:${account}`]);
+    const spare = await earningsLeft(q, account, earned), own = size(state.allocated), lent = spare ? size(spare) : null, useLent = !!lent?.enough && (!lent.cut || !own.enough);
+    const { max, amount } = useLent ? lent! : own;
+    const decision = evaluate({ ...state, ...(useLent ? { allocated: spare, reserved: 0n } : {}), approvedPayeesOnly: false }, { category: 'models', amount, fee: 0n });
     if (!decision.ok) throw new ApiError(decision.check === 'funds' ? 402 : 403, decision.code, decision.message, { check: decision.check });
     const id = newId('cal');
-    await q('insert into ai_calls (id, account, agent_id, asked, model, held) values ($1,$2,$3,$4,$5,$6)', [id, agent.account, agent.id, asked, model.id, amount]);
-    await post(q, { type: 'ai_hold', account: agent.account, agentId: agent.id, paymentId: id, moves: [[L.agent(agent.id), L.held(agent.id), amount]] });
+    await q('insert into ai_calls (id, account, agent_id, asked, model, held, source) values ($1,$2,$3,$4,$5,$6,$7)', [id, agent.account, agent.id, asked, model.id, amount, useLent ? 'earnings' : 'agent']);
+    if (!useLent) await post(q, { type: 'ai_hold', account: agent.account, agentId: agent.id, paymentId: id, moves: [[L.agent(agent.id), L.held(agent.id), amount]] });
     return { id, model, bps, maxTokens: max, held: amount, inputTokens: ask.inputTokens };
   });
 }
@@ -116,9 +124,9 @@ export async function finish(id: string, usage: { input: number; output: number;
   await (await db()).tx(async (q) => {
     const [c] = await q("select * from ai_calls where id = $1 and status = 'open' for update", [id]); if (!c) return;
     await q('select id from agents where id = $1 for update', [c.agent_id]);
-    const stillHeld = await balance(q, L.held(c.agent_id)), hold = c.held < stillHeld ? c.held : stillHeld, full = usage ? charge(usage.usd, usage.bps) : 0n, price = full < hold ? full : hold;
+    const lent = c.source === 'earnings', stillHeld = lent ? c.held : await balance(q, L.held(c.agent_id)), hold = c.held < stillHeld ? c.held : stillHeld, full = usage ? charge(usage.usd, usage.bps) : 0n, price = full < hold ? full : hold;
     await q('update ai_calls set status = $2, input_tokens = $3, output_tokens = $4, price = $5, fee = $6, held = 0, finished_at = now() where id = $1', [id, usage ? 'done' : 'failed', usage?.input ?? 0, usage?.output ?? 0, price, usage && price > micro(usage.usd) ? price - micro(usage.usd) : 0n]);
-    await post(q, { type: 'ai_usage', account: c.account, agentId: c.agent_id, paymentId: id, memo: c.model, moves: [[L.held(c.agent_id), L.ai(c.agent_id), price], [L.held(c.agent_id), L.agent(c.agent_id), hold - price]] });
+    if (!lent) await post(q, { type: 'ai_usage', account: c.account, agentId: c.agent_id, paymentId: id, memo: c.model, moves: [[L.held(c.agent_id), L.ai(c.agent_id), price], [L.held(c.agent_id), L.agent(c.agent_id), hold - price]] });
     if (usage && price > 0n) await issueCallReceipt(q, id);
   });
 }
@@ -171,4 +179,4 @@ export async function closeLost() {
   return rows.length;
 }
 
-export const callView = (c: Row) => ({ id: c.id, agentId: c.agent_id, agentName: c.agent_name, asked: c.asked, model: c.model, inputTokens: c.input_tokens, outputTokens: c.output_tokens, price: c.price, status: c.status, receiptId: c.receipt_id ?? null, createdAt: c.created_at });
+export const callView = (c: Row) => ({ id: c.id, agentId: c.agent_id, agentName: c.agent_name, asked: c.asked, model: c.model, inputTokens: c.input_tokens, outputTokens: c.output_tokens, price: c.price, status: c.status, fromEarnings: c.source === 'earnings', receiptId: c.receipt_id ?? null, createdAt: c.created_at });

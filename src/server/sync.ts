@@ -1,5 +1,5 @@
 import { decodeEventLog, encodeEventTopics, numberToHex, pad, parseAbi, type Address, type Hex } from 'viem';
-import { RovixAccountAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi } from '@contracts/abi';
+import { RovixAccountAbi, RovixEarnAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi } from '@contracts/abi';
 import { db, newId, withLease, type Query } from './db';
 import { env } from './env';
 import { ApiError } from './errors';
@@ -16,7 +16,7 @@ const erc20 = parseAbi(['event Transfer(address indexed from, address indexed to
 const TRANSFER = encodeEventTopics({ abi: erc20, eventName: 'Transfer' })[0] as Hex;
 
 interface RawLog { address: Address; topics: [Hex, ...Hex[]]; data: Hex; blockNumber: Hex; logIndex: Hex; transactionHash: Hex; removed?: boolean }
-interface Ev { name: string; args: any; address: Address; block: bigint; index: number; tx: Hex; source: 'protocol' | 'account' | 'reserve' | 'revenue' | 'usdc'; raw: RawLog }
+interface Ev { name: string; args: any; address: Address; block: bigint; index: number; tx: Hex; source: 'protocol' | 'account' | 'reserve' | 'revenue' | 'usdc' | 'earn'; raw: RawLog }
 
 const topic = (a: string) => pad(a as Hex, { size: 32 });
 const chunk = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
@@ -139,6 +139,7 @@ export async function syncTo(block: bigint, timeoutMs = 20_000): Promise<SyncRes
 async function collect(c: Contracts, protocol: Address, src: Source, from: bigint, to: bigint): Promise<Ev[]> {
   const known = (await (await db()).query('select address from accounts')).map((r) => r.address as Address);
   const source = new Map<string, [any, Ev['source']]>([[lower(protocol), [RovixProtocolAbi, 'protocol']], [lower(c.reserve), [RovixReserveAbi, 'reserve']], [lower(c.revenue), [RovixRevenueAbi, 'revenue']]]);
+  const earn = env().earn; if (earn) source.set(lower(earn.address), [RovixEarnAbi, 'earn']);
   const out: Ev[] = [];
   const add = (ls: RawLog[]) => { for (const l of ls) { const [abi, kind] = source.get(lower(l.address)) ?? [RovixAccountAbi, 'account' as const], e = decode(abi, l, kind); if (e) out.push(e); } };
   const deposits = async (accounts: Address[]) => { for (const l of await logs(src, from, to, c.usdc, [TRANSFER, null, accounts.map(topic)])) { const e = decode(erc20, l, 'usdc'); if (e) out.push(e); } };
@@ -187,6 +188,21 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
     const added: bigint = paid ? BigInt(a.value) - BigInt(paid.args.amount) - BigInt(paid.args.fee) : a.value;
     if (added > 0n) await post(q, { type: 'deposit', account, txHash: tx, memo: from, moves: [[L.vault(account), L.free(account), added]] });
     touched.add(account);
+    return;
+  }
+
+  if (e.source === 'earn') {
+    const owner = lower(a.owner), [acct] = await q('select address from accounts where owner = $1', [owner]);
+    const upsert = (deposited: bigint | null, ai: boolean | null) => q('insert into earn_positions (owner, deposited, ai) values ($1, greatest(coalesce($2::bigint, 0), 0), coalesce($3::boolean, true)) on conflict (owner) do update set deposited = greatest(earn_positions.deposited + coalesce($2::bigint, 0), 0), ai = coalesce($3::boolean, earn_positions.ai), updated_at = now()', [owner, deposited, ai]);
+    if (e.name === 'Deposited') await upsert(a.amount, null);
+    if (e.name === 'Withdrawn') await upsert(-BigInt(a.amount), null);
+    if (e.name === 'SharesTaken') await q('update earn_positions set deposited = 0, updated_at = now() where owner = $1', [owner]);
+    if (e.name === 'AiSet') await upsert(null, a.allowed);
+    if (e.name === 'EarningsCharged') {
+      await q('update ai_calls set settled_tx = $2 where charge_ref = $1', [a.ref, tx]);
+      await post(q, { type: 'ai_charge', account: acct?.address ?? null, txHash: tx, memo: 'earnings', moves: [[L.revenue, L.incomeModels, a.amount]] });
+    }
+    if (acct) touched.add(acct.address);
     return;
   }
 

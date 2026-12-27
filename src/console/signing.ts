@@ -25,14 +25,14 @@ export async function sendTx(p: Provider, account: Address, { patient, ...tx }: 
   // Just after money arrives, a node can still be a block or two behind.
   for (let i = 0; ; i++) {
     try { await chainReader().simulateContract({ account, ...tx } as any); break; }
-    catch (e) { if (!patient || i === 6 || !/NotEnoughUnallocated/.test(String((e as Error)?.message))) throw e; await new Promise((r) => setTimeout(r, 900)); }
+    catch (e) { if (!patient || i === 6 || !/NotEnoughUnallocated|allowance/i.test(String((e as Error)?.message))) throw e; await new Promise((r) => setTimeout(r, 900)); }
   }
   return signerFor(p, account).writeContract(tx as any);
 }
 
 const WORDS: Record<string, string> = {
   NotOwner: 'Only the wallet that owns this account can do that. Switch wallets and try again.', NotEnoughUnallocated: 'There is not enough free money in the account. Add USDC, or lower another agent\u2019s share.', NotEnoughCredits: 'There are not enough free credits for that.',
-  SignerInUse: 'That key was already used by an agent in this account. Use a new one.', AgentIsDisabled: 'This agent is closed for good.', ReleaseNotReady: 'These credits are still in their 24-hour notice period.', NothingToRelease: 'There are no credits waiting to come back.', OverAllocation: 'That is more than the agent has.', ZeroAddress: 'Enter a real address.', ZeroAmount: 'Enter an amount above zero.', NonceAlreadyUsed: 'That payment already settled.',
+  SignerInUse: 'That key was already used by an agent in this account. Use a new one.', AgentIsDisabled: 'This agent is closed for good.', ReleaseNotReady: 'These credits are still in their 24-hour notice period.', NothingToRelease: 'There are no credits waiting to come back.', OverAllocation: 'That is more than the agent has.', ZeroAddress: 'Enter a real address.', ZeroAmount: 'Enter an amount above zero.', MoreThanYouHave: 'That is more than you have there.', NonceAlreadyUsed: 'That payment already settled.',
 };
 export function explain(e: unknown): string {
   if (e instanceof BaseError) {

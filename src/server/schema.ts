@@ -177,4 +177,11 @@ export const MIGRATIONS: string[] = [
     id text primary key, agent_id text not null references identities(agent_id), day date not null, body text not null, hash text not null, receipts int not null, sent_at timestamptz, tries int not null default 0, tx_hash text, created_at timestamptz not null default now(), unique (agent_id, day)
   );
   `,
+  /* 4 */ `
+  -- Money lent out through RovixEarn, mirrored from its events, and AI calls paid from what it earned.
+  create table earn_positions (owner text primary key, deposited bigint not null default 0, ai boolean not null default true, updated_at timestamptz not null default now());
+  alter table ai_calls add column source text not null default 'agent' check (source in ('agent','earnings')), add column charge_ref text, add column settled_tx text;
+  create index on ai_calls (account) where source = 'earnings' and settled_tx is null;
+  create index on ai_calls (charge_ref) where charge_ref is not null;
+  `,
 ];

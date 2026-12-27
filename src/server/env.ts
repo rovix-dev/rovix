@@ -1,5 +1,5 @@
 import { isAddress, isHex, type Address, type Hex } from 'viem';
-import { REGISTRIES, RELEASE, networkFor, type Network } from '@/lib/network';
+import { EARN, REGISTRIES, RELEASE, networkFor, type Network } from '@/lib/network';
 
 /** Everything read from the environment, checked once. Secrets never leave this module's callers. */
 export interface Env {
@@ -17,6 +17,8 @@ export interface Env {
   token: { address: Address; tiers: { min: bigint; bps: number }[] } | null;
   /** The ERC-8004 registries, where this network has them. */
   registries: { identity: Address; reputation: Address } | null;
+  /** Where idle USDC can earn, once it is open. */
+  earn: { address: Address; vault: Address } | null;
   /** Where AI calls go. Any OpenAI-compatible service whose model list carries prices. */
   models: { url: string; key: string; feeBps: number; auto: string[] } | null;
 }
@@ -69,6 +71,7 @@ export function env(): Env {
     minPayment: BigInt(process.env.ROVIX_MIN_PAYMENT ?? 50_000),
     token: token && tiers.length ? { address: token, tiers } : null,
     models: provider(),
+    earn: network.id === EARN.chain ? (EARN.open ? { address: EARN.address, vault: EARN.vault } : null) : addr('ROVIX_LOCAL_EARN') ? { address: addr('ROVIX_LOCAL_EARN')!, vault: addr('ROVIX_LOCAL_VAULT')! } : null,
     registries: REGISTRIES[network.id] ?? (addr('ROVIX_LOCAL_IDENTITY') ? { identity: addr('ROVIX_LOCAL_IDENTITY')!, reputation: addr('ROVIX_LOCAL_REPUTATION')! } : null),
   });
 }

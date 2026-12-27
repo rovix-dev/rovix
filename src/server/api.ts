@@ -15,6 +15,7 @@ import { requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
 import { link, publicAgent, registration, statement } from './identity';
+import { earnView } from './earn';
 import { approve, connections, describe, disconnect } from './oauth';
 import { reconcileAccount, reconcileReserve } from './reconcile';
 import { eventsReadable, sync, syncTo } from './sync';
@@ -124,7 +125,7 @@ const me = async (dev: Row) => {
 on('GET', '/me', 'session', (c) => me(c.dev!));
 /** Everything the console needs to open, in one answer, from our own records only, so it never waits for the network. Being signed out is an answer, not an error. */
 on('GET', '/session', 'public', async (c) => {
-  const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, models: !!env().models, modelFeeBps: env().models?.feeBps ?? null, stocks: stocksOffered(c.req.headers.get('x-vercel-ip-country')), registry: env().registries?.identity ?? null, contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
+  const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, models: !!env().models, modelFeeBps: env().models?.feeBps ?? null, stocks: stocksOffered(c.req.headers.get('x-vercel-ip-country')), registry: env().registries?.identity ?? null, earn: env().earn?.address ?? null, contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
   if (missing.length) return base;
   const dev = await sessionDeveloper(cookie(c.req)); if (!dev) return base;
   const who = await me(dev);
@@ -282,6 +283,8 @@ on('GET', '/ai/calls', 'read', async (c) => {
   return { calls: rows.map(callView) };
 });
 on('GET', '/stocks', 'read', async (c) => { requireOffered(c.req.headers.get('x-vercel-ip-country')); return stocksOverview((await accountOf(c.dev!)).address); });
+
+on('GET', '/earn', 'read', async (c) => { const a = await accountOf(c.dev!); return earnView(a.address, a.owner); });
 
 /** The public record. Totals and seals, and the latest receipts without saying whose they are. */
 let record: { at: number; value: unknown } | undefined;
