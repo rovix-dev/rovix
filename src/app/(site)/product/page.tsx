@@ -4,7 +4,7 @@ import { EARN_ON, MODELS_ON } from '@/content/live';
 
 export const metadata: Metadata = { title: 'Product', description: 'One balance for AI agents on Base: AI models, payments, stocks and a public record.' };
 const FACTS: [string, string, string, string][] = [
-  ['One balance', MODELS_ON ? 'One key for every AI model, and one pot of USDC for everything else your agent buys.' : 'One pot of USDC for everything your agent buys. One key for every AI model opens soon.', '/docs/models', 'About models'],
+  ['One balance', MODELS_ON ? 'One key for over 200 open AI models, and one pot of USDC for everything else your agent buys.' : 'One pot of USDC for everything your agent buys. One key for over 200 open AI models comes next.', '/docs/models', 'About models'],
   ['Limits only you can change', 'Set how much each agent can spend, and who it can pay. The contract on Base enforces it.', '/docs/spending-controls', 'About limits'],
   ['Holdings that pay their way', 'An agent can settle a bill from a stock you hold. Just enough is sold, in the same transaction.', '/docs/stocks', 'About stocks'],
   ['A record on Base', 'Every AI call and payment gets a signed receipt, sealed on Base every hour.', '/analytics', 'See the record'],

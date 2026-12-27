@@ -101,7 +101,7 @@ A settlement transaction is signed and stored before it is sent, so a crash at a
 | API, SDK, MCP server, console, documentation | Working |
 | Paying from 13 tokenized stocks | Working. Rehearsed on Base against every real pool and feed |
 | Hourly seals and the public record | Working |
-| AI models and `rovix/auto` | Built and tested against a stand-in. Needs `ROVIX_MODELS_URL` and `ROVIX_MODELS_KEY` from a service whose terms allow resale |
+| AI models and `rovix/auto` | Built and tested against a stand-in. Opens with `ROVIX_MODELS_KEY` from Featherless (`lib/featherless.ts`), whose pay-as-you-go plan allows resale |
 | Holder fee tiers | Tested. Needs a token and thresholds |
 | Buyback and burn | Contract tested with a stand-in router. Needs a token and a market |
 | Token and NVDAc liquidity manager | Planned. Its 20% share waits in `RovixRevenue` |

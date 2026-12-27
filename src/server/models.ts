@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { evaluate } from '@/lib/policy';
+import { FEATHERLESS, listModels } from '@/lib/featherless';
 import { choose, costOf, fits, read, type ModelInfo } from '@/lib/router';
 import { db, newId, type Query, type Row } from './db';
 import { env } from './env';
@@ -12,7 +13,7 @@ import { issueCallReceipt } from './receipts';
 import { audit, rateLimit, sha256 } from './auth';
 
 /**
- * One key for every model, paid from the same balance and inside the same limits as every
+ * One key for over 200 open models, paid from the same balance and inside the same limits as every
  * other payment. The cost of a call is held before it is made and settled to what it really
  * was afterwards. Prompts and answers pass through and are never stored.
  */
@@ -22,7 +23,9 @@ const notReady = () => new ApiError(503, 'models_not_ready', 'AI models are not 
 // ------------------------------------------------------------------ what is on offer
 
 let list: { at: number; models: ModelInfo[] } | undefined, asking: Promise<ModelInfo[]> | undefined;
-export const forgetModels = () => { list = undefined; asking = undefined; };
+export const forgetModels = () => { list = undefined; asking = undefined; keyWorks = null; };
+/** Whether the service knew our key when it was last asked. Null where it does not say. */
+let keyWorks: boolean | null = null;
 
 const price = (...v: unknown[]) => { for (const x of v) { const n = typeof x === 'string' || typeof x === 'number' ? Number(x) : NaN; if (Number.isFinite(n) && n >= 0) return n; } return null; };
 
@@ -44,13 +47,16 @@ export async function models(): Promise<ModelInfo[]> {
   const m = env().models; if (!m) throw notReady();
   if (list && Date.now() - list.at < 600_000) return list.models;
   asking ??= (async () => {
-    const r = await fetch(`${m.url}/models`, { headers: { authorization: `Bearer ${m.key}` }, signal: AbortSignal.timeout(15_000), cache: 'no-store' }), found = r.ok ? parseModels(await r.json(), m.auto) : [];
-    if (!found.length) throw new Error(`the model list came back empty (${r.status})`);
+    let found: ModelInfo[], how = '';
+    if (m.url === FEATHERLESS) { const l = await listModels(m.url, m.key); keyWorks = l.keyWorks; found = parseModels(l, m.auto); }
+    else { const r = await fetch(`${m.url}/models`, { headers: { authorization: `Bearer ${m.key}` }, signal: AbortSignal.timeout(15_000), cache: 'no-store' }); found = r.ok ? parseModels(await r.json(), m.auto) : []; how = ` (${r.status})`; }
+    if (!found.length) throw new Error(`the model list came back empty${how}`);
     list = { at: Date.now(), models: found }; return found;
   })().finally(() => { asking = undefined; });
   // A list from earlier today beats none.
   return asking.catch((e) => { if (list) return list.models; console.error('models:', (e as Error).message); throw new ApiError(503, 'models_unavailable', 'The model service is not answering. Try again in a moment.'); });
 }
+export const modelKeyWorks = () => keyWorks;
 export const modelsReady = async () => (env().models ? (await models().then((m) => m.length, () => 0)) : 0);
 
 // ------------------------------------------------------------------ keys
@@ -87,11 +93,12 @@ async function feeFor(q: Query, account: string) {
 interface Open { id: string; model: ModelInfo; bps: number; maxTokens: number; held: bigint; inputTokens: number }
 
 /** Checks every rule and holds the most this call could cost, all with the agent locked. */
-async function open(agentId: string, asked: string, body: any): Promise<Open> {
+async function open(agentId: string, asked: string, body: any, busy: string[] = []): Promise<Open> {
   const all = await models(), ask = read(body), d = await db();
-  const model = asked === AUTO ? choose(all, ask) : all.find((m) => m.id === asked);
+  const model = asked === AUTO ? choose(all.filter((x) => !busy.includes(x.id)), ask) : all.find((m) => m.id === asked);
   if (!model) throw asked === AUTO ? new ApiError(400, 'no_model_fits', 'No model on offer can take this request. It may be too long, or need something none of them do.') : new ApiError(404, 'model_not_found', `There is no model called "${asked}". See /v1/models, or use ${AUTO}.`);
-  if (!fits(model, { ...ask, outputTokens: 1 })) throw new ApiError(400, 'model_cannot', `${model.id} cannot take this request. It may be too long for it, or need tools, images or files it does not handle.`);
+  // Asked for by name, tools and JSON are left to the model. If it cannot, it says so and the call is free.
+  if (!fits(model, { ...ask, outputTokens: 1, needs: asked === AUTO ? ask.needs : { ...ask.needs, tools: false, json: false } })) throw new ApiError(400, 'model_cannot', `${model.id} cannot take this request. It may be too long for it, or hold images or files it does not handle.`);
   const [{ account }] = await d.query('select account from agents where id = $1', [agentId]), [bps, earned] = await Promise.all([feeFor(d.query, account), earnedFor(d.query, account)]); // Both read the chain, so they stay outside the lock.
   return d.tx(async (q) => {
     const [agent] = await q('select * from agents where id = $1 for update', [agentId]), state = await policyState(q, agent, 'account', '');
@@ -140,18 +147,24 @@ export async function chat(agent: Row, body: any): Promise<Response> {
   const m = env().models; if (!m) throw notReady();
   if (!body || typeof body !== 'object' || !Array.isArray(body.messages) || !body.messages.length) throw new ApiError(400, 'invalid_request', 'Send a list of messages.');
   if (Number(body.n ?? 1) !== 1) throw new ApiError(400, 'invalid_request', 'Ask for one answer at a time. Leave n out.');
-  const asked = typeof body.model === 'string' && body.model ? body.model : AUTO, o = await open(agent.id, asked === 'auto' ? AUTO : asked, body), stop = new AbortController();
+  const name = typeof body.model === 'string' && body.model ? body.model : AUTO, asked = name === 'auto' ? AUTO : name, stop = new AbortController(), busy: string[] = [];
   const { max_tokens, max_completion_tokens, models: _m, route: _r, provider: _p, user: _u, ...rest } = body; void max_tokens; void max_completion_tokens;
-  let up: Response;
-  try {
-    up = await fetch(`${m.url}/chat/completions`, { method: 'POST', signal: stop.signal, headers: { authorization: `Bearer ${m.key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ ...rest, model: o.model.id, max_tokens: o.maxTokens, user: sha256(agent.id).slice(0, 32), ...(body.stream ? { stream_options: { include_usage: true } } : {}), usage: { include: true } }) });
-  } catch (e) { await finish(o.id, null); console.error('model service:', (e as Error).message); throw new ApiError(502, 'models_unavailable', 'The model service is not answering. You were not charged.'); }
-  if (!up.ok || !up.body) {
+  let o: Open, up: Response;
+  for (;;) {
+    try { o = await open(agent.id, asked, body, busy); } catch (e) { if (busy.length && e instanceof ApiError && e.code === 'no_model_fits') throw new ApiError(503, 'models_busy', 'Every model that fits is busy. Try again in a moment. You were not charged.'); throw e; }
+    let answer: Response | undefined;
+    try {
+      answer = await fetch(`${m.url}/chat/completions`, { method: 'POST', signal: stop.signal, headers: { authorization: `Bearer ${m.key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ ...rest, model: o.model.id, max_tokens: o.maxTokens, user: sha256(agent.id).slice(0, 32), ...(body.stream ? { stream_options: { include_usage: true } } : {}), ...(m.url === FEATHERLESS ? {} : { usage: { include: true } }) }) });
+    } catch (e) { console.error('model service:', (e as Error).message); }
+    if (answer?.ok && answer.body) { up = answer; break; }
     await finish(o.id, null);
-    const said = await up.json().catch(() => null), theirs = up.status >= 500 || [401, 402, 403].includes(up.status);
-    if (theirs) console.error('model service answered', up.status, JSON.stringify(said)?.slice(0, 300));
-    throw new ApiError(theirs ? 502 : up.status, theirs ? 'models_unavailable' : 'model_refused', theirs ? 'The model service could not take this. You were not charged.' : String(said?.error?.message ?? 'The model refused this request.').slice(0, 300));
+    const status = answer?.status ?? 502, said = await answer?.json().catch(() => null), full = status === 429 || status === 503, theirs = status >= 500 || [401, 402, 403].includes(status);
+    if (theirs || full) console.error('model service answered', status, 'for', o.model.id, JSON.stringify(said)?.slice(0, 300));
+    // Busy or down is about one model. rovix/auto was asked for any, so it takes the next one.
+    if (asked === AUTO && (full || status >= 500) && busy.push(o.model.id) < 3) continue;
+    if (full) throw new ApiError(status, 'models_busy', `${o.model.id} is busy. Try again in a moment, or use ${AUTO}. You were not charged.`);
+    throw new ApiError(theirs ? 502 : status, theirs ? 'models_unavailable' : 'model_refused', theirs ? 'The model service could not take this. You were not charged.' : String(said?.error?.message ?? said?.message ?? 'The model refused this request.').slice(0, 300));
   }
   const headers = { 'x-rovix-model': o.model.id, 'x-rovix-call': o.id, 'cache-control': 'no-store' };
   if (!body.stream) {
@@ -163,7 +176,7 @@ export async function chat(agent: Row, body: any): Promise<Response> {
   }
   // Passed on as it arrives. The last piece carries the usage, and the price is settled when it ends, however it ends.
   let seen = 0, usage: any = null, rest_ = '', settled: Promise<void> | undefined;
-  const end = () => (settled ??= finish(o.id, seen || usage ? counted(o, usage, seen) : null)), read_ = new TextDecoder(), reader = up.body.getReader();
+  const end = () => (settled ??= finish(o.id, seen || usage ? counted(o, usage, seen) : null)), read_ = new TextDecoder(), reader = up.body!.getReader();
   const look = (t: string) => { const lines = (rest_ + t).split('\n'); rest_ = lines.pop()!; for (const l of lines) if (l.startsWith('data: ') && l[6] === '{') try { const j = JSON.parse(l.slice(6)); if (j.usage) usage = j.usage; const x = j.choices?.[0]?.delta; if (x) seen += (x.content?.length ?? 0) + (x.reasoning?.length ?? 0) + (x.tool_calls ? JSON.stringify(x.tool_calls).length : 0); } catch {} };
   const stream = new ReadableStream<Uint8Array>({
     async pull(c) { try { const { done, value } = await reader.read(); if (done) { await end(); c.close(); return; } look(read_.decode(value, { stream: true })); c.enqueue(value); } catch (e) { await end(); c.error(e); } },

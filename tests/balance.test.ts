@@ -33,6 +33,7 @@ beforeAll(async () => {
     let t = ''; req.on('data', (x) => (t += x)); req.on('end', () => {
       if (req.url === '/models') { res.end(JSON.stringify({ data: [['cheap/one', 30, 0.1, 0.4], ['good/two', 60, 2, 10], ['best/three', 70, 10, 50]].map(([id, s, i, o]: any) => ({ id, name: id, context_length: 128000, pricing: { prompt: String(i / 1e6), completion: String(o / 1e6) }, supported_parameters: ['tools', 'response_format'], architecture: { input_modalities: ['text'], output_modalities: ['text'] }, benchmarks: { artificial_analysis: { intelligence_index: s } } })) })); return; }
       const b = JSON.parse(t); seen.push({ ...b, auth: req.headers.authorization });
+      if (answer.busy?.includes(b.model)) { res.statusCode = 503; res.end('{}'); return; }
       if (answer.status) { res.statusCode = answer.status; res.end(JSON.stringify({ error: { message: answer.message ?? 'no' } })); return; }
       const usage = { prompt_tokens: 1000, completion_tokens: answer.out ?? 500, ...(answer.cost ? { cost: answer.cost } : {}) };
       if (b.stream) { res.setHeader('content-type', 'text/event-stream'); res.write('data: {"choices":[{"delta":{"content":"Hel'); res.write('lo"}}]}\n\n'); if (answer.hang) return; res.end(`data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`); return; }
@@ -79,6 +80,12 @@ describe('AI models from the same balance', () => {
     answer = { hang: true }; const r = await ai({ stream: true, model: 'best/three' }), reader = r.body!.getReader(); for (let t = ''; !t.includes('lo"'); ) t += new TextDecoder().decode((await reader.read()).value); await reader.cancel(); answer = {};
     const calls = (await call('GET', '/ai/calls')).body.calls; expect(calls[0]).toMatchObject({ model: 'best/three', status: 'done', outputTokens: 2 });
     expect((await (await db()).query("select count(*)::int as n from ai_calls where status = 'open'"))[0].n).toBe(0);
+  });
+
+  it('takes the next model when one is busy, and says so plainly when one was named', async () => {
+    const before = await me(); answer = { busy: ['cheap/one'] }; const r = await ai({}); expect(r.status).toBe(200); expect(r.headers.get('x-rovix-model')).toBe('good/two');
+    answer = { busy: ['cheap/one', 'good/two', 'best/three'] }; expect(await code(ai({}))).toBe('models_busy'); expect(await code(ai({ model: 'cheap/one' }))).toBe('models_busy'); answer = {};
+    expect(BigInt((await me()).spentToday) - BigInt(before.spentToday)).toBe(7560n); expect((await (await db()).query("select count(*)::int as n from ai_calls where status = 'open'"))[0].n).toBe(0);
   });
 
   it('never charges for a call that failed', async () => {

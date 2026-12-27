@@ -1,4 +1,5 @@
 import { isAddress, isHex, type Address, type Hex } from 'viem';
+import { FEATHERLESS } from '@/lib/featherless';
 import { EARN, REGISTRIES, RELEASE, networkFor, type Network } from '@/lib/network';
 
 /** Everything read from the environment, checked once. Secrets never leave this module's callers. */
@@ -40,8 +41,8 @@ const addr = (name: string): Address | null => {
 const current = (chain: number, a: Address | null) => (a && chain === RELEASE.chain && a.toLowerCase() === RELEASE.replaced.toLowerCase() ? RELEASE.current : a);
 
 function provider(): Env['models'] {
-  const key = process.env.ROVIX_MODELS_KEY?.trim(), url = process.env.ROVIX_MODELS_URL?.trim().replace(/\/+$/, '');
-  if (!key || !url) return null;
+  const key = process.env.ROVIX_MODELS_KEY?.trim(), url = (process.env.ROVIX_MODELS_URL?.trim() || FEATHERLESS).replace(/\/+$/, '');
+  if (!key) return null;
   const feeBps = Number(process.env.ROVIX_MODELS_FEE_BPS ?? 800);
   if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > 3000) throw new Error('ROVIX_MODELS_FEE_BPS must be a whole number up to 3000');
   return { url, key, feeBps, auto: (process.env.ROVIX_AUTO_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean) };

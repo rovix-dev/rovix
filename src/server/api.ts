@@ -10,7 +10,7 @@ import { env, missingSetup } from './env';
 import { ApiError, notFound } from './errors';
 import { feeBpsFor } from './fees';
 import { L, balance, post } from './ledger';
-import { callView, createAgentKey, modelsReady } from './models';
+import { callView, createAgentKey, modelKeyWorks, modelsReady } from './models';
 import { requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
@@ -56,7 +56,7 @@ const accountView = (a: Row) => ({ address: getAddress(a.address), owner: getAdd
 
 on('GET', '/health', 'public', async () => {
   const missing = missingSetup(), { network, protocol, token } = env();
-  const out: Record<string, unknown> = { ok: missing.length === 0, missing, network: { id: network.id, name: network.name, testnet: network.testnet, explorer: network.explorer }, protocol, token: token?.address ?? null, models: await modelsReady() };
+  const out: Record<string, unknown> = { ok: missing.length === 0, missing, network: { id: network.id, name: network.name, testnet: network.testnet, explorer: network.explorer }, protocol, token: token?.address ?? null, models: await modelsReady(), modelKey: env().models ? { true: 'accepted', false: 'not recognised', null: 'not checked' }[String(modelKeyWorks())] : 'not set' };
   if (protocol) {
     try {
       const c = await getContracts();

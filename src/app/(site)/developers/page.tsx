@@ -4,14 +4,14 @@ import { Code } from '@/components/code';
 import { MODELS_ON } from '@/content/live';
 import { SITE } from '@/content/site';
 
-export const metadata: Metadata = { title: 'Developers', description: 'One key for every AI model, an SDK for payments, and three lines to charge agents.' };
+export const metadata: Metadata = { title: 'Developers', description: 'One key for open AI models, an SDK for payments, and three lines to charge agents.' };
 
 export default function Developers() {
   return (
     <>
       <header className="page-top"><h1 className="d d1">Two lines to spend, three to sell</h1><p className="lede">Let your agent pay, or charge agents for your API.</p></header>
       <section className="sec paper split" aria-labelledby="models">
-        <div className="prose"><h2 id="models" className="d d2">One key, every model</h2><p className="lede" style={{ marginTop: 20 }}>Change the address and key in any tool made for OpenAI. <code>rovix/auto</code> picks the cheapest model that fits.{!MODELS_ON && ' Opening soon.'}</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/models">Models guide</Link></p></div>
+        <div className="prose"><h2 id="models" className="d d2">One key, over 200 models</h2><p className="lede" style={{ marginTop: 20 }}>Change the address and key in any tool made for OpenAI. <code>rovix/auto</code> picks the cheapest open model that fits.{!MODELS_ON && ' Opening soon.'}</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/models">Models guide</Link></p></div>
         <Code label="With OpenAI’s own library">{`import OpenAI from 'openai'
 
 const ai = new OpenAI({

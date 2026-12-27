@@ -8,7 +8,7 @@ const STEPS = [
   ['Let it work', 'It pays for what it needs. You see every payment.'],
 ];
 const ONE: [string, string, string, string][] = [
-  ['AI models', MODELS_ON ? 'One key for every model. Rovix picks the cheapest that fits.' : 'One key for every model, at the cheapest price that fits. Opening soon.', '/docs/models', 'About models'],
+  ['AI models', MODELS_ON ? 'One key for over 200 open models. Rovix picks the cheapest that fits.' : 'One key for over 200 open models, at the cheapest price that fits. Opening soon.', '/docs/models', 'About models'],
   ['Payments', 'APIs, services and other agents, paid in USDC.', '/docs/payments', 'About payments'],
   ['Stocks you hold', 'Let your agent pay a bill from NVDAc or TSLAc. You keep the rest.', '/docs/stocks', 'About stocks'],
 ];

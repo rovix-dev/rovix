@@ -28,7 +28,7 @@ Every setting is described in [.env.example](.env.example). To deploy the contra
 
 ## Open AI models
 
-Set `ROVIX_MODELS_URL` and `ROVIX_MODELS_KEY` to any OpenAI-compatible service whose model list carries prices, then redeploy. Check its terms first: Rovix passes model access on to customers for money, which some services do not allow. OpenRouter's standard terms do not.
+Set `ROVIX_MODELS_KEY` to a [Featherless](https://featherless.ai) key on pay-as-you-go, then redeploy. Its pricing page allows reselling on that plan. Keep credits on it: agents pay Rovix, and Rovix pays Featherless. To use another OpenAI-compatible service whose model list carries prices, set `ROVIX_MODELS_URL` too, and check its terms first: Rovix passes model access on to customers for money, which some services do not allow. OpenRouter's standard terms do not.
 
 ## What is here
 
