@@ -106,7 +106,7 @@ A settlement transaction is signed and stored before it is sent, so a crash at a
 | Buyback and burn | Contract tested with a stand-in router. Needs a token and a market |
 | Token and NVDAc liquidity manager | Planned. Its 20% share waits in `RovixRevenue` |
 | ERC-8004 identities and daily statements (`identity.ts`), hosted MCP with OAuth (`mcp.ts`, `oauth.ts`), practice trading (`lib/trading.ts`, `trading.ts`) | Built |
-| Earn (`RovixEarn.sol`, `earn.ts`): yield above the deposit pays for AI. Opened by `EARN.open` in `lib/network.ts`, and the server then deploys it to its known address | Built, not deployed |
+| Earn (`RovixEarn.sol`, `earn.ts`): yield above the deposit pays for AI. `EARN.open` in `lib/network.ts` turns it on, and the server deploys it to its known address | Built |
 | Trading with real money, staking, recurring charges, notifications | Planned |
 
 ## External facts and where they came from

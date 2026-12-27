@@ -60,7 +60,7 @@ on('GET', '/health', 'public', async () => {
   if (protocol) {
     try {
       const c = await getContracts();
-      out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue, stocks: c.stocks };
+      const earn = env().earn?.address; out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue, stocks: c.stocks, earn: earn && ((await pub().getCode({ address: earn })) ?? '0x').length > 2 ? earn : null };
       if (env().operatorKey) {
         const [gas, allowed, paused] = await Promise.all([pub().getBalance({ address: operator().address }), pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'isOperator', args: [operator().address] }), pub().readContract({ address: protocolAddress(), abi: RovixProtocolAbi, functionName: 'paused' })]);
         out.operator = { address: operator().address, allowed, gas: formatUnits(gas, 18), low: gas < 200_000_000_000_000n };

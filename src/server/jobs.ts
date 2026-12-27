@@ -1,3 +1,4 @@
+import { deployEarn } from './chain';
 import { db } from './db';
 import { closeLost } from './models';
 import { chargeModels, collectCredits, sealReceipts, sendEarnings, sendStatements, settlePending } from './payments';
@@ -13,7 +14,7 @@ export async function runJobs() {
   await step('settle', async () => { await settlePending(); return 'done'; });
   await step('collect', () => collectCredits());
   await step('models', async () => { await closeLost(); return chargeModels(); });
-  await step('earnings', () => sendEarnings());
+  await step('earnings', async () => { await deployEarn(); return sendEarnings(); });
   await step('receipts', () => sealReceipts());
   await step('statements', () => sendStatements());
   await step('prices', () => fillHistory());

@@ -10,7 +10,7 @@ const FACTS: [string, string, string, string][] = [
   ['A record on Base', 'Every AI call and payment gets a signed receipt, sealed on Base every hour.', '/analytics', 'See the record'],
   ['A name of its own', 'Make an agent public and it gets an ERC-8004 identity, with a statement for each day it is used.', '/docs/record', 'About public agents'],
   ['Practice before real money', 'Let an agent trade on live prices with pretend money, inside hard limits. Share how it does.', '/docs/trade', 'About Trade'],
-  ...(EARN_ON ? [['Idle money pays for AI', 'Lend USDC you are not using. What it earns pays for AI, and your deposit stays yours.', '/docs/earn', 'About Earn'] as [string, string, string, string]] : []),
+  ...(EARN_ON ? [['Idle money pays for AI', `Lend USDC you are not using, and let what it earns pay for AI${MODELS_ON ? '' : ' once models open'}. Lending has risks, so read how it works first.`, '/docs/earn', 'About Earn'] as [string, string, string, string]] : []),
   ['Inside Claude and ChatGPT', 'Ask how your agents are doing, or pause one, without leaving the chat.', '/docs/mcp', 'How to connect'],
 ];
 const NEXT: [string, string][] = [

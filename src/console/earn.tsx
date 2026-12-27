@@ -24,7 +24,7 @@ export function EarnSection() {
       <tr><th scope="row">Earned</th><td>{about(e.earned)} left{e.spent !== '0' && `. ${about(e.spent)} spent on AI.`}</td><td /></tr>
       <tr><th scope="row">Pays for AI</th><td>{e.ai ? 'Yes, before your agents use their own money.' : 'No. It stays with your deposit.'}</td><td><button type="button" className="btn small quiet" disabled={!!busy} onClick={() => run('go', () => tx({ address: e.contract, abi: RovixEarnAbi, functionName: 'setAi', args: [!e.ai] }), e.ai ? 'Earnings stay with your deposit' : 'Earnings pay for AI')}><Busy on={busy && 'Confirm in your wallet'} busy="Confirm in your wallet">{e.ai ? 'Turn off' : 'Turn on'}</Busy></button></td></tr>
     </tbody></table></section>
-      : <Fold title="Let idle USDC pay for AI"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Lend USDC you are not using. What it earns pays for your agents&rsquo; AI, and you can take your deposit out when you like. {rate}</p><button type="button" className="btn blue" onClick={() => setOpen('add')}>Start earning</button></Fold>}
+      : <Fold title="Let idle USDC pay for AI"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Lend USDC you are not using. What it earns pays for your agents&rsquo; AI, and you can take your deposit out when you like. {rate} {!health.models && 'AI models are not open yet, so until then what it earns adds up and is yours to take out.'}</p><button type="button" className="btn blue" onClick={() => setOpen('add')}>Start earning</button></Fold>}
     {open === 'add' && <Put e={e} owner={data!.account.owner} onClose={() => setOpen(null)} />}
     {open === 'out' && <TakeOut e={e} owner={data!.account.owner} onClose={() => setOpen(null)} />}
   </>;

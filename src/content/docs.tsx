@@ -155,6 +155,7 @@ const ok = await verifyReceipt(receipt, receiptSigner)`}</Code>
   { slug: 'earn', group: 'Money', title: 'Earn', about: 'Lend idle USDC. What it earns pays for AI.', body: <>
     {!EARN_ON && <p><b>Not open yet.</b> The contract is built, tested, and rehearsed against the real vault on Base. It is not deployed.</p>}
     <p>You lend USDC from your wallet through one vault. What it earns pays for your agents&rsquo; AI calls, before they touch their own money. You can take your deposit out when you like.</p>
+    {!MODELS_ON && <p>AI models are not open yet. Until they are, what you earn adds up and is yours to take out.</p>}
     <h2>Where the money goes</h2><p>Into <a href={`https://app.morpho.org/base/vault/${EARN.vault}`}>Gauntlet USDC Prime</a> on Morpho, which lends it mostly against Bitcoin and Ether. The rate changes every day. The console shows what it paid over the last 30 days, which is not a promise.</p>
     <h2>Who can do what</h2><T head={['', 'You', 'Rovix']} rows={[['Take out the deposit', 'Any time', 'Never'], ['Spend what it earned', 'Any time', 'Only on AI your agents used'], ['Turn that off', 'Any time', 'n/a'], ['Pause taking money out', 'n/a', 'Never']]} />
     <p>The contract refuses any charge that would leave less than you put in, and a charge can only go to Rovix&rsquo;s revenue contract. Our server counts the AI calls, and your agents&rsquo; limits still apply to them.</p>

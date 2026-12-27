@@ -34,7 +34,7 @@ export function networkFor(id: string | undefined): Network {
  * 2026. It held $262 million, takes no fee, and needs seven days' notice for a riskier change.
  * RovixEarn stands between it and us, at an address known in advance like the other contracts.
  */
-export const EARN = { chain: 8453, open: false, vault: '0xeE8F4eC5672F09119b96Ab6fB59C27E1b7e44b61' as Address, address: '0x440a5416B1EC8dE2d15Ed9aB029C2a5C571cF63f' as Address };
+export const EARN = { chain: 8453, open: true, vault: '0xeE8F4eC5672F09119b96Ab6fB59C27E1b7e44b61' as Address, address: '0x440a5416B1EC8dE2d15Ed9aB029C2a5C571cF63f' as Address };
 
 /** The ERC-8004 registries, at the addresses their authors publish. A local chain gets stand-ins. */
 export const REGISTRIES: Record<number, { identity: Address; reputation: Address } | undefined> = {
