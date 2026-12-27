@@ -13,6 +13,8 @@ import { issueReceipt } from './receipts';
 import { releaseHold, sync, syncTo } from './sync';
 import { budgetOf, offer } from './stocks';
 import { AI_WAITING } from './views';
+import { postStatements, reputationAbi } from './identity';
+import { SITE } from '@/content/site';
 
 type Rail = 'account' | 'credits' | 'stock';
 
@@ -265,10 +267,10 @@ async function fail(paymentId: string, code: string, message: string) {
 }
 
 /** Sign, write down, then broadcast. If we crash in between, the record is there to finish. */
-async function send(kind: string, abi: any, functionName: string, args: any[], gas: bigint, payload: object, mark: (q: Query) => Promise<void>) {
+async function send(kind: string, abi: any, functionName: string, args: any[], gas: bigint, payload: object, mark: (q: Query) => Promise<void>, to?: Address) {
   const c = await getContracts(), account = operator(), p = pub();
   const [nonce, fees] = await Promise.all([p.getTransactionCount({ address: account.address, blockTag: 'pending' }), p.estimateFeesPerGas()]);
-  const raw = await account.signTransaction({ chainId: chainOf().id, type: 'eip1559', to: c.settlement, data: encodeFunctionData({ abi, functionName, args }), gas, nonce, maxFeePerGas: fees.maxFeePerGas * 2n, maxPriorityFeePerGas: fees.maxPriorityFeePerGas });
+  const raw = await account.signTransaction({ chainId: chainOf().id, type: 'eip1559', to: to ?? c.settlement, data: encodeFunctionData({ abi, functionName, args }), gas, nonce, maxFeePerGas: fees.maxFeePerGas * 2n, maxPriorityFeePerGas: fees.maxPriorityFeePerGas });
   const hash = keccak256(raw);
   await (await db()).tx(async (q) => { await q('insert into settlement_txs (hash, kind, raw, payload) values ($1,$2,$3,$4)', [hash, kind, raw, JSON.stringify(payload)]); await mark(q); });
   await broadcast(raw);
@@ -295,6 +297,7 @@ async function finishSent() {
       // Every payment inside has a deadline of at most an hour. Past that, it cannot settle.
       if (t.age > 3900) {
         await d.query("update settlement_txs set status = 'dropped' where hash = $1", [t.hash]);
+        if (t.kind === 'statement') await d.query('update statements set sent_at = null, tries = tries + 1 where id = $1', [t.payload.statement]);
         for (const id of t.payload.payments ?? []) await fail(id, 'payment_expired', REASONS.PaymentExpired);
       }
       continue;
@@ -312,6 +315,7 @@ async function finishSent() {
         await fail(p.id, why.code, why.message);
       }
     }
+    if (t.kind === 'statement') await d.query(`update statements set ${r.status === 'success' ? 'tx_hash = $2' : 'sent_at = null, tries = tries + 1'} where id = $1`, r.status === 'success' ? [t.payload.statement, t.hash] : [t.payload.statement]);
     await d.query("update settlement_txs set status = 'mined' where hash = $1", [t.hash]);
   }
 }
@@ -407,6 +411,14 @@ export async function anchorReceipts(minimum = 1): Promise<number> {
     await send('receipts', RovixSettlementAbi, 'commitReceipts', [root, BigInt(rows.length)], 200_000n, { batch: onChain, count: rows.length, root }, async () => {});
     await finishSent();
     return rows.length;
+  })) ?? 0;
+}
+
+/** Post the daily statements of public agents beside their ERC-8004 identity, one transaction each. */
+export async function sendStatements(): Promise<number> {
+  return (await withLease('settle', 60, async () => {
+    await finishSent();
+    return postStatements(SITE, (registry, args, id) => send('statement', reputationAbi, 'giveFeedback', args, 450_000n, { statement: id }, async (q) => { await q('update statements set sent_at = now() where id = $1', [id]); }, registry));
   })) ?? 0;
 }
 

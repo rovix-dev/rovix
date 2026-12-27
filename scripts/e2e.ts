@@ -6,16 +6,18 @@ import AxeBuilder from '@axe-core/playwright';
 import { createWalletClient, http, toHex, numberToHex } from 'viem';
 import { Rovix, RovixProvider } from '../packages/sdk/src/index';
 import { startChain, deployProtocol, usd, user, TestStock, TestUSDC } from '../tests/chain';
+import { TestIdentity, TestReputation } from '../contracts/abi/test';
 import { createServer } from 'node:http';
 
 const PORT = 3222, URL_ = `http://localhost:${PORT}`, OUT = process.env.E2E_OUT ?? '/tmp/rovix-e2e';
 rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
 const c = await startChain({ port: 8545, blockTime: 1 }), d = await deployProtocol(c), owner = user(2), seller = user(3);
 await c.write(d.admin, d.usdc, TestUSDC.abi, 'mint', [owner.address, usd(5000)]);
+const identity = await c.deploy(d.admin, TestIdentity.abi, TestIdentity.bytecode), reputation = await c.deploy(d.admin, TestReputation.abi, TestReputation.bytecode, [identity]);
 rmSync('/tmp/rovix-e2e-db', { recursive: true, force: true });
 // A stand-in for the model service.
 const service = createServer((req, res) => { let t = ''; req.on('data', (x) => (t += x)); req.on('end', () => res.end(JSON.stringify(req.url === '/models' ? { data: [['acme/quick', 40, 0.2, 0.8], ['acme/deep', 70, 4, 20]].map(([id, s, i, o]: any) => ({ id, name: id, context_length: 128000, pricing: { prompt: String(i / 1e6), completion: String(o / 1e6) }, supported_parameters: ['tools'], architecture: { input_modalities: ['text'], output_modalities: ['text'] }, benchmarks: { artificial_analysis: { intelligence_index: s } } })) } : { choices: [{ index: 0, message: { role: 'assistant', content: 'Hello' }, finish_reason: 'stop' }], usage: { prompt_tokens: 900, completion_tokens: 400 } }))); }).listen(3299);
-const web = spawn('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(PORT)], { env: { ...process.env, NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_EMBEDDED_DB: '/tmp/rovix-e2e-db', DATABASE_URL: process.env.TEST_DATABASE_URL ?? '', ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), CRON_SECRET: 's3cret', ROVIX_MODELS_URL: 'http://127.0.0.1:3299', ROVIX_MODELS_KEY: 'test' } as any, stdio: ['ignore', 'inherit', 'inherit'] });
+const web = spawn('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(PORT)], { env: { ...process.env, NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_EMBEDDED_DB: '/tmp/rovix-e2e-db', DATABASE_URL: process.env.TEST_DATABASE_URL ?? '', ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), CRON_SECRET: 's3cret', ROVIX_MODELS_URL: 'http://127.0.0.1:3299', ROVIX_MODELS_KEY: 'test', ROVIX_LOCAL_IDENTITY: identity, ROVIX_LOCAL_REPUTATION: reputation } as any, stdio: ['ignore', 'inherit', 'inherit'] });
 const problems: string[] = [], ok = (m: string) => console.log('  ok', m), fail = (m: string) => { problems.push(m); console.log('  XX', m); };
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 const finish = async () => { await browser.close(); web.kill(); service.close(); c.stop(); };
@@ -144,6 +146,18 @@ try {
 
   await page.goto(`${URL_}/analytics`); await page.getByText('acme/deep').first().waitFor({ timeout: 30_000 }); await page.getByRole('heading', { name: 'Sealed every hour' }).waitFor(); await look(page, 'c20-record'); ok('the public record shows what was bought, and its seals');
   await page.goto(`${URL_}/app/settings`); await page.getByText('Advanced').click(); await page.getByText('They match.').waitFor({ timeout: 40_000 }); ok('the books still match after AI and stock payments');
+
+  // Claude asks to connect. The owner says yes, and it can read the account from then on.
+  const post = (path: string, body: any, h: Record<string, string> = {}) => fetch(URL_ + path, { method: 'POST', headers: { 'content-type': typeof body === 'string' ? 'application/x-www-form-urlencoded' : 'application/json', ...h }, body: typeof body === 'string' ? body : JSON.stringify(body) });
+  const { createHash } = await import('node:crypto'), hidden = 'v'.repeat(50), where = ((await post('/mcp', {})).headers.get('www-authenticate') ?? '').match(/resource_metadata="([^"]+)"/)?.[1] ?? '', at = (await (await fetch(where)).json() as any).authorization_servers[0], about = await (await fetch(`${at}/.well-known/oauth-authorization-server`)).json() as any;
+  const app = await (await fetch(about.registration_endpoint, { method: 'POST', body: JSON.stringify({ client_name: 'Claude', redirect_uris: [`${URL_}/docs`] }) })).json() as any;
+  await page.goto(`${about.authorization_endpoint}?${new URLSearchParams({ client_id: app.client_id, redirect_uri: `${URL_}/docs`, response_type: 'code', code_challenge: createHash('sha256').update(hidden).digest('base64url'), code_challenge_method: 'S256', scope: 'wallet', state: 'x', resource: `${URL_}/mcp` })}`);
+  await page.getByRole('heading', { name: 'Connect Claude?' }).waitFor(); await look(page, 'c21-allow'); await page.getByRole('button', { name: 'Connect', exact: true }).click(); await page.waitForURL(/docs\?code=/);
+  const tok = await (await post('/oauth/token', new URLSearchParams({ grant_type: 'authorization_code', client_id: app.client_id, redirect_uri: `${URL_}/docs`, code: new URL(page.url()).searchParams.get('code')!, code_verifier: hidden }).toString())).json() as any;
+  const dash = await (await post('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'wallet_dashboard' } }, { authorization: `Bearer ${tok.access_token}` })).json() as any; if (!dash.result?.structuredContent?.agents?.length) fail(`dashboard: ${JSON.stringify(dash).slice(0, 200)}`); else ok('Claude connected and read the wallet dashboard');
+  await page.goto(`${URL_}/app/settings`); await page.locator('tr', { hasText: 'Connected apps' }).getByRole('button', { name: 'Manage' }).click(); await dlg.getByText('Last used').waitFor(); await look(page, 'c21-apps', false); await dlg.getByRole('button', { name: 'Disconnect' }).click(); await done('Claude is disconnected');
+  await page.goto(`${URL_}/app/agents`); await page.getByRole('link', { name: 'Coding', exact: true }).click(); await page.getByText('Lock, rename or close').click(); await page.getByRole('button', { name: 'Make public' }).click(); await look(page, 'c22-make-public', false); await dlg.getByRole('button', { name: 'Make public' }).click(); await done('Coding is public');
+  await page.getByText('Lock, rename or close').waitFor(); if (!await page.getByRole('link', { name: 'See its page' }).isVisible()) await page.getByText('Lock, rename or close').click(); await page.getByRole('link', { name: 'See its page' }).click(); await page.getByText('None yet.').waitFor(); await look(page, 'c22-public-agent'); ok('made an agent public');
   console.log('Phone and tablet'); const state = await page.context().storageState();
   for (const [name, w, h] of [['phone', 390, 844], ['small', 320, 640], ['tablet', 820, 1180], ['landscape', 844, 390]] as const) {
     const p = await context(owner, { width: w, height: h }); await p.context().addCookies(state.cookies);

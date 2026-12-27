@@ -8,11 +8,12 @@ const FACTS: [string, string, string, string][] = [
   ['Limits only you can change', 'Set how much each agent can spend, and who it can pay. The contract on Base enforces it.', '/docs/spending-controls', 'About limits'],
   ['Holdings that pay their way', 'An agent can settle a bill from a stock you hold. Just enough is sold, in the same transaction.', '/docs/stocks', 'About stocks'],
   ['A record on Base', 'Every AI call and payment gets a signed receipt, sealed on Base every hour.', '/analytics', 'See the record'],
+  ['A name of its own', 'Make an agent public and it gets an ERC-8004 identity, with a statement for each day it is used.', '/docs/record', 'About public agents'],
+  ['Inside Claude and ChatGPT', 'Ask how your agents are doing, or pause one, without leaving the chat.', '/docs/mcp', 'How to connect'],
 ];
 const NEXT: [string, string][] = [
   ['Earn', 'Deposit USDC or stocks into lending vaults on Base. Keep your position while the yield pays for AI.'],
   ['Trade', 'Agents that trade inside hard limits, with paper trading first and a public track record.'],
-  ['A standing', 'A daily statement beside each agent\u2019s ERC-8004 identity.'],
 ];
 
 export default function Product() {

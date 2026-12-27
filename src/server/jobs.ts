@@ -1,6 +1,6 @@
 import { db } from './db';
 import { closeLost } from './models';
-import { chargeModels, collectCredits, sealReceipts, settlePending } from './payments';
+import { chargeModels, collectCredits, sealReceipts, sendStatements, settlePending } from './payments';
 import { reconcileAccount, reconcileReserve } from './reconcile';
 import { sync } from './sync';
 
@@ -13,6 +13,7 @@ export async function runJobs() {
   await step('collect', () => collectCredits());
   await step('models', async () => { await closeLost(); return chargeModels(); });
   await step('receipts', () => sealReceipts());
+  await step('statements', () => sendStatements());
   await step('reserve', async () => (await reconcileReserve())?.ok ?? null);
   await step('accounts', async () => {
     const rows = await (await db()).query("select address from accounts order by reconciled_at nulls first limit 50");
@@ -24,6 +25,10 @@ export async function runJobs() {
     const d = await db();
     await d.query("delete from rate_limits where window_start < extract(epoch from now()) - 86400");
     await d.query("delete from reconciliations where ok and created_at < now() - interval '30 days'");
+    await d.query("delete from oauth_codes where expires_at < now()");
+    await d.query("delete from oauth_tokens where expires_at < now() - interval '1 day'");
+    // An app that introduced itself and was never approved.
+    await d.query("delete from oauth_clients c where created_at < now() - interval '30 days' and not exists (select 1 from oauth_grants where client_id = c.id)");
     return 'done';
   });
   return out;

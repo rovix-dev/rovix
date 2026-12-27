@@ -1,5 +1,5 @@
 import { isAddress, isHex, type Address, type Hex } from 'viem';
-import { RELEASE, networkFor, type Network } from '@/lib/network';
+import { REGISTRIES, RELEASE, networkFor, type Network } from '@/lib/network';
 
 /** Everything read from the environment, checked once. Secrets never leave this module's callers. */
 export interface Env {
@@ -15,6 +15,8 @@ export interface Env {
   /** Smallest payment worth its own transaction. Smaller ones go through credits. */
   minPayment: bigint;
   token: { address: Address; tiers: { min: bigint; bps: number }[] } | null;
+  /** The ERC-8004 registries, where this network has them. */
+  registries: { identity: Address; reputation: Address } | null;
   /** Where AI calls go. Any OpenAI-compatible service whose model list carries prices. */
   models: { url: string; key: string; feeBps: number; auto: string[] } | null;
 }
@@ -67,6 +69,7 @@ export function env(): Env {
     minPayment: BigInt(process.env.ROVIX_MIN_PAYMENT ?? 50_000),
     token: token && tiers.length ? { address: token, tiers } : null,
     models: provider(),
+    registries: REGISTRIES[network.id] ?? (addr('ROVIX_LOCAL_IDENTITY') ? { identity: addr('ROVIX_LOCAL_IDENTITY')!, reputation: addr('ROVIX_LOCAL_REPUTATION')! } : null),
   });
 }
 export const resetEnv = () => { cached = undefined; };

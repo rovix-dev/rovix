@@ -160,4 +160,21 @@ export const MIGRATIONS: string[] = [
   -- AI calls get receipts too, so a receipt no longer has to belong to a payment.
   alter table receipts drop constraint receipts_payment_id_fkey;
   `,
+  /* 3 */ `
+  -- Apps an owner has connected, such as Claude or ChatGPT. They can look, and pause an agent. They can never pay.
+  create table oauth_clients (id text primary key, name text not null, redirect_uris text[] not null, created_at timestamptz not null default now());
+  create table oauth_grants (
+    id text primary key, developer_id text not null references developers(id), client_id text not null references oauth_clients(id), created_at timestamptz not null default now(), last_used_at timestamptz, revoked_at timestamptz
+  );
+  create index on oauth_grants (developer_id) where revoked_at is null;
+  create table oauth_codes (hash text primary key, grant_id text not null references oauth_grants(id), redirect_uri text not null, challenge text not null, expires_at timestamptz not null);
+  create table oauth_tokens (hash text primary key, grant_id text not null references oauth_grants(id), kind text not null check (kind in ('access','refresh')), expires_at timestamptz not null, used_at timestamptz);
+  create index on oauth_tokens (grant_id);
+
+  -- An agent its owner has made public in the ERC-8004 registry, and one statement for each day it did something.
+  create table identities (agent_id text primary key references agents(id), number bigint not null unique, tx_hash text not null, created_at timestamptz not null default now());
+  create table statements (
+    id text primary key, agent_id text not null references identities(agent_id), day date not null, body text not null, hash text not null, receipts int not null, sent_at timestamptz, tries int not null default 0, tx_hash text, created_at timestamptz not null default now(), unique (agent_id, day)
+  );
+  `,
 ];

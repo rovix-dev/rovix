@@ -29,6 +29,11 @@ export function networkFor(id: string | undefined): Network {
   return n;
 }
 
+/** The ERC-8004 registries, at the addresses their authors publish. A local chain gets stand-ins. */
+export const REGISTRIES: Record<number, { identity: Address; reputation: Address } | undefined> = {
+  8453: { identity: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', reputation: '0x8004BAa17C55a88189AE136b182e5fdA19dE9b63' },
+};
+
 /**
  * Tokenized stocks issued by Coinbase on Base mainnet that Rovix can pay with. A stock is here
  * only if it has a Chainlink price feed listed by Coinbase and a deep USDC pool, both read from

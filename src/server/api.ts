@@ -14,6 +14,8 @@ import { callView, createAgentKey, modelsReady } from './models';
 import { requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
+import { link, publicAgent, registration, statement } from './identity';
+import { approve, connections, describe, disconnect } from './oauth';
 import { reconcileAccount, reconcileReserve } from './reconcile';
 import { eventsReadable, sync, syncTo } from './sync';
 import { PAYMENT_SELECT, agentViews, overview, paymentView } from './views';
@@ -122,7 +124,7 @@ const me = async (dev: Row) => {
 on('GET', '/me', 'session', (c) => me(c.dev!));
 /** Everything the console needs to open, in one answer, from our own records only, so it never waits for the network. Being signed out is an answer, not an error. */
 on('GET', '/session', 'public', async (c) => {
-  const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, models: !!env().models, modelFeeBps: env().models?.feeBps ?? null, stocks: stocksOffered(c.req.headers.get('x-vercel-ip-country')), contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
+  const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, models: !!env().models, modelFeeBps: env().models?.feeBps ?? null, stocks: stocksOffered(c.req.headers.get('x-vercel-ip-country')), registry: env().registries?.identity ?? null, contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
   if (missing.length) return base;
   const dev = await sessionDeveloper(cookie(c.req)); if (!dev) return base;
   const who = await me(dev);
@@ -197,6 +199,28 @@ on('PATCH', '/agents/:id', 'session', async (c) => {
   await audit(d.query, c.dev!.id, c.dev!.wallet, b.held === undefined ? 'agent_updated' : b.held ? 'agent_held' : 'agent_hold_lifted', { agent: g.id, ...b });
   return { agent: (await agentViews(a.address, g.id))[0] };
 });
+
+// ------------------------------------------------------------------ public identities
+
+/** The owner registered this agent in the ERC-8004 registry from their own wallet. This remembers which one it is. */
+on('POST', '/agents/:id/identity', 'session', async (c) => {
+  const a = await accountOf(c.dev!), d = await db(), [g] = await d.query('select * from agents where id = $1 and account = $2', [c.params[0], a.address]);
+  if (!g) throw notFound('That agent');
+  const b = read(c, z.object({ txHash: bytes32 })), number = await link(g, a.owner, c.origin, b.txHash as Hex);
+  await audit(d.query, c.dev!.id, c.dev!.wallet, 'identity_registered', { agent: g.id, number: number.toString() });
+  return { number };
+});
+on('GET', '/identities/:id', 'public', (c) => registration(c.origin, c.params[0]));
+on('GET', '/identities/:id/record', 'public', (c) => publicAgent(c.params[0]));
+on('GET', '/statements/:id', 'public', async (c) => new Response(await statement(c.params[0]), { headers: { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' } }));
+
+// ------------------------------------------------------------------ connected apps
+
+const ask = z.object({ client_id: text(60), redirect_uri: text(500), code_challenge: text(200), code_challenge_method: text(10).optional(), response_type: text(20).optional(), resource: text(500).optional(), state: text(2000).optional() });
+on('POST', '/allow/describe', 'session', (c) => describe(read(c, ask), c.origin));
+on('POST', '/allow', 'session', async (c) => { const a = read(c, ask), to = await approve(c.dev!, a, c.origin); await audit((await db()).query, c.dev!.id, c.dev!.wallet, 'app_connected', {}); return { to }; });
+on('GET', '/connections', 'session', async (c) => ({ connections: await connections(c.dev!) }));
+on('DELETE', '/connections/:id', 'session', async (c) => { if (!(await disconnect(c.dev!, c.params[0]))) throw notFound('That app'); await audit((await db()).query, c.dev!.id, c.dev!.wallet, 'app_disconnected', {}); return { ok: true }; });
 
 // ------------------------------------------------------------------ payments
 

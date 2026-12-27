@@ -10,6 +10,7 @@ import { call, useAction, useRovix, type Agent } from './state';
 import { LimitFields, limitError, parsePayees, type LimitForm } from './limits';
 import { ConnectAgent, keep, type Fresh } from './connect-agent';
 import { GiveMoney } from './funds';
+import { MakePublic } from './identity';
 import { AiKey, CallTable } from './models';
 import { PaymentTable } from './payments';
 import { StockBudget, stockWorth, useStocks } from './stocks';
@@ -20,7 +21,7 @@ const formOf = (a: Agent): LimitForm => ({ per: plain(a.limits.perPayment), day:
 
 export function AgentPage({ id }: { id: string }) {
   const { data, tx, refresh, health } = useRovix(), stocks = useStocks(), a = data!.agents.find((x) => x.id === id), { busy, error, run } = useAction();
-  const [f, setF] = useState<LimitForm | null>(null), [open, setOpen] = useState<'share' | 'key' | 'close' | 'name' | 'move' | 'ai' | 'stock' | null>(null);
+  const [f, setF] = useState<LimitForm | null>(null), [open, setOpen] = useState<'share' | 'key' | 'close' | 'name' | 'move' | 'ai' | 'stock' | 'public' | null>(null);
   const start = useMemo(() => (a ? formOf(a) : null), [a && JSON.stringify([a.limits, a.payees, a.categories])]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setF(start); }, [start]);
   if (!a) return <Empty title="No agent here"><p>This link does not match one of your agents.</p><Link className="btn quiet" href="/app/agents">All agents</Link></Empty>;
@@ -65,6 +66,7 @@ export function AgentPage({ id }: { id: string }) {
           <Fold title="Lock, rename or close"><table className="rows acts"><tbody>
             <tr><th scope="row">Name and purpose</th><td>Only you see these.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('name')}>Edit</button></td></tr>
             <tr><th scope="row">Its address</th><td><Addr value={a.signer} /></td><td><Copy text={a.signer} /></td></tr>
+            {health.registry && <tr><th scope="row">Public record</th><td>{a.identity ? <>Agent {a.identity} on ERC-8004. <Link className="link" href={`/analytics/${a.id}`}>See its page</Link></> : 'Off. Turn it on to give this agent a public name and a daily statement on Base.'}</td><td>{!a.identity && <button type="button" className="btn small quiet" onClick={() => setOpen('public')}>Make public</button>}</td></tr>}
             <tr><th scope="row">Lock</th><td>For a leaked setup. Stops it even outside Rovix.</td><td><button type="button" className={`btn small ${a.status === 'suspended' ? 'blue' : 'quiet'}`} disabled={!!busy} onClick={() => (a.status === 'suspended' ? status('resumeAgent', `${a.name} can spend again`) : status('suspendAgent', `${a.name} is locked`))}>{a.status === 'suspended' ? 'Unlock' : 'Lock'}</button></td></tr>
             <tr><th scope="row">Close agent</th><td>Permanent. Its money comes back to you.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('close')}>Close agent</button></td></tr>
           </tbody></table></Fold>
@@ -73,6 +75,7 @@ export function AgentPage({ id }: { id: string }) {
       <section className="block" aria-labelledby="pays"><div className="head"><h2 id="pays" className="d d3">Payments</h2></div><PaymentTable agent={a.id} limit={6} /><p style={{ marginTop: 18 }}><Link className="link" href="/app/payments">All payments</Link></p></section>
 
       {open === 'ai' && <AiKey a={a} onClose={() => setOpen(null)} />}
+      {open === 'public' && <MakePublic a={a} onClose={() => setOpen(null)} />}
       {open === 'stock' && <StockBudget a={a} onClose={() => setOpen(null)} />}
       {open === 'share' && <GiveMoney a={a} onClose={() => setOpen(null)} />}
       {open === 'move' && <MoveDialog a={a} onClose={() => setOpen(null)} />}

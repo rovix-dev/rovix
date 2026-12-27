@@ -18,11 +18,11 @@ export async function call<T = any>(method: string, path: string, body?: unknown
 export interface Agent {
   id: string; number: string; name: string; purpose: string; signer: Address; status: 'active' | 'held' | 'suspended' | 'disabled'; limits: { perPayment: string; daily: string; monthly: string; approvedPayeesOnly: boolean; models: boolean }; aiCalls: number; aiKey: string | null;
   categories: string[] | null; payees: Address[]; allocated: string; available: string; reserved: string; credits: string; creditRelease: { amount: string; releaseAt: string } | null;
-  spentToday: string; spentThisMonth: string; spentTotal: string; payments: number; lastPaymentAt: string | null;
+  spentToday: string; spentThisMonth: string; spentTotal: string; payments: number; lastPaymentAt: string | null; identity: string | null;
 }
 export interface Account { account: { address: Address; owner: Address; frozen: boolean; hold: string | null; reconciledAt: string | null }; feeBps: number; totals: Record<'funded' | 'withdrawn' | 'spent' | 'volume' | 'fees' | 'inAccount' | 'free' | 'withAgents' | 'reserved' | 'creditsFree' | 'creditsWithAgents', string> & { pending: number; activeAgents: number }; agents: Agent[] }
 type Stage = 'loading' | 'setup' | 'offline' | 'connect' | 'signin' | 'open' | 'ready';
-interface Boot { missing: { name: string; what: string }[]; protocol: Address | null; models: boolean; modelFeeBps: number | null; stocks: boolean; contracts: { usdc: Address | null }; me: Me | null; account: Account | null }
+interface Boot { missing: { name: string; what: string }[]; protocol: Address | null; models: boolean; modelFeeBps: number | null; stocks: boolean; registry: Address | null; contracts: { usdc: Address | null }; me: Me | null; account: Account | null }
 interface Me { wallet: Address; account: { address: Address } | null; provider: any }
 
 interface Ctx {

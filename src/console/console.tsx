@@ -12,8 +12,8 @@ import { NETWORK, type WalletOption } from './wallet';
 
 const STOPS = [['', 'Overview'], ['money', 'Money'], ['agents', 'Agents'], ['payments', 'Payments'], ['selling', 'Selling'], ['settings', 'Settings']] as const;
 /** Each screen is its own download. All of them are fetched once the first one is up, so moving between them never waits. */
-const parts = { agent: () => import('./agent'), money: () => import('./money'), credits: () => import('./credits'), payments: () => import('./payments'), selling: () => import('./selling'), settings: () => import('./settings') };
-const AgentPage = lazy(() => parts.agent().then((m) => ({ default: m.AgentPage }))), MoneyPage = lazy(() => parts.money().then((m) => ({ default: m.MoneyPage }))), Credits = lazy(() => parts.credits().then((m) => ({ default: m.Credits }))), Payments = lazy(() => parts.payments().then((m) => ({ default: m.Payments }))), Selling = lazy(() => parts.selling().then((m) => ({ default: m.Selling }))), Settings = lazy(() => parts.settings().then((m) => ({ default: m.Settings })));
+const parts = { agent: () => import('./agent'), money: () => import('./money'), credits: () => import('./credits'), payments: () => import('./payments'), selling: () => import('./selling'), settings: () => import('./settings'), allow: () => import('./apps') };
+const AgentPage = lazy(() => parts.agent().then((m) => ({ default: m.AgentPage }))), MoneyPage = lazy(() => parts.money().then((m) => ({ default: m.MoneyPage }))), Credits = lazy(() => parts.credits().then((m) => ({ default: m.Credits }))), Payments = lazy(() => parts.payments().then((m) => ({ default: m.Payments }))), Selling = lazy(() => parts.selling().then((m) => ({ default: m.Selling }))), Settings = lazy(() => parts.settings().then((m) => ({ default: m.Settings }))), Allow = lazy(() => parts.allow().then((m) => ({ default: m.Allow })));
 
 /** The four that sit in the phone's tab bar. */
 const ICONS: Record<string, React.ReactNode> = {
@@ -22,7 +22,7 @@ const ICONS: Record<string, React.ReactNode> = {
   agents: <><path d="M19.8 8.2A8.7 8.7 0 1 0 19.8 15.8" /><circle cx="12" cy="12" r="2.6" fill="currentColor" /></>,
   payments: <path d="M5 3.5H19V20.5L16.7 18.7 14.3 20.5 12 18.7 9.7 20.5 7.3 18.7 5 20.5ZM9 8.5H15M9 13H15" />,
 };
-const VIEWS: Record<string, React.ComponentType> = { '': Overview, money: MoneyPage, credits: Credits, agents: Agents, payments: Payments, selling: Selling, settings: Settings };
+const VIEWS: Record<string, React.ComponentType> = { '': Overview, money: MoneyPage, credits: Credits, agents: Agents, payments: Payments, selling: Selling, settings: Settings, allow: Allow };
 
 export function Console() { return <RovixState><Frame /></RovixState>; }
 

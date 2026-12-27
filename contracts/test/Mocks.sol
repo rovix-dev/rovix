@@ -184,3 +184,75 @@ contract TestPool {
         require(IERC20(stock).balanceOf(address(this)) >= before + owed, "not paid");
     }
 }
+
+/// @dev The parts of the ERC-8004 registries Rovix uses, with the same signatures, events and
+///      rule against giving feedback on your own agent.
+contract TestIdentity {
+    mapping(uint256 => address) public ownerOf;
+    mapping(uint256 => string) public tokenURI;
+    uint256 public count;
+
+    event Registered(uint256 indexed agentId, string agentURI, address indexed owner);
+
+    function register(string memory agentURI) external returns (uint256 agentId) {
+        agentId = ++count;
+        ownerOf[agentId] = msg.sender;
+        tokenURI[agentId] = agentURI;
+        emit Registered(agentId, agentURI, msg.sender);
+    }
+
+    function isAuthorizedOrOwner(address who, uint256 agentId) external view returns (bool) {
+        require(ownerOf[agentId] != address(0), "ERC721NonexistentToken");
+        return ownerOf[agentId] == who;
+    }
+}
+
+contract TestReputation {
+    TestIdentity public immutable identity;
+    mapping(uint256 => uint64) public given;
+
+    event NewFeedback(
+        uint256 indexed agentId,
+        address indexed clientAddress,
+        uint64 feedbackIndex,
+        int128 value,
+        uint8 valueDecimals,
+        string indexed indexedTag1,
+        string tag1,
+        string tag2,
+        string endpoint,
+        string feedbackURI,
+        bytes32 feedbackHash
+    );
+
+    constructor(TestIdentity identity_) {
+        identity = identity_;
+    }
+
+    function giveFeedback(
+        uint256 agentId,
+        int128 value,
+        uint8 valueDecimals,
+        string calldata tag1,
+        string calldata tag2,
+        string calldata endpoint,
+        string calldata feedbackURI,
+        bytes32 feedbackHash
+    ) external {
+        require(!identity.isAuthorizedOrOwner(msg.sender, agentId), "Self-feedback not allowed");
+        endpoint;
+        _record(agentId, value, valueDecimals, tag1, tag2, feedbackURI, feedbackHash);
+    }
+
+    function _record(
+        uint256 agentId,
+        int128 value,
+        uint8 decimals,
+        string memory tag1,
+        string memory tag2,
+        string memory uri,
+        bytes32 hash
+    ) private {
+        emit NewFeedback(agentId, msg.sender, ++given[agentId], value, decimals, tag1, tag1, tag2, "", uri, hash);
+    }
+}
