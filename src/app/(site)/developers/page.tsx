@@ -1,15 +1,30 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Code } from '@/components/code';
+import { MODELS_ON } from '@/content/live';
 import { SITE } from '@/content/site';
 
-export const metadata: Metadata = { title: 'Developers', description: 'SDK, API and MCP server for giving agents a budget and charging agents for your service.' };
+export const metadata: Metadata = { title: 'Developers', description: 'One key for every AI model, an SDK for payments, and three lines to charge agents.' };
 
 export default function Developers() {
   return (
     <>
       <header className="page-top"><h1 className="d d1">Two lines to spend, three to sell</h1><p className="lede">Let your agent pay, or charge agents for your API.</p></header>
-      <section className="sec paper split" aria-labelledby="buy">
+      <section className="sec paper split" aria-labelledby="models">
+        <div className="prose"><h2 id="models" className="d d2">One key, every model</h2><p className="lede" style={{ marginTop: 20 }}>Change the address and key in any tool made for OpenAI. <code>rovix/auto</code> picks the cheapest model that fits.{!MODELS_ON && ' Opening soon.'}</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/models">Models guide</Link></p></div>
+        <Code label="With OpenAI’s own library">{`import OpenAI from 'openai'
+
+const ai = new OpenAI({
+  baseURL: '${SITE}/v1',
+  apiKey: process.env.ROVIX_AI_KEY, // rvx_ai_...
+})
+
+await ai.chat.completions.create({
+  model: 'rovix/auto',
+  messages: [{ role: 'user', content: 'Hello' }],
+})`}</Code>
+      </section>
+      <section className="sec split" aria-labelledby="buy">
         <div className="prose"><h2 id="buy" className="d d2">Let an agent buy</h2><p className="lede" style={{ marginTop: 20 }}>Swap <code>fetch</code> for <code>agent.fetch</code>. It pays when a service asks, up to your limit.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/sdk">SDK guide</Link></p></div>
         <div><Code label="Install">{`npm install ${SITE}/sdk/rovix-sdk.tgz`}</Code><Code label="Agent code">{`import { connect } from '@rovix/sdk/node'
 
@@ -19,7 +34,7 @@ const res = await agent.fetch('https://api.example.com/search?q=base', {}, {
   maxTotal: 50_000n, // USDC has six decimals, so this is $0.05
 })`}</Code></div>
       </section>
-      <section className="sec split" aria-labelledby="sell">
+      <section className="sec paper split" aria-labelledby="sell">
         <div className="prose"><h2 id="sell" className="d d2">Charge agents</h2><p className="lede" style={{ marginTop: 20 }}>Wrap your API. Rovix takes the payment.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/providers">Provider guide</Link></p></div>
         <Code label="Provider code">{`import { RovixProvider } from '@rovix/sdk'
 

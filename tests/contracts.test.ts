@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { encodeFunctionData, encodePacked, keccak256, parseAbi, toHex, zeroHash, type Address, type Hex } from 'viem';
+import { decodeErrorResult, encodeFunctionData, encodePacked, keccak256, parseAbi, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { RovixBuybackAbi, RovixConverterAbi } from '../contracts/abi';
-import { RovixBuybackBytecode, RovixConverterBytecode } from '../contracts/abi/bytecode';
+import { RovixBuybackAbi, RovixStocksAbi } from '../contracts/abi';
+import { RovixBuybackBytecode, RovixStocksBytecode } from '../contracts/abi/bytecode';
 import { TestRouter, TestToken } from '../contracts/abi/test';
 import {
-  startChain, deployProtocol, openAccount, user, usd, revertName, events, paymentTypes, voucherTypes, type Chain, type Deployment,
+  startChain, deployProtocol, openAccount, user, usd, revertName, events, paymentTypes, stockPaymentTypes, voucherTypes, TestFeed, TestPool, TestStock, type Chain, type Deployment,
   RovixAccountAbi as A, RovixProtocolAbi as P, RovixReserveAbi as R, RovixSettlementAbi as S, RovixRevenueAbi as V, TestUSDC,
 } from './chain';
 
@@ -15,7 +15,7 @@ beforeAll(async () => { c = await startChain(); d = await deployProtocol(c); sna
 afterAll(() => c?.stop());
 beforeEach(async () => { await c.test.revert({ id: snap }); snap = await c.test.snapshot(); });
 
-const limits = (perPayment = 50, daily = 100, monthly = 300, approvedPayeesOnly = false) => ({ perPayment: usd(perPayment), daily: usd(daily), monthly: usd(monthly), approvedPayeesOnly });
+const limits = (perPayment = 50, daily = 100, monthly = 300, approvedPayeesOnly = false, models = false) => ({ perPayment: usd(perPayment), daily: usd(daily), monthly: usd(monthly), approvedPayeesOnly, models });
 const bal = (a: Address) => c.read<bigint>(d.usdc, TestUSDC.abi, 'balanceOf', [a]);
 const agentOf = (acct: Address, id: bigint) => c.read(acct, A, 'getAgent', [id]);
 const now = async () => (await c.pub.getBlock()).timestamp;
@@ -33,7 +33,7 @@ async function sign(acct: Address, key: ReturnType<typeof privateKeyToAccount>, 
   const signature = await key.signTypedData({ domain: { name: 'Rovix Account', version: '1', chainId: 31337, verifyingContract: acct }, types: paymentTypes, primaryType: 'Payment', message: m });
   return { m, signature };
 }
-const settle = async (acct: Address, s: Awaited<ReturnType<typeof sign>>, fee = s.m.maxFee) => c.write(d.operator, d.settlement, S, 'settle', [[{ account: acct, payment: s.m, fee, signature: s.signature }]]);
+const settle = async (acct: Address, s: Awaited<ReturnType<typeof sign>>, fee = s.m.maxFee) => c.write(d.operator, d.settlement, S, 'settle', [[{ account: acct, payment: s.m, fee, signature: s.signature, stock: zeroAddress, maxIn: 0n }]]);
 const pay = (acct: Address, s: Awaited<ReturnType<typeof sign>>, from: any = stranger) => c.write(from, acct, A, 'pay', [s.m, 0n, s.signature]);
 
 describe('accounts', () => {
@@ -54,7 +54,7 @@ describe('accounts', () => {
     const calls: [string, unknown[]][] = [
       ['createAgent', [payee, limits(), 0n, []]], ['setLimits', [1n, limits(1e6, 1e6, 1e6)]], ['setPayees', [1n, [payee], true]], ['setAllocation', [1n, usd(900)]],
       ['moveAllocation', [1n, 1n, 1n]], ['suspendAgent', [1n]], ['resumeAgent', [1n]], ['disableAgent', [1n]], ['changeSigner', [1n, payee]], ['cancelNonce', [1n, 1n]],
-      ['withdraw', [payee, 1n]], ['setFrozen', [true]], ['rescueToken', [d.usdc, payee, 1n]], ['buyCredits', [1n]], ['redeemCredits', [1n]], ['allocateCredits', [1n, 1n]],
+      ['withdraw', [payee, 1n]], ['setFrozen', [true]], ['withdrawToken', [d.usdc, payee, 1n]], ['setStockBudget', [1n, d.stock, 1n]], ['setSlippage', [100]], ['buyCredits', [1n]], ['redeemCredits', [1n]], ['allocateCredits', [1n, 1n]],
       ['requestCreditRelease', [payee, 1n]], ['completeCreditRelease', [payee]], ['transferOwnership', [payee]], ['multicall', [[]]],
     ];
     for (const who of [stranger, d.admin, d.operator, key]) for (const [fn, args] of calls) expect(await revertName(c.write(who as any, acct, A, fn, args)), `${fn} by ${who.address}`).toBe('NotOwner');
@@ -202,7 +202,7 @@ describe('payments', () => {
   it('settles the good payments in a batch when others fail', async () => {
     const { acct, key } = await setup();
     const good = await sign(acct, key), bad = await sign(acct, key, { amount: usd(90) }), good2 = await sign(acct, key, { payee: payee2 });
-    const item = (s: any, account = acct) => ({ account, payment: s.m, fee: s.m.maxFee, signature: s.signature });
+    const item = (s: any, account = acct) => ({ account, payment: s.m, fee: s.m.maxFee, signature: s.signature, stock: zeroAddress, maxIn: 0n });
     const r = await c.write(d.operator, d.settlement, S, 'settle', [[item(good), item(bad), item(good, stranger.address), item(good), item(good2)]]);
     expect(events(r, S).filter((e) => e.eventName === 'PaymentFailed')).toHaveLength(3);
     expect(await bal(payee)).toBe(usd(10)); expect(await bal(payee2)).toBe(usd(10));
@@ -212,7 +212,7 @@ describe('payments', () => {
   it('refuses a batch sent with too little gas instead of skipping payments', async () => {
     const { acct, key } = await setup();
     const s = await sign(acct, key);
-    const args = [[{ account: acct, payment: s.m, fee: s.m.maxFee, signature: s.signature }]] as const;
+    const args = [[{ account: acct, payment: s.m, fee: s.m.maxFee, signature: s.signature, stock: zeroAddress, maxIn: 0n }]] as const;
     for (const gas of [120_000n, 200_000n, 300_000n]) await expect(c.pub.simulateContract({ account: d.operator, address: d.settlement, abi: S, functionName: 'settle', args, gas } as any)).rejects.toThrow();
     const r = await settle(acct, s); expect(await bal(payee)).toBe(usd(10));
     expect(Number(r.gasUsed)).toBeLessThan(230_000);
@@ -327,27 +327,98 @@ describe('receipts, revenue and assets', () => {
     expect(await c.read(bb, RovixBuybackAbi, 'totalSpent')).toBe(usd(80));
   });
 
-  it('converts only listed assets, into a real account, at or above the quoted minimum', async () => {
-    const router = await c.deploy(d.admin, TestRouter.abi, TestRouter.bytecode);
-    const stock = await c.deploy(d.admin, TestToken.abi, TestToken.bytecode, ['Stock', 'STK']);
-    const cv = await c.deploy(d.admin, RovixConverterAbi, RovixConverterBytecode, [d.protocol, router]);
-    const acct = await openAccount(c, d, owner, 0n);
-    const erc = parseAbi(['function approve(address,uint256) returns (bool)']);
-    await c.write(d.admin, stock, TestToken.abi, 'mint', [owner.address, 1000n]); await c.write(owner, stock, erc, 'approve', [cv, 1000n]);
-    await c.write(d.admin, d.usdc, TestUSDC.abi, 'mint', [router, usd(1000)]);
-    await c.write(d.admin, router, TestRouter.abi, 'setRate', [usd(0.1), 1n, false]);
-    const dl = (await now()) + 600n; const go = (o: any = {}) => c.write(owner, cv, RovixConverterAbi, 'convert', [stock, 3000, 1000n, o.min ?? usd(99), o.to ?? acct, o.dl ?? dl]);
-    expect(await revertName(go())).toBe('NotEligible');
-    expect(await revertName(c.write(stranger, cv, RovixConverterAbi, 'setAsset', [stock, true]))).toBe('NotAdmin');
-    await c.write(d.admin, cv, RovixConverterAbi, 'setAsset', [stock, true]);
-    await c.write(d.admin, cv, RovixConverterAbi, 'setSpread', [50]);
-    expect(await revertName(go({ to: payee }))).toBe('NotAnAccount');
-    expect(await revertName(go({ dl: 1n }))).toBe('Expired');
-    expect(await revertName(go({ min: usd(99.6) }))).toBe('BelowMinimum');
-    await c.write(d.admin, router, TestRouter.abi, 'setRate', [usd(0.1), 1n, true]);
-    expect(await revertName(go())).toBe('BelowMinimum');
-    await c.write(d.admin, router, TestRouter.abi, 'setRate', [usd(0.1), 1n, false]);
-    await go(); expect(await bal(acct)).toBe(usd(99.5)); expect(await bal(d.revenue)).toBe(usd(0.5)); expect(await bal(cv)).toBe(0n);
+});
+
+describe('paying from a stock', () => {
+  const UNIT = 10n ** 8n, held = (a: Address) => c.read<bigint>(d.stock, TestStock.abi, 'balanceOf', [a]), budget = (acct: Address, id = 1n) => c.read<bigint>(acct, A, 'stockBudget', [id, d.stock]);
+  async function holder(l = limits(200, 400, 900), alloc = 0n) {
+    const s = await setup(l, alloc); await c.write(d.admin, d.stock, TestStock.abi, 'mint', [s.acct, 10n * UNIT]); await c.write(owner, s.acct, A, 'setStockBudget', [1n, d.stock, 4n * UNIT]); return s;
+  }
+  type S2 = { m: any; signature: Hex; stock: Address; maxIn: bigint };
+  async function signStock(acct: Address, key: ReturnType<typeof privateKeyToAccount>, o: any = {}): Promise<S2> {
+    const amount = o.amount ?? usd(30), { stock = d.stock, maxIn = 10n * UNIT, ...rest } = o;
+    const m = { agentId: 1n, payee, amount, maxFee: (amount * 150n) / 10000n, nonce: ++n, deadline: (await now()) + 600n, ref: zeroHash, ...rest };
+    return { m, stock, maxIn, signature: await key.signTypedData({ domain: { name: 'Rovix Account', version: '1', chainId: 31337, verifyingContract: acct }, types: stockPaymentTypes, primaryType: 'StockPayment', message: { ...m, stock, maxIn } }) };
+  }
+  const payS = (acct: Address, s: S2, from: any = stranger) => c.write(from, acct, A, 'payWithStock', [s.m, 0n, s.stock, s.maxIn, s.signature]);
+
+  it('sells just enough, pays the payee USDC and leaves nothing behind', async () => {
+    const { acct, key } = await holder(), s = await signStock(acct, key), before = await held(acct);
+    const r = await c.write(d.operator, d.settlement, S, 'settle', [[{ account: acct, payment: s.m, fee: s.m.maxFee, signature: s.signature, stock: s.stock, maxIn: s.maxIn }]]);
+    const spent = before - (await held(acct)), e = events(r, A).find((x) => x.eventName === 'StockSpent');
+    expect(await bal(payee)).toBe(usd(30)); expect(await bal(d.revenue)).toBe(usd(0.45)); expect(await bal(acct)).toBe(usd(1000));
+    expect(spent).toBe(20_300_000n); // $30.45 at $150 a share.
+    expect(e.args).toMatchObject({ spent, usdc: usd(30.45) }); expect(await budget(acct)).toBe(4n * UNIT - spent);
+    expect([await held(d.stocks), await bal(d.stocks)]).toEqual([0n, 0n]);
+    expect(await c.read(d.stock, TestStock.abi, 'allowance', [acct, d.stocks])).toBe(0n);
+    expect(await c.read(acct, A, 'unallocated')).toBe(usd(1000));
+    expect(await revertName(payS(acct, s))).toBe('NonceAlreadyUsed');
+  });
+
+  it('counts against the same limits as every other payment', async () => {
+    const { acct, key } = await holder(limits(50, 80, 900, true), usd(100));
+    expect(await revertName(payS(acct, await signStock(acct, key)))).toBe('PayeeNotApproved');
+    await c.write(owner, acct, A, 'setPayees', [1n, [payee], true]);
+    expect(await revertName(payS(acct, await signStock(acct, key, { amount: usd(50) })))).toBe('OverPerPaymentLimit');
+    await payS(acct, await signStock(acct, key, { amount: usd(40) }));
+    expect(await revertName(pay(acct, await sign(acct, key, { amount: usd(45) })))).toBe('OverDailyLimit');
+    await c.write(owner, acct, A, 'setFrozen', [true]); expect(await revertName(payS(acct, await signStock(acct, key)))).toBe('AccountFrozen');
+  });
+
+  it('never spends past the budget, what was signed, or what the account holds', async () => {
+    const { acct, key } = await holder();
+    expect(await revertName(payS(acct, await signStock(acct, key, { maxIn: 20_000_000n })))).toBe('PriceTooFar');
+    await c.write(owner, acct, A, 'setStockBudget', [1n, d.stock, 10_000_000n]); expect(await revertName(payS(acct, await signStock(acct, key)))).toBe('PriceTooFar');
+    await c.write(owner, acct, A, 'setStockBudget', [1n, d.stock, 0n]); expect(await revertName(payS(acct, await signStock(acct, key)))).toBe('OverStockBudget');
+    await c.write(owner, acct, A, 'setStockBudget', [1n, d.stock, 4n * UNIT]); await c.write(owner, acct, A, 'withdrawToken', [d.stock, owner.address, 10n * UNIT]);
+    expect(await revertName(payS(acct, await signStock(acct, key)))).toContain('0xe450d38c');
+    expect(await held(owner.address)).toBe(10n * UNIT);
+  });
+
+  it('refuses a price far from the feed, a stale feed, and a pool that pays short', async () => {
+    const { acct, key } = await holder(), price = (n: number, short = false) => c.write(d.admin, d.pool, TestPool.abi, 'set', [BigInt(n * 100) * 10n ** 6n, short]);
+    await price(145); expect(await revertName(payS(acct, await signStock(acct, key)))).toBe('PriceTooFar'); // 3.4% below.
+    await price(146); await payS(acct, await signStock(acct, key)); // 2.7% below.
+    await c.write(owner, acct, A, 'setSlippage', [100]); expect(await revertName(payS(acct, await signStock(acct, key)))).toBe('PriceTooFar');
+    expect(await revertName(c.write(owner, acct, A, 'setSlippage', [1001]))).toBe('SlippageTooHigh');
+    await price(150, true); expect(await revertName(payS(acct, await signStock(acct, key)))).toBe('StockSoldShort');
+    await price(150); await c.test.increaseTime({ seconds: 4 * 86400 + 60 }); await c.test.mine({ blocks: 1 });
+    expect(await revertName(payS(acct, await signStock(acct, key)))).toBe('StalePrice');
+    await c.write(d.admin, d.feed, TestFeed.abi, 'set', [0n, await now()]); expect(await revertName(payS(acct, await signStock(acct, key)))).toBe('StalePrice');
+  });
+
+  it('takes only what the agent signed, only for listed stocks, and only pays the real pool', async () => {
+    const { acct, key } = await holder(), s = await signStock(acct, key, { maxIn: 21_000_000n });
+    expect(await revertName(payS(acct, { ...s, maxIn: 30_000_000n }))).toBe('BadSignature');
+    expect(await revertName(pay(acct, { m: s.m, signature: s.signature } as any))).toBe('BadSignature');
+    const other = await c.deploy(d.admin, TestStock.abi, TestStock.bytecode); await c.write(d.admin, other, TestStock.abi, 'mint', [acct, UNIT]); await c.write(owner, acct, A, 'setStockBudget', [1n, other, UNIT]);
+    expect(await revertName(payS(acct, await signStock(acct, key, { stock: other })))).toBe('NotListed');
+    expect(await revertName(c.write(stranger, d.stocks, RovixStocksAbi, 'uniswapV3SwapCallback', [1n, 0n, '0x']))).toBe('NotThePool');
+    expect(await revertName(c.write(stranger, d.stocks, RovixStocksAbi, 'buyUsdc', [d.stock, usd(1), UNIT, 300n]))).toContain("0xfb8f41b2");
+    expect(await revertName(c.deploy(d.admin, RovixStocksAbi, RovixStocksBytecode, [d.usdc, [{ token: other, pool: d.pool, feed: d.feed }]]))).toContain('0xce6b4a56');
+  });
+});
+
+describe('charging for AI models', () => {
+  const charge = (acct: Address, amount: bigint, o: any = {}) => c.write(o.from ?? d.operator, d.settlement, S, 'chargeModels', [[{ account: acct, agentId: o.agentId ?? 1n, amount, nonce: o.nonce ?? ++n }]]);
+  const outcome = async (p: Promise<any>) => { const e = events(await p, S, A).find((x) => x.eventName === 'PaymentFailed' || x.eventName === 'ModelsCharged'); return e.eventName === 'ModelsCharged' ? 'charged' : decodeErrorResult({ abi: A as any, data: e.args.reason }).errorName; };
+
+  it('only goes to Rovix revenue, only if the owner allows it, inside the same limits', async () => {
+    const { acct } = await setup(limits(5, 8, 300), usd(100));
+    expect(await outcome(charge(acct, usd(1)))).toBe('ModelsNotAllowed');
+    await c.write(owner, acct, A, 'setLimits', [1n, limits(5, 8, 300, true, true)]);
+    expect(await outcome(charge(acct, usd(4), { nonce: 77n }))).toBe('charged'); expect(await bal(d.revenue)).toBe(usd(4)); expect((await agentOf(acct, 1n) as any).allocation).toBe(usd(96));
+    expect(await outcome(charge(acct, usd(1), { nonce: 77n }))).toBe('NonceAlreadyUsed');
+    expect(await outcome(charge(acct, usd(5.01)))).toBe('OverPerPaymentLimit'); expect(await outcome(charge(acct, usd(4.5)))).toBe('OverDailyLimit');
+    await c.write(owner, acct, A, 'setAllocation', [1n, usd(1)]); expect(await outcome(charge(acct, usd(2)))).toBe('OverAllocation');
+    await c.write(owner, acct, A, 'suspendAgent', [1n]); expect(await outcome(charge(acct, usd(0.5)))).toBe('AgentNotActive');
+  });
+
+  it('cannot be called by anyone but the operator through the settlement contract', async () => {
+    const { acct, key } = await setup(limits(5, 8, 300, false, true), usd(100));
+    for (const who of [stranger, d.admin, owner]) expect(await revertName(charge(acct, usd(1), { from: who }))).toBe('NotOperator');
+    for (const who of [stranger, d.admin, d.operator, owner]) expect(await revertName(c.write(who, acct, A, 'chargeModels', [1n, usd(1), 5n]))).toBe('NotSettlement');
+    void key;
   });
 });
 
@@ -374,6 +445,6 @@ it('always adds up: 250 random actions, checked after each one', async () => {
     const [rh, ro] = await c.read<[bigint, bigint]>(d.reserve, R, 'backing'); expect(rh).toBe(ro);
   }
   expect(ok).toBeGreaterThan(100);
-  const parts = await Promise.all([acct, d.reserve, d.revenue, payee, owner.address].map(bal));
+  const parts = await Promise.all([acct, d.pool, d.reserve, d.revenue, payee, owner.address].map(bal));
   expect(parts.reduce((a, b) => a + b, 0n)).toBe(issued);
 }, 180_000);

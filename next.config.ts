@@ -11,6 +11,7 @@ export default {
   agentRules: false,
   experimental: { agentUpgrade: false },
   serverExternalPackages: ['@electric-sql/pglite', 'pg'],
+  redirects: async () => [{ source: '/docs/tokenized-assets', destination: '/docs/stocks', permanent: true }],
   headers: async () => [
     { source: '/:path*', headers: [
       { key: 'content-security-policy', value: csp }, { key: 'x-content-type-options', value: 'nosniff' }, { key: 'referrer-policy', value: 'strict-origin-when-cross-origin' },

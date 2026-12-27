@@ -113,3 +113,74 @@ contract TestRouter is ISwapRouter02 {
         IERC20(tokenOut).transfer(to, out);
     }
 }
+
+/// @dev A stock token: 8 decimals, like the ones Coinbase issues.
+contract TestStock is ERC20("NVIDIA", "NVDAc") {
+    function decimals() public pure override returns (uint8) {
+        return 8;
+    }
+
+    function mint(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+}
+
+contract TestFeed {
+    int256 public answer;
+    uint256 public updatedAt;
+
+    function decimals() external pure returns (uint8) {
+        return 8;
+    }
+
+    function set(int256 answer_, uint256 updatedAt_) external {
+        answer = answer_;
+        updatedAt = updatedAt_;
+    }
+
+    function latestRoundData() external view returns (uint80, int256, uint256, uint256, uint80) {
+        return (1, answer, updatedAt, updatedAt, 1);
+    }
+}
+
+interface ISwapCallback {
+    function uniswapV3SwapCallback(int256 amount0, int256 amount1, bytes calldata data) external;
+}
+
+/// @dev Sells USDC for a stock at a set price, through the same call and callback as a real
+///      pool: money out first, then payment. `short` makes it pay out less than asked.
+contract TestPool {
+    address public immutable token0;
+    address public immutable token1;
+    address public immutable usdc;
+    uint256 public price;
+    bool public short;
+
+    constructor(address t0, address t1, address usdc_) {
+        token0 = t0;
+        token1 = t1;
+        usdc = usdc_;
+    }
+
+    /// @param price_ Dollars per share, with 8 decimals.
+    function set(uint256 price_, bool short_) external {
+        price = price_;
+        short = short_;
+    }
+
+    function swap(address to, bool zeroForOne, int256 amount, uint160, bytes calldata data)
+        external
+        returns (int256 amount0, int256 amount1)
+    {
+        address stock = zeroForOne ? token0 : token1;
+        require(amount < 0 && stock != usdc, "exact output of USDC only");
+        uint256 out = uint256(-amount);
+        // USDC has 6 decimals, the stock 8 and the price 8.
+        uint256 owed = (out * 1e10 + price - 1) / price;
+        IERC20(usdc).transfer(to, short ? out / 2 : out);
+        uint256 before = IERC20(stock).balanceOf(address(this));
+        (amount0, amount1) = zeroForOne ? (int256(owed), amount) : (amount, int256(owed));
+        ISwapCallback(msg.sender).uniswapV3SwapCallback(amount0, amount1, data);
+        require(IERC20(stock).balanceOf(address(this)) >= before + owed, "not paid");
+    }
+}

@@ -6,13 +6,24 @@ import {IRovixAccount, IRovixProtocol, IRovixReserve, Payment, Voucher} from "./
 
 /// @title RovixSettlement
 /// @notice Submits signed payments in batches and records receipt roots. Holds no
-///         funds. Operators can only pass along what agents signed.
+///         funds. Operators can pass along what agents signed, and charge for AI use where
+///         an owner allows it. Each account checks both against its own limits.
 contract RovixSettlement {
     struct PaymentItem {
         address account;
         Payment payment;
         uint256 fee;
         bytes signature;
+        /// @dev Zero to pay from the agent's USDC.
+        address stock;
+        uint256 maxIn;
+    }
+
+    struct ModelItem {
+        address account;
+        uint256 agentId;
+        uint256 amount;
+        uint256 nonce;
     }
 
     struct ClaimItem {
@@ -31,6 +42,7 @@ contract RovixSettlement {
     /// @dev Checked before each item. Without it, gas estimation can settle on an amount
     ///      where an item runs out of gas, gets caught, and is reported as failed.
     uint256 public constant GAS_PER_ITEM = 300_000;
+    uint256 public constant GAS_PER_STOCK_ITEM = 900_000;
 
     IRovixProtocol public immutable protocol;
     mapping(address => bool) public isOperator;
@@ -65,15 +77,38 @@ contract RovixSettlement {
     ///         bad payment cannot hold up the others.
     function settle(PaymentItem[] calldata items) external onlyOperator {
         for (uint256 i; i < items.length; ++i) {
-            if (gasleft() < GAS_PER_ITEM) revert NotEnoughGas();
             PaymentItem calldata it = items[i];
+            if (gasleft() < (it.stock == address(0) ? GAS_PER_ITEM : GAS_PER_STOCK_ITEM)) revert NotEnoughGas();
             if (!protocol.isAccount(it.account)) {
                 emit PaymentFailed(it.account, it.payment.agentId, it.payment.nonce, "unknown account");
                 continue;
             }
-            try IRovixAccount(it.account).pay(it.payment, it.fee, it.signature) {}
+            if (it.stock == address(0)) {
+                try IRovixAccount(it.account).pay(it.payment, it.fee, it.signature) {}
+                catch (bytes memory reason) {
+                    emit PaymentFailed(it.account, it.payment.agentId, it.payment.nonce, reason);
+                }
+            } else {
+                try IRovixAccount(it.account).payWithStock(it.payment, it.fee, it.stock, it.maxIn, it.signature) {}
+                catch (bytes memory reason) {
+                    emit PaymentFailed(it.account, it.payment.agentId, it.payment.nonce, reason);
+                }
+            }
+        }
+    }
+
+    /// @notice Charge agents for the AI models they used.
+    function chargeModels(ModelItem[] calldata items) external onlyOperator {
+        for (uint256 i; i < items.length; ++i) {
+            if (gasleft() < GAS_PER_ITEM) revert NotEnoughGas();
+            ModelItem calldata it = items[i];
+            if (!protocol.isAccount(it.account)) {
+                emit PaymentFailed(it.account, it.agentId, it.nonce, "unknown account");
+                continue;
+            }
+            try IRovixAccount(it.account).chargeModels(it.agentId, it.amount, it.nonce) {}
             catch (bytes memory reason) {
-                emit PaymentFailed(it.account, it.payment.agentId, it.payment.nonce, reason);
+                emit PaymentFailed(it.account, it.agentId, it.nonce, reason);
             }
         }
     }

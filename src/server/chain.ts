@@ -2,10 +2,11 @@ import { createPublicClient, defineChain, fallback, http, type Address, type Hex
 import { base, baseSepolia } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 import { RovixProtocolAbi } from '@contracts/abi';
+import { RELEASE } from '@/lib/network';
 import { env } from './env';
 
 
-export interface Contracts { usdc: Address; settlement: Address; reserve: Address; revenue: Address; deployedAt: bigint }
+export interface Contracts { usdc: Address; settlement: Address; reserve: Address; revenue: Address; stocks: Address; deployedAt: bigint }
 
 let client: PublicClient | undefined, contracts: Promise<Contracts> | undefined;
 
@@ -40,15 +41,34 @@ export function protocolAddress(): Address {
 }
 export class NotDeployed extends Error { constructor() { super('The Rovix contracts are not configured'); } }
 
+/** Puts the current contracts on chain if they are not there yet. They can only land at this one address, once. */
+async function deployRelease(address: Address) {
+  const live = async () => ((await pub().getCode({ address })) ?? '0x').length > 2;
+  if (await live()) return;
+  const { release, FACTORY } = await import('./release'), { withLease } = await import('./db'), me = operator(), r = release(env().network.usdc!, RELEASE.admin, me.address);
+  if (r.address !== address) throw new Error(`These contracts would land at ${r.address}, not ${address}. Update RELEASE before shipping a change to them.`);
+  await withLease('release', 90, async () => {
+    if (await live()) return;
+    const [nonce, fees] = await Promise.all([pub().getTransactionCount({ address: me.address, blockTag: 'pending' }), pub().estimateFeesPerGas()]);
+    const raw = await me.signTransaction({ chainId: chainOf().id, type: 'eip1559', to: FACTORY, data: r.data, gas: 13_000_000n, nonce, maxFeePerGas: fees.maxFeePerGas * 2n, maxPriorityFeePerGas: fees.maxPriorityFeePerGas });
+    const hash = await pub().sendRawTransaction({ serializedTransaction: raw });
+    console.log('deploying the contracts in', hash);
+    await pub().waitForTransactionReceipt({ hash, timeout: 40_000 });
+  });
+  for (let i = 0; i < 15 && !(await live()); i++) await new Promise((ok) => setTimeout(ok, 1000));
+  if (!(await live())) throw new Error('The contracts are still being deployed.');
+}
+
 /** The other contracts are read from the protocol, so one address is all there is to configure. */
 export function getContracts(): Promise<Contracts> {
   return (contracts ??= (async () => {
     const address = protocolAddress();
     const get = (functionName: any) => pub().readContract({ address, abi: RovixProtocolAbi, functionName }) as Promise<any>;
-    const [usdc, settlement, reserve, revenue, deployedAt] = await Promise.all([get('usdc'), get('settlement'), get('reserve'), get('revenue'), get('deployedAt')]);
+    const all = () => Promise.all([get('usdc'), get('settlement'), get('reserve'), get('revenue'), get('stocks'), get('deployedAt')]);
+    const [usdc, settlement, reserve, revenue, stocks, deployedAt] = await all().catch(async (e) => { if (address !== RELEASE.current) throw e; await deployRelease(address); return all(); });
     const expected = env().network.usdc;
     if (expected && usdc.toLowerCase() !== expected.toLowerCase()) throw new Error(`The protocol uses ${usdc}, which is not Circle's USDC on ${env().network.name}`);
-    return { usdc, settlement, reserve, revenue, deployedAt };
+    return { usdc, settlement, reserve, revenue, stocks, deployedAt };
   })().catch((e) => { contracts = undefined; throw e; }));
 }
 

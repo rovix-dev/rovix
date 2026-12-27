@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { MIGRATIONS } from './schema';
 import { env } from './env';
+import { RELEASE } from '@/lib/network';
 
 /** One small interface over Postgres, with an embedded Postgres for local work. */
 export type Row = Record<string, any>;
@@ -58,12 +59,31 @@ async function migrate(d: Db) {
   });
 }
 
+/**
+ * The ledger of the contracts this version replaced is kept, out of the way, in a schema of
+ * its own. The new contracts start with empty books, because every balance on them is new.
+ */
+async function setAside(d: Db) {
+  const { protocol } = env();
+  if (protocol?.toLowerCase() !== RELEASE.current.toLowerCase()) return;
+  const old = `cursor:${RELEASE.replaced.toLowerCase()}`, seen = async (q: Query) => (await q('select 1 from chain_state where key = $1', [old])).length > 0;
+  if (!(await seen(d.query).catch(() => false))) return;
+  await d.tx(async (q) => {
+    await q('lock table migrations in access exclusive mode');
+    if (!(await seen(q))) return;
+    await q('create schema if not exists rovix_v1');
+    for (const { t } of await q("select tablename as t from pg_tables where schemaname = current_schema()")) await q(`alter table "${t}" set schema rovix_v1`);
+    for (const { f } of await q("select p.oid::regprocedure::text as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = current_schema() and p.proname like 'ledger\\_%'")) await q(`alter function ${f} set schema rovix_v1`);
+  }).catch(async (e) => { if (await seen(d.query).catch(() => false)) throw e; }); // Another request got there first.
+}
+
 const g = globalThis as unknown as { __rovixDb?: Promise<Db> };
 export function db(): Promise<Db> {
   return (g.__rovixDb ??= (async () => {
     const url = env().databaseUrl;
     if (!url && process.env.NODE_ENV === 'production' && !process.env.ROVIX_EMBEDDED_DB) throw new NotReady();
     const d = url === 'memory:' ? await openEmbedded(undefined) : url ? await openPg(url) : await openEmbedded(process.env.ROVIX_EMBEDDED_DB || '.data/db');
+    await setAside(d);
     await migrate(d);
     // One database, one deployment. Balances from another set of contracts must never mix in.
     const { protocol } = env();

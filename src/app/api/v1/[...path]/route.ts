@@ -7,9 +7,15 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
+/** The public record is looked at every hour by a schedule, so it also keeps the hourly seals going when nothing else does. */
+async function GET(req: Request) {
+  const res = await handle(req);
+  if (res.ok && new URL(req.url).pathname.endsWith('/record') && !missingSetup().length) after(() => runJobsIfDue().catch((e) => console.error('background jobs:', e)));
+  return res;
+}
 async function POST(req: Request) {
   const res = await handle(req);
   if (res.ok && !missingSetup().length) after(() => runJobsIfDue().catch((e) => console.error('background jobs:', e)));
   return res;
 }
-export { handle as GET, POST, handle as PUT, handle as PATCH, handle as DELETE };
+export { GET, POST, handle as PUT, handle as PATCH, handle as DELETE };

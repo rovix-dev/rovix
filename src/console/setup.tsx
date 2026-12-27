@@ -1,9 +1,10 @@
 'use client';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
-import { createWalletClient, formatEther, getContractAddress, http, isAddress, type Address, type Hex } from 'viem';
+import { createWalletClient, formatEther, getAddress, getContractAddress, http, isAddress, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { CHAIN, chainReader, explain } from './signing';
+import { STOCKS } from '@/lib/network';
 import { NETWORK } from './wallet';
 import { Busy, Copy, Field, Skeleton } from './ui';
 
@@ -43,7 +44,7 @@ export function Setup() {
       if (await pub.getTransactionCount({ address: server.address }) !== 0) throw new Error('This server key has been used before. Reload this page to start with a new one.');
       // Base needs only a token tip. Leaving the fee to defaults could ask for more ETH than the page did.
       const { baseFeePerGas } = await pub.getBlock(), tip = 1_000_000n, fees = { maxPriorityFeePerGas: tip, maxFeePerGas: (baseFeePerGas ?? 0n) * 2n + tip };
-      const tx = { abi: RovixProtocolAbi, bytecode: RovixProtocolBytecode, args: [NETWORK.usdc!, admin.trim() as Address, server.address] } as const;
+      const tx = { abi: RovixProtocolAbi, bytecode: RovixProtocolBytecode, args: [NETWORK.usdc!, admin.trim() as Address, server.address, NETWORK.id === 8453 ? STOCKS.map(({ token, pool, feed }) => ({ token, pool: getAddress(pool), feed })) : []] } as const;
       const hash = await createWalletClient({ account: server, chain: CHAIN, transport: http(CHAIN.rpcUrls.default.http[0]) }).deployContract({ ...tx, ...fees, nonce: 0 });
       if ((await pub.waitForTransactionReceipt({ hash })).status !== 'success') throw new Error('The network rejected the transaction.');
       setDone(true);

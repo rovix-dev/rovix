@@ -25,12 +25,12 @@ export async function reconcileAccount(address: string): Promise<{ ok: boolean; 
     pub().readContract({ address: c.reserve, abi: RovixReserveAbi, functionName: 'balanceOf', args: [a], ...at }),
     ...agents.map((g) => pub().readContract({ address: a, abi: RovixAccountAbi, functionName: 'getAgent', args: [g.chain_id_num], ...at })),
   ]);
-  const ids = [L.vault(address), L.free(address), L.credits(address), ...agents.flatMap((g) => [L.agent(g.id), L.held(g.id)])];
+  const ids = [L.vault(address), L.free(address), L.credits(address), ...agents.flatMap((g) => [L.agent(g.id), L.held(g.id), L.ai(g.id)])];
   const b = await balances(d.query, ids);
   if ((await cursor()) !== block) return null; // The ledger moved while we read. Try again next time.
 
   const check = (name: string, ledger: bigint, chain: bigint): Check => ({ name, ledger: ledger.toString(), chain: chain.toString(), ok: ledger === chain });
-  const perAgent = agents.map((g, i) => check(`With ${g.name}`, b.get(L.agent(g.id))! + b.get(L.held(g.id))!, (chainAgents[i] as any).allocation));
+  const perAgent = agents.map((g, i) => check(`With ${g.name}`, b.get(L.agent(g.id))! + b.get(L.held(g.id))! + b.get(L.ai(g.id))!, (chainAgents[i] as any).allocation));
   const checks = [
     check('USDC in the account', b.get(L.vault(address))!, vault), check('Free to use', b.get(L.free(address))!, vault - allocated),
     check('Credits not given to an agent', b.get(L.credits(address))!, credits), ...perAgent,

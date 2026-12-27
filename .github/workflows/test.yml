@@ -21,7 +21,7 @@ jobs:
       - run: node scripts/build-packages.mjs
       - run: npm run typecheck
       - run: npm test
-      - run: npm test -- tests/system.test.ts
+      - run: npm test -- tests/release.test.ts tests/system.test.ts --no-file-parallelism
         env: { TEST_DATABASE_URL: 'postgres://postgres:test@localhost:5432/postgres' }
       - run: npm run test:e2e
         env: { CHROME: /usr/bin/google-chrome }

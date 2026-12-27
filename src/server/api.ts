@@ -10,6 +10,8 @@ import { env, missingSetup } from './env';
 import { ApiError, notFound } from './errors';
 import { feeBpsFor } from './fees';
 import { L, balance, post } from './ledger';
+import { callView, createAgentKey, modelsReady } from './models';
+import { requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
 import { reconcileAccount, reconcileReserve } from './reconcile';
@@ -48,12 +50,12 @@ const accountView = (a: Row) => ({ address: getAddress(a.address), owner: getAdd
 // ------------------------------------------------------------------ status
 
 on('GET', '/health', 'public', async () => {
-  const missing = missingSetup(), { network, protocol, converter, token } = env();
-  const out: Record<string, unknown> = { ok: missing.length === 0, missing, network: { id: network.id, name: network.name, testnet: network.testnet, explorer: network.explorer }, protocol, converter, token: token?.address ?? null };
+  const missing = missingSetup(), { network, protocol, token } = env();
+  const out: Record<string, unknown> = { ok: missing.length === 0, missing, network: { id: network.id, name: network.name, testnet: network.testnet, explorer: network.explorer }, protocol, token: token?.address ?? null, models: await modelsReady() };
   if (protocol) {
     try {
       const c = await getContracts();
-      out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue };
+      out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue, stocks: c.stocks };
       if (env().operatorKey) {
         const [gas, allowed, paused] = await Promise.all([pub().getBalance({ address: operator().address }), pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'isOperator', args: [operator().address] }), pub().readContract({ address: protocolAddress(), abi: RovixProtocolAbi, functionName: 'paused' })]);
         out.operator = { address: operator().address, allowed, gas: formatUnits(gas, 18), low: gas < 200_000_000_000_000n };
@@ -81,9 +83,9 @@ on('GET', '/transparency', 'public', async () => {
     pub().readContract({ address: c.reserve, abi: RovixReserveAbi, functionName: 'backing' }), rev('unsplit'), rev('buybackShare'), rev('liquidityShare'), rev('totalDeducted'), rev('totalToBuyback'), rev('totalToLiquidity'),
     pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'receiptBatches' })]);
   const inc = Object.fromEntries((await d.query("select id, abs(balance) as v from ledger_accounts where id like 'income:%'")).map((r) => [r.id.slice(7), r.v as bigint]));
-  const [n] = await d.query("select count(*) filter (where status in ('settled','accepted'))::int as payments, coalesce(sum(amount) filter (where status in ('settled','accepted')), 0)::text as volume, (select count(*) from agents)::int as agents from payments");
-  const income = { payments: inc.payments ?? 0n, redemptions: inc.redemptions ?? 0n, conversions: inc.conversions ?? 0n };
-  const total = income.payments + income.redemptions + income.conversions;
+  const [n] = await d.query("select count(*) filter (where status in ('settled','accepted'))::int as payments, coalesce(sum(amount) filter (where status in ('settled','accepted')), 0)::text as volume, (select count(*) from agents)::int as agents from payments where rail <> 'models'");
+  const income = { payments: inc.payments ?? 0n, redemptions: inc.redemptions ?? 0n, models: inc.models ?? 0n };
+  const total = income.payments + income.redemptions + income.models;
   const value = {
     network: env().network.name, testnet: env().network.testnet, contracts: { protocol: protocolAddress(), reserve: c.reserve, revenue: c.revenue, settlement: c.settlement },
     reserve: { held: backing[0], owed: backing[1] }, revenue: { total, ...income, deducted, net: total - deducted, waitingToSplit: unsplit, buybackWaiting: buybackShare, liquidityWaiting: liquidityShare, sentToBuyback: toBuyback, sentToLiquidity: toLiquidity },
@@ -120,7 +122,7 @@ const me = async (dev: Row) => {
 on('GET', '/me', 'session', (c) => me(c.dev!));
 /** Everything the console needs to open, in one answer, from our own records only, so it never waits for the network. Being signed out is an answer, not an error. */
 on('GET', '/session', 'public', async (c) => {
-  const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
+  const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, models: !!env().models, modelFeeBps: env().models?.feeBps ?? null, stocks: stocksOffered(c.req.headers.get('x-vercel-ip-country')), contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
   if (missing.length) return base;
   const dev = await sessionDeveloper(cookie(c.req)); if (!dev) return base;
   const who = await me(dev);
@@ -158,7 +160,7 @@ on('GET', '/account/reconciliation', 'read', async (c) => {
   return r ? { ok: r.ok, block: r.block, checks: r.detail, at: r.created_at } : { ok: null };
 });
 
-const MONEY_TYPES = ['deposit', 'conversion', 'withdrawal', 'credit_issue', 'credit_redemption', 'credit_allocation', 'credit_release', 'allocation'];
+const MONEY_TYPES = ['deposit', 'withdrawal', 'credit_issue', 'credit_redemption', 'credit_allocation', 'credit_release', 'allocation'];
 on('GET', '/account/money', 'read', async (c) => {
   const a = await accountOf(c.dev!), kinds = (c.url.searchParams.get('type') ?? '').split(',').filter((t) => MONEY_TYPES.includes(t));
   const rows = await (await db()).query(
@@ -214,10 +216,10 @@ on('GET', '/payments/export', 'read', async (c) => {
   return new Response(['id,date,agent,payee,service,category,paid from,status,amount usdc,fee usdc,refunded usdc,transaction,receipt', ...lines].join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="rovix-payments.csv"', 'cache-control': 'no-store' } });
 });
 
-const target = { rail: z.enum(['account', 'credits']).default('account'), requestId: z.string().max(40).optional(), payee: address.optional(), amount: amount.optional(), ref: bytes32.optional() };
+const target = { rail: z.enum(['account', 'credits', 'stock']).default('account'), stock: z.string().max(42).optional(), requestId: z.string().max(40).optional(), payee: address.optional(), amount: amount.optional(), ref: bytes32.optional() };
 on('POST', '/quotes', 'agent', async (c) => quote(c.agent!, read(c, z.object(target))));
 on('POST', '/payments', 'agent', async (c) => {
-  const b = read(c, z.object({ ...target, maxFee: z.string().regex(/^\d{1,18}$/).optional(), nonce: z.string().regex(/^\d{1,78}$/).optional(), deadline: z.number().int().optional(), voucher: z.object({ amount, fee: z.string().regex(/^\d{1,18}$/) }).optional(), signature: hex, idempotencyKey: z.string().min(1).max(100).optional(), wait: z.boolean().default(true) }));
+  const b = read(c, z.object({ ...target, maxFee: z.string().regex(/^\d{1,18}$/).optional(), maxIn: z.string().regex(/^\d{1,40}$/).optional(), nonce: z.string().regex(/^\d{1,78}$/).optional(), deadline: z.number().int().optional(), voucher: z.object({ amount, fee: z.string().regex(/^\d{1,18}$/) }).optional(), signature: hex, idempotencyKey: z.string().min(1).max(100).optional(), wait: z.boolean().default(true) }));
   const { payment, repeated } = await authorize(c.agent!.id, b as any);
   if (b.wait && ['authorized', 'submitted'].includes(payment.status)) await waitForPayment(payment.id, 20_000);
   return { payment: await onePayment(payment.id), repeated };
@@ -232,6 +234,52 @@ async function onePayment(id: string, account?: string) {
   const receipt = p.receipt_id ? (await receiptWithProof(d.query, p.receipt_id))?.receipt : null;
   return { ...paymentView(p), receipt };
 }
+
+// ------------------------------------------------------------------ AI models and stocks
+
+/** A key that can only spend on AI models, inside this agent's limits. Making one replaces the last. */
+on('POST', '/agents/:id/ai-key', 'session', async (c) => {
+  const a = await accountOf(c.dev!), d = await db(), [g] = await d.query("select * from agents where id = $1 and account = $2 and status <> 'disabled'", [c.params[0], a.address]);
+  if (!g) throw notFound('That agent');
+  await rateLimit(`aikey:${g.id}`, 20, 3600);
+  const k = await d.tx((q) => createAgentKey(q, g, { id: c.dev!.id, name: c.dev!.wallet }));
+  return { key: k.secret, baseUrl: `${c.origin}/v1` };
+});
+/** An agent with its own signing key can make its AI key itself. */
+on('POST', '/agent/ai-key', 'agent', async (c) => {
+  await rateLimit(`aikey:${c.agent!.id}`, 20, 3600);
+  const k = await (await db()).tx((q) => createAgentKey(q, c.agent!, { id: null, name: c.agent!.signer }));
+  return { key: k.secret, baseUrl: `${c.origin}/v1` };
+});
+on('GET', '/ai/calls', 'read', async (c) => {
+  const a = await accountOf(c.dev!), s = c.url.searchParams, before = s.get('before');
+  const rows = await (await db()).query(`select x.*, g.name as agent_name, r.id as receipt_id from ai_calls x join agents g on g.id = x.agent_id left join receipts r on r.payment_id = x.id
+    where x.account = $1 and x.status in ('done','written_off') and ($2::text is null or x.agent_id = $2) and ($3::timestamptz is null or x.created_at < $3) order by x.created_at desc, x.id limit $4`, [a.address, s.get('agent') || null, before && !Number.isNaN(Date.parse(before)) ? before : null, Math.min(Number(s.get('limit')) || 50, 100)]);
+  return { calls: rows.map(callView) };
+});
+on('GET', '/stocks', 'read', async (c) => { requireOffered(c.req.headers.get('x-vercel-ip-country')); return stocksOverview((await accountOf(c.dev!)).address); });
+
+/** The public record. Totals and seals, and the latest receipts without saying whose they are. */
+let record: { at: number; value: unknown } | undefined;
+on('GET', '/record', 'public', async () => {
+  if (record && Date.now() - record.at < 15_000) return record.value;
+  const d = await db(), c = await getContracts();
+  const [[p], [a], [r], seals, latest, days] = await Promise.all([
+    d.query("select count(*)::int as n, coalesce(sum(amount), 0)::text as volume, count(*) filter (where rail = 'stock')::int as stock, count(distinct agent_id)::int as agents from payments where status in ('settled','accepted') and rail <> 'models'"),
+    d.query("select count(*)::int as n, coalesce(sum(price), 0)::text as spent, count(distinct model)::int as models, count(distinct agent_id)::int as agents from ai_calls where status = 'done'"),
+    d.query("select count(*)::int as n, count(*) filter (where batch is not null)::int as sealed, count(distinct data->>'agentId' || (data->>'account'))::int as agents from receipts"),
+    d.query("select hash, created_at, payload from settlement_txs where kind = 'receipts' and status = 'mined' order by created_at desc limit 24"),
+    d.query("select x.data->>'rail' as kind, x.data->>'amount' as amount, x.data->>'fee' as fee, x.batch, x.created_at, c.model, p.stock from receipts x left join ai_calls c on c.id = x.payment_id left join payments p on p.id = x.payment_id order by x.created_at desc limit 12"),
+    d.query("select to_char(date_trunc('day', created_at), 'YYYY-MM-DD') as day, count(*)::int as n from receipts where created_at > now() - interval '30 days' group by 1 order by 1"),
+  ]);
+  const value = {
+    network: env().network.name, settlement: c.settlement, payments: { count: p.n, volume: BigInt(p.volume), fromStocks: p.stock }, ai: { calls: a.n, spent: BigInt(a.spent), models: a.models }, agents: r.agents, receipts: { count: r.n, sealed: r.sealed },
+    seals: seals.map((s) => ({ batch: s.payload.batch, count: s.payload.count, root: s.payload.root ?? null, txHash: s.hash, at: s.created_at })),
+    latest: latest.map((x) => ({ kind: x.kind, total: BigInt(x.amount) + BigInt(x.fee), model: x.model, stock: x.stock ? STOCKS.find((s) => s.token.toLowerCase() === x.stock)?.symbol ?? 'Stock' : null, sealed: x.batch !== null, at: x.created_at })), days, at: new Date(),
+  };
+  record = { at: Date.now(), value };
+  return value;
+});
 
 // What an agent can see about itself.
 /** An agent that made its own key asks whose it is. Answers only the holder of that key. */
@@ -399,7 +447,7 @@ on('DELETE', '/api-keys/:id', 'session', async (c) => {
 });
 on('GET', '/audit', 'session', async (c) => ({ events: await (await db()).query('select action, detail, created_at as "createdAt" from audit_log where developer_id = $1 order by id desc limit 50', [c.dev!.id]) }));
 on('POST', '/sessions/end-all', 'session', async (c) => { await (await db()).query('delete from sessions where developer_id = $1', [c.dev!.id]); c.cookies.push(`${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`); return { ok: true }; });
-on('GET', '/assets', 'public', async () => ({ assets: STOCKS, active: !!env().converter && env().network.id === 8453, converter: env().converter }));
+on('GET', '/assets', 'public', async () => ({ assets: STOCKS.map(({ symbol, name, token, pool, feed }) => ({ symbol, name, address: token, pool, feed })), active: env().network.id === 8453 && !!env().protocol }));
 
 // ------------------------------------------------------------------ dispatch
 
@@ -446,8 +494,8 @@ export async function handle(req: Request): Promise<Response> {
     return json({ error: { code: 'internal_error', message: `Something went wrong on our side. Quote ${id} if it keeps happening.` } }, 500);
   }
 }
-async function limited(req: Request) {
+export async function limited(req: Request, most = 64_000) {
   const t = await req.text();
-  if (t.length > 64_000) throw new ApiError(413, 'too_large', 'The request body is too large.');
+  if (t.length > most) throw new ApiError(413, 'too_large', 'The request body is too large.');
   return t;
 }

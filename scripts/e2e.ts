@@ -5,17 +5,20 @@ import { chromium, type Page } from 'playwright-core';
 import AxeBuilder from '@axe-core/playwright';
 import { createWalletClient, http, toHex, numberToHex } from 'viem';
 import { Rovix, RovixProvider } from '../packages/sdk/src/index';
-import { startChain, deployProtocol, usd, user, TestUSDC } from '../tests/chain';
+import { startChain, deployProtocol, usd, user, TestStock, TestUSDC } from '../tests/chain';
+import { createServer } from 'node:http';
 
 const PORT = 3222, URL_ = `http://localhost:${PORT}`, OUT = process.env.E2E_OUT ?? '/tmp/rovix-e2e';
 rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true });
 const c = await startChain({ port: 8545, blockTime: 1 }), d = await deployProtocol(c), owner = user(2), seller = user(3);
 await c.write(d.admin, d.usdc, TestUSDC.abi, 'mint', [owner.address, usd(5000)]);
 rmSync('/tmp/rovix-e2e-db', { recursive: true, force: true });
-const web = spawn('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(PORT)], { env: { ...process.env, NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_EMBEDDED_DB: '/tmp/rovix-e2e-db', DATABASE_URL: process.env.TEST_DATABASE_URL ?? '', ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), CRON_SECRET: 's3cret' } as any, stdio: ['ignore', 'inherit', 'inherit'] });
+// A stand-in for the model service.
+const service = createServer((req, res) => { let t = ''; req.on('data', (x) => (t += x)); req.on('end', () => res.end(JSON.stringify(req.url === '/models' ? { data: [['acme/quick', 40, 0.2, 0.8], ['acme/deep', 70, 4, 20]].map(([id, s, i, o]: any) => ({ id, name: id, context_length: 128000, pricing: { prompt: String(i / 1e6), completion: String(o / 1e6) }, supported_parameters: ['tools'], architecture: { input_modalities: ['text'], output_modalities: ['text'] }, benchmarks: { artificial_analysis: { intelligence_index: s } } })) } : { choices: [{ index: 0, message: { role: 'assistant', content: 'Hello' }, finish_reason: 'stop' }], usage: { prompt_tokens: 900, completion_tokens: 400 } }))); }).listen(3299);
+const web = spawn('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(PORT)], { env: { ...process.env, NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_EMBEDDED_DB: '/tmp/rovix-e2e-db', DATABASE_URL: process.env.TEST_DATABASE_URL ?? '', ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), CRON_SECRET: 's3cret', ROVIX_MODELS_URL: 'http://127.0.0.1:3299', ROVIX_MODELS_KEY: 'test' } as any, stdio: ['ignore', 'inherit', 'inherit'] });
 const problems: string[] = [], ok = (m: string) => console.log('  ok', m), fail = (m: string) => { problems.push(m); console.log('  XX', m); };
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--no-sandbox'] });
-const finish = async () => { await browser.close(); web.kill(); c.stop(); };
+const finish = async () => { await browser.close(); web.kill(); service.close(); c.stop(); };
 
 let slow = 0; // How long the owner takes to confirm.
 async function context(who: typeof owner | null, viewport = { width: 1440, height: 900 }) {
@@ -116,6 +119,22 @@ try {
   await page.evaluate(() => localStorage.clear()); await page.goto(`${URL_}/app/money?do=withdraw`); await dlg.getByLabel('Amount').fill('1'); await dlg.getByRole('button', { name: 'Withdraw $1.00' }).click();
   await page.getByRole('heading', { name: 'Connect your wallet' }).waitFor(); await look(page, 'c16-ask-wallet', false); await page.getByRole('button', { name: 'Wallet in this browser' }).click(); await done('$1.00 withdrawn'); ok('asked for the wallet only when it was needed');
 
+  // One balance: the same agent uses AI models with the key from its setup, and pays from a stock its owner holds.
+  await page.goto(`${URL_}/app/agents`); await page.getByRole('link', { name: 'Coding', exact: true }).click(); await page.getByText('Key ending in').waitFor();
+  const chat = (key: string, content: string) => fetch(`${agents.Coding.OPENAI_BASE_URL}/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'rovix/auto', messages: [{ role: 'user', content }] }) });
+  const easy = await chat(agents.Coding.OPENAI_API_KEY, 'Hello'), hard = await chat(agents.Coding.OPENAI_API_KEY, 'Debug this race condition step by step and prove the fix:\n```ts\nfunction a() {}\n```'); if (easy.headers.get('x-rovix-model') !== 'acme/quick' || hard.headers.get('x-rovix-model') !== 'acme/deep') fail(`auto chose ${easy.headers.get('x-rovix-model')} and ${hard.headers.get('x-rovix-model')}: ${await easy.text()}`); else ok('one key reached two models, chosen by how hard the question was');
+  await page.reload(); await page.getByRole('heading', { name: 'AI calls' }).waitFor(); await page.getByRole('button', { name: /acme\/deep/ }).click(); await look(page, 'c18-ai-call', false); await dlg.getByRole('link', { name: 'Open receipt' }).click(); await page.getByText('Yes, checked in your browser').waitFor(); await page.getByText('acme/deep').waitFor(); await look(page, 'c18-ai-receipt');
+  await page.goto(`${URL_}/app/agents`); await page.getByRole('link', { name: 'Coding', exact: true }).click(); await page.getByRole('button', { name: 'New key', exact: true }).click(); await look(page, 'c18-ai-key', false); await dlg.getByRole('button', { name: 'Make a new key' }).click(); await dlg.locator('pre').waitFor(); await look(page, 'c18-ai-key-made', false); const next = (await dlg.locator('pre').innerText()).match(/rvx_ai_\S+/)![0]; await dlg.getByRole('button', { name: 'Done' }).click();
+  if ((await chat(agents.Coding.OPENAI_API_KEY, 'Hi')).status !== 401 || !(await chat(next, 'Hi')).ok) fail('the old AI key still works, or the new one does not'); else ok('a new AI key replaces the old one');
+  await page.goto(`${URL_}/app/payments`); await page.getByRole('radio', { name: 'AI calls' }).click(); await page.getByRole('button', { name: /acme\/quick/ }).first().waitFor(); await look(page, 'c18-ai-calls');
+
+  const d0 = agents.Coding.ROVIX_ACCOUNT as `0x${string}`; await page.goto(`${URL_}/app/money`); await page.getByText('Pay with stocks you hold').click(); await page.getByText('NVDAc').first().waitFor(); await look(page, 'c19-stocks-empty');
+  await c.write(d.admin, d.stock, TestStock.abi, 'mint', [d0, 2n * 10n ** 8n]); await page.reload(); await page.getByRole('heading', { name: 'Stocks', exact: true }).waitFor(); await page.getByText('2 NVDAc, about $300.00').waitFor(); await look(page, 'c19-stocks');
+  await page.goto(`${URL_}/app/agents`); await page.getByRole('link', { name: 'Coding', exact: true }).click(); await page.getByText('It cannot pay with them yet.').waitFor(); await page.locator('tr', { hasText: 'It cannot pay with them yet.' }).getByRole('button', { name: 'Change' }).click(); await dlg.getByLabel('Shares of NVDAc').fill('0.5'); if (await dlg.getByRole('button', { name: 'Save' }).isEnabled()) fail('stocks could be allowed without saying they are permitted'); await dlg.getByRole('checkbox').check(); await dlg.getByText('About $75.00').waitFor(); await look(page, 'c19-budget', false); await dlg.getByRole('button', { name: 'Save' }).click(); await done('Coding can pay with NVDAc'); await page.getByText('0.5 NVDAc').waitFor();
+  const settled = await Rovix.fromEnv(agents.Coding).pay({ payee: user(5).address, amount: usd(12) }, { stock: 'NVDAc' }); if (settled.rail !== 'stock' || settled.status !== 'settled') fail(`stock payment ${settled.status}`); else ok('paid a $12 bill from a stock');
+  await page.goto(`${URL_}/app/payments`); await page.locator('.pays button', { hasText: '$12.00' }).first().click(); await dlg.getByText('Details').click(); await dlg.getByText(/0\.08\d* (NVDAc|Stock), sold for it/).waitFor(); await look(page, 'c19-stock-payment', false);
+  await page.goto(`${URL_}/app/money`); await page.locator('tr', { hasText: 'NVDAc' }).getByRole('button', { name: 'Withdraw' }).click(); await dlg.getByLabel('Shares').fill('1'); await dlg.getByRole('button', { name: 'Withdraw', exact: true }).click(); await done('1 NVDAc withdrawn'); ok('withdrew a stock');
+
   // An agent that makes its own key: it gives a link, the owner approves, nobody copies a key.
   const { connect } = await import('@rovix/sdk/node'), file = `/tmp/rovix-e2e/agent-${Date.now()}.json`; let link = '', shown = '';
   const waiting = connect({ apiUrl: URL_, name: 'Shopping agent', file, onLink: (l, k) => { link = l; shown = k; } }); while (!link) await new Promise((r) => setTimeout(r, 100));
@@ -123,6 +142,8 @@ try {
   const linked = await waiting; await linked.pay({ payee: user(5).address, amount: usd(0.5) }, { rail: 'account' }); ok('an agent connected by link and paid');
   const cron = await fetch(`${URL_}/api/cron`), cron2 = await fetch(`${URL_}/api/cron`, { headers: { authorization: 'Bearer s3cret' } }); if (cron.status !== 401 || !cron2.ok) fail('cron auth'); else ok(`jobs ${JSON.stringify(await cron2.json())}`);
 
+  await page.goto(`${URL_}/analytics`); await page.getByText('acme/deep').first().waitFor({ timeout: 30_000 }); await page.getByRole('heading', { name: 'Sealed every hour' }).waitFor(); await look(page, 'c20-record'); ok('the public record shows what was bought, and its seals');
+  await page.goto(`${URL_}/app/settings`); await page.getByText('Advanced').click(); await page.getByText('They match.').waitFor({ timeout: 40_000 }); ok('the books still match after AI and stock payments');
   console.log('Phone and tablet'); const state = await page.context().storageState();
   for (const [name, w, h] of [['phone', 390, 844], ['small', 320, 640], ['tablet', 820, 1180], ['landscape', 844, 390]] as const) {
     const p = await context(owner, { width: w, height: h }); await p.context().addCookies(state.cookies);
@@ -134,7 +155,7 @@ try {
   for (const [name, w, h] of [['desktop', 1440, 900], ['wide', 1920, 1080], ['tablet', 820, 1180], ['phone', 390, 844], ['small', 320, 640], ['landscape', 844, 390]] as const) {
     const p = await context(null, { width: w, height: h });
     if (w < 900) { await p.goto(`${URL_}/`); await p.getByRole('button', { name: 'Menu' }).focus(); await p.keyboard.press('Enter'); if (await p.locator('dialog[open] :focus-visible').count()) fail('something in the menu is outlined before anyone chose it'); await p.keyboard.press('Tab'); if (await p.locator('dialog[open] :focus-visible').count() !== 1) fail('the keyboard outline is missing in the menu'); await p.keyboard.press('Escape'); await p.getByRole('button', { name: 'Menu' }).click(); await look(p, `${name}-menu`, false); await p.getByRole('dialog').getByRole('link', { name: 'Docs' }).click(); await p.getByRole('heading', { name: 'Documentation' }).waitFor(); if (await p.getByRole('dialog').count()) fail('the menu stayed open'); await p.getByRole('button', { name: 'Menu' }).click(); await p.getByRole('dialog').getByRole('link', { name: 'Open account' }).click(); await p.getByRole('heading', { name: 'Open your account' }).waitFor(); }
-    for (const v of ['', 'product', 'developers', 'token', 'docs', 'docs/api', 'docs/getting-started', 'legal/terms', 'legal/privacy', 'nowhere']) { await p.goto(`${URL_}/${v}`); await p.waitForTimeout(v ? 250 : 2300); if (!v) await p.screenshot({ path: `${OUT}/${name}-first-view.png` }); await look(p, `${name}-${v.replace('/', '-') || 'home'}`); if (name === 'desktop') for (const h of await p.locator('a[href]').evaluateAll((a) => a.map((x) => (x as HTMLAnchorElement).href))) links.add(h.split('#')[0]); }
+    for (const v of ['', 'product', 'developers', 'analytics', 'token', 'docs', 'docs/api', 'docs/models', 'docs/stocks', 'docs/record', 'docs/status', 'docs/getting-started', 'legal/terms', 'legal/privacy', 'nowhere']) { await p.goto(`${URL_}/${v}`); await p.waitForTimeout(v ? 250 : 2300); if (!v) await p.screenshot({ path: `${OUT}/${name}-first-view.png` }); await look(p, `${name}-${v.replace('/', '-') || 'home'}`); if (name === 'desktop') for (const h of await p.locator('a[href]').evaluateAll((a) => a.map((x) => (x as HTMLAnchorElement).href))) links.add(h.split('#')[0]); }
     await p.context().close();
   }
   for (const l of links) if (l.startsWith(URL_) && !l.endsWith('/nowhere')) { const r = await fetch(l); if (!r.ok) fail(`broken link ${l} (${r.status})`); } ok(`${[...links].filter((l) => l.startsWith(URL_)).length} internal links work`);

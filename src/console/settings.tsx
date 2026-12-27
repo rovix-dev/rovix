@@ -5,16 +5,16 @@ import { RovixAccountAbi } from '@contracts/abi';
 import { call, useAction, useLoad, useRovix } from './state';
 import { Addr, Busy, Copy, Dialog, Field, Skeleton, usd, when } from './ui';
 
-const ACTIONS: Record<string, string> = { signed_in: 'Signed in', agent_updated: 'Agent details changed', agent_held: 'Agent paused', agent_hold_lifted: 'Agent resumed', provider_saved: 'Seller profile saved', api_key_created: 'API key created', api_key_revoked: 'API key revoked' };
+const ACTIONS: Record<string, string> = { signed_in: 'Signed in', agent_updated: 'Agent details changed', agent_held: 'Agent paused', agent_hold_lifted: 'Agent resumed', provider_saved: 'Seller profile saved', api_key_created: 'API key created', api_key_revoked: 'API key revoked', ai_key_created: 'AI key made' };
 export function Settings() {
-  const { data, signOut, tx } = useRovix(), [more, setMore] = useState(false), { busy, run } = useAction(), a = data!.account;
+  const { data, signOut, tx, health } = useRovix(), [more, setMore] = useState(false), { busy, run } = useAction(), a = data!.account;
   return (
     <>
       <div className="head"><h1 className="d d2">Settings</h1></div>
       <table className="rows acts" style={{ marginTop: 20 }}><tbody>
         <tr><th scope="row">Signed in as</th><td><Addr value={a.owner} /></td><td><button type="button" className="btn small quiet" onClick={() => run('Signing out', signOut)}>Sign out</button></td></tr>
         <tr><th scope="row">All agents</th><td>{a.frozen ? 'Stopped. None of them can spend.' : 'Can spend within their limits.'}</td><td><button type="button" className={`btn small ${a.frozen ? 'blue' : 'quiet'}`} disabled={!!busy} onClick={() => run('Confirm in your wallet', () => tx({ address: a.address, abi: RovixAccountAbi, functionName: 'setFrozen', args: [!a.frozen] }), a.frozen ? 'Your agents can spend again' : 'All agents are stopped')}><Busy on={busy} busy="Confirm in your wallet">{a.frozen ? 'Let them spend' : 'Stop them all'}</Busy></button></td></tr>
-        <tr><th scope="row">Fee</th><td>{(data!.feeBps / 100).toFixed(2)}% of each payment</td><td /></tr>
+        <tr><th scope="row">Fee</th><td>{(data!.feeBps / 100).toFixed(2)}% of each payment{health.modelFeeBps !== null && `, and ${health.modelFeeBps / 100}% on top of AI model prices`}</td><td /></tr>
       </tbody></table>
       <details className="fold" style={{ marginTop: 56 }} onToggle={(e) => setMore((e.target as HTMLDetailsElement).open || more)}><summary>Advanced</summary><div>{more && <Advanced />}</div></details>
     </>

@@ -1,5 +1,5 @@
 import { decodeEventLog, encodeEventTopics, numberToHex, pad, parseAbi, type Address, type Hex } from 'viem';
-import { RovixAccountAbi, RovixConverterAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi } from '@contracts/abi';
+import { RovixAccountAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi } from '@contracts/abi';
 import { db, newId, withLease, type Query } from './db';
 import { env } from './env';
 import { ApiError } from './errors';
@@ -16,7 +16,7 @@ const erc20 = parseAbi(['event Transfer(address indexed from, address indexed to
 const TRANSFER = encodeEventTopics({ abi: erc20, eventName: 'Transfer' })[0] as Hex;
 
 interface RawLog { address: Address; topics: [Hex, ...Hex[]]; data: Hex; blockNumber: Hex; logIndex: Hex; transactionHash: Hex; removed?: boolean }
-interface Ev { name: string; args: any; address: Address; block: bigint; index: number; tx: Hex; source: 'protocol' | 'account' | 'reserve' | 'revenue' | 'converter' | 'usdc'; raw: RawLog }
+interface Ev { name: string; args: any; address: Address; block: bigint; index: number; tx: Hex; source: 'protocol' | 'account' | 'reserve' | 'revenue' | 'usdc'; raw: RawLog }
 
 const topic = (a: string) => pad(a as Hex, { size: 32 });
 const chunk = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
@@ -137,8 +137,8 @@ export async function syncTo(block: bigint, timeoutMs = 20_000): Promise<SyncRes
 
 /** Two queries in the usual case. Two more only when someone has just opened an account. */
 async function collect(c: Contracts, protocol: Address, src: Source, from: bigint, to: bigint): Promise<Ev[]> {
-  const known = (await (await db()).query('select address from accounts')).map((r) => r.address as Address), { converter } = env();
-  const source = new Map<string, [any, Ev['source']]>([[lower(protocol), [RovixProtocolAbi, 'protocol']], [lower(c.reserve), [RovixReserveAbi, 'reserve']], [lower(c.revenue), [RovixRevenueAbi, 'revenue']], ...(converter ? [[lower(converter), [RovixConverterAbi, 'converter']] as [string, [any, Ev['source']]]] : [])]);
+  const known = (await (await db()).query('select address from accounts')).map((r) => r.address as Address);
+  const source = new Map<string, [any, Ev['source']]>([[lower(protocol), [RovixProtocolAbi, 'protocol']], [lower(c.reserve), [RovixReserveAbi, 'reserve']], [lower(c.revenue), [RovixRevenueAbi, 'revenue']]]);
   const out: Ev[] = [];
   const add = (ls: RawLog[]) => { for (const l of ls) { const [abi, kind] = source.get(lower(l.address)) ?? [RovixAccountAbi, 'account' as const], e = decode(abi, l, kind); if (e) out.push(e); } };
   const deposits = async (accounts: Address[]) => { for (const l of await logs(src, from, to, c.usdc, [TRANSFER, null, accounts.map(topic)])) { const e = decode(erc20, l, 'usdc'); if (e) out.push(e); } };
@@ -154,11 +154,12 @@ async function collect(c: Contracts, protocol: Address, src: Source, from: bigin
 const agentRow = async (q: Query, account: string, id: bigint) => (await q('select * from agents where account = $1 and chain_id_num = $2 for update', [account, id]))[0];
 
 /** Take money an agent no longer has: reserved first when settling, free money first otherwise. */
-async function takeFromAgent(q: Query, agentId: string, amount: bigint, first: 'held' | 'agent'): Promise<[string, bigint][]> {
-  const a = L.agent(agentId), h = L.held(agentId), b = await balances(q, [a, h]);
-  const [x, y] = first === 'held' ? [h, a] : [a, h];
-  const fromX = amount < b.get(x)! ? amount : b.get(x)!;
-  return [[x, fromX], [y, amount - fromX]];
+async function takeFromAgent(q: Query, agentId: string, amount: bigint, first: 'held' | 'agent' | 'ai'): Promise<[string, bigint][]> {
+  const a = L.agent(agentId), h = L.held(agentId), i = L.ai(agentId), b = await balances(q, [a, h, i]);
+  const order = first === 'held' ? [h, a, i] : first === 'ai' ? [i, a, h] : [a, h, i], out: [string, bigint][] = [];
+  for (const id of order) { const v = amount < b.get(id)! ? amount : b.get(id)!; out.push([id, v]); amount -= v; }
+  if (amount > 0n) out[0][1] += amount; // Cannot happen unless the books are wrong, and then the database refuses it.
+  return out;
 }
 
 async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<string>) {
@@ -180,14 +181,12 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
     const from = lower(a.from), account = lower(a.to);
     // Money coming back from the reserve is recorded by the redemption itself.
     if (from === lower(c.reserve) || !(await known(account))) return;
-    const sale = all.find((x) => x.source === 'converter' && x.name === 'Converted' && x.tx === tx && lower(x.args.account) === account && x.args.usdcOut === a.value);
-    await post(q, { type: sale ? 'conversion' : 'deposit', account, txHash: tx, memo: from, moves: [[L.vault(account), L.free(account), a.value]] });
+    // USDC a stock was just sold for goes straight out again to the payee. Only what is left over, if anything, was added.
+    const sales = all.filter((x) => x.name === 'StockSpent' && x.tx === tx && x.address === account && x.index > e.index), sale = sales.sort((x, y) => x.index - y.index)[0];
+    const paid = sale && sale.args.usdc === a.value ? all.find((x) => x.name === 'PaymentSettled' && x.tx === tx && x.address === account && x.args.nonce === sale.args.nonce && x.args.agentId === sale.args.agentId) : undefined;
+    const added: bigint = paid ? BigInt(a.value) - BigInt(paid.args.amount) - BigInt(paid.args.fee) : a.value;
+    if (added > 0n) await post(q, { type: 'deposit', account, txHash: tx, memo: from, moves: [[L.vault(account), L.free(account), added]] });
     touched.add(account);
-    return;
-  }
-
-  if (e.source === 'converter') {
-    if (e.name === 'Converted') await post(q, { type: 'fee_received', account: lower(a.account), txHash: tx, moves: [[L.revenue, L.incomeConversions, a.spread]] });
     return;
   }
 
@@ -265,7 +264,7 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
       await q('update agents set status = $3, held = case when $3 = \'active\' then false else held end where account = $1 and chain_id_num = $2', [account, a.agentId, ['', 'active', 'suspended', 'disabled'][Number(a.status)]]);
       return;
     case 'LimitsChanged':
-      await q('update agents set per_payment = $3, daily = $4, monthly = $5, approved_only = $6 where account = $1 and chain_id_num = $2', [account, a.agentId, cap(a.perPayment), cap(a.daily), cap(a.monthly), a.approvedPayeesOnly]);
+      await q('update agents set per_payment = $3, daily = $4, monthly = $5, approved_only = $6, models = $7 where account = $1 and chain_id_num = $2', [account, a.agentId, cap(a.perPayment), cap(a.daily), cap(a.monthly), a.approvedPayeesOnly, a.models]);
       return;
     case 'PayeeChanged': {
       const ag = await agentRow(q, account, a.agentId);
@@ -285,6 +284,7 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
     case 'Withdrawn': await post(q, { type: 'withdrawal', account, txHash: tx, memo: lower(a.to), moves: [[L.free(account), L.vault(account), a.amount]] }); return;
     case 'PaymentSettled': {
       const ag = await agentRow(q, account, a.agentId), total: bigint = BigInt(a.amount) + BigInt(a.fee);
+      const sold = all.find((x) => x.name === 'StockSpent' && x.tx === tx && x.address === account && x.args.nonce === a.nonce && x.args.agentId === a.agentId);
       const [p] = await q('select * from payments where agent_id = $1 and nonce = $2 for update', [ag.id, a.nonce.toString()]);
       const inFlight = p && (p.status === 'authorized' || p.status === 'submitted');
       let paymentId = p?.id as string | undefined;
@@ -293,15 +293,25 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
         // Submitted straight to the contract, without Rovix. Still recorded in full.
         paymentId = newId('pay');
         await q(`insert into payments (id, rail, account, agent_id, signer, payee, amount, fee, max_fee, nonce, ref, status, direct, tx_hash, settled_at)
-                 values ($1,'account',$2,$3,$4,$5,$6,$7,$7,$8,$9,'settled',true,$10,now())`, [paymentId, account, ag.id, ag.signer, lower(a.payee), a.amount, a.fee, a.nonce.toString(), a.ref, tx]);
+                 values ($1,$11,$2,$3,$4,$5,$6,$7,$7,$8,$9,'settled',true,$10,now())`, [paymentId, account, ag.id, ag.signer, lower(a.payee), a.amount, a.fee, a.nonce.toString(), a.ref, tx, sold ? 'stock' : 'account']);
       }
-      const parts = await takeFromAgent(q, ag.id, total, inFlight ? 'held' : 'agent');
-      await post(q, { type: 'payment', account, agentId: ag.id, paymentId, txHash: tx, memo: lower(a.payee), moves: [
+      if (sold) await q('update payments set stock = $2, stock_spent = $3 where id = $1', [paymentId, lower(sold.args.stock), sold.args.spent]);
+      // A stock paid for it, so none of the account's USDC moved. Only the fee is ours to record.
+      if (sold) await post(q, { type: 'payment', account, agentId: ag.id, paymentId, txHash: tx, memo: lower(a.payee), moves: [[L.revenue, L.incomePayments, a.fee]] });
+      const parts = sold ? [] : await takeFromAgent(q, ag.id, total, inFlight ? 'held' : 'agent');
+      if (!sold) await post(q, { type: 'payment', account, agentId: ag.id, paymentId, txHash: tx, memo: lower(a.payee), moves: [
         ...parts.map(([from, v]) => [from, L.vault(account), v] as [string, string, bigint]), [L.revenue, L.incomePayments, a.fee]] });
       // The fee that was held can be more than the fee that was charged.
-      if (inFlight && p.fee > a.fee) await releaseHold(q, ag.id, account, p.id, BigInt(p.fee) - BigInt(a.fee));
+      if (!sold && inFlight && p.fee > a.fee) await releaseHold(q, ag.id, account, p.id, BigInt(p.fee) - BigInt(a.fee));
       if (p?.request_id) await q("update payment_requests set status = 'paid', payment_id = $2 where id = $1", [p.request_id, p.id]);
       await issueReceipt(q, paymentId!);
+      return;
+    }
+    case 'ModelsCharged': {
+      const ag = await agentRow(q, account, a.agentId), [p] = await q('select * from payments where agent_id = $1 and nonce = $2 for update', [ag.id, a.nonce.toString()]);
+      if (p) await q("update payments set status = 'settled', tx_hash = $2, settled_at = now(), failure = null, failure_code = null where id = $1", [p.id, tx]);
+      const parts = await takeFromAgent(q, ag.id, a.amount, 'ai');
+      await post(q, { type: 'ai_charge', account, agentId: ag.id, paymentId: p?.id, txHash: tx, moves: [...parts.map(([from, v]) => [from, L.vault(account), v] as [string, string, bigint]), [L.revenue, L.incomeModels, a.amount]] });
       return;
     }
     default: return;

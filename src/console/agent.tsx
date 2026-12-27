@@ -10,15 +10,17 @@ import { call, useAction, useRovix, type Agent } from './state';
 import { LimitFields, limitError, parsePayees, type LimitForm } from './limits';
 import { ConnectAgent, keep, type Fresh } from './connect-agent';
 import { GiveMoney } from './funds';
+import { AiKey, CallTable } from './models';
 import { PaymentTable } from './payments';
+import { StockBudget, stockWorth, useStocks } from './stocks';
 import { Addr, Busy, Copy, Dialog, Empty, Field, Fold, Gauge, Money, Tag, stateOf, usd } from './ui';
 
 const plain = (v: string) => formatUsd(v, { symbol: false }).replace(/,/g, '').replace(/\.00$/, '');
-const formOf = (a: Agent): LimitForm => ({ per: plain(a.limits.perPayment), day: plain(a.limits.daily), month: plain(a.limits.monthly), only: a.limits.approvedPayeesOnly, payees: a.payees.join('\n'), categories: a.categories as Category[] | null });
+const formOf = (a: Agent): LimitForm => ({ per: plain(a.limits.perPayment), day: plain(a.limits.daily), month: plain(a.limits.monthly), only: a.limits.approvedPayeesOnly, payees: a.payees.join('\n'), categories: a.categories as Category[] | null, models: a.limits.models });
 
 export function AgentPage({ id }: { id: string }) {
-  const { data, tx, refresh } = useRovix(), a = data!.agents.find((x) => x.id === id), { busy, error, run } = useAction();
-  const [f, setF] = useState<LimitForm | null>(null), [open, setOpen] = useState<'share' | 'key' | 'close' | 'name' | 'move' | null>(null);
+  const { data, tx, refresh, health } = useRovix(), stocks = useStocks(), a = data!.agents.find((x) => x.id === id), { busy, error, run } = useAction();
+  const [f, setF] = useState<LimitForm | null>(null), [open, setOpen] = useState<'share' | 'key' | 'close' | 'name' | 'move' | 'ai' | 'stock' | null>(null);
   const start = useMemo(() => (a ? formOf(a) : null), [a && JSON.stringify([a.limits, a.payees, a.categories])]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setF(start); }, [start]);
   if (!a) return <Empty title="No agent here"><p>This link does not match one of your agents.</p><Link className="btn quiet" href="/app/agents">All agents</Link></Empty>;
@@ -28,7 +30,7 @@ export function AgentPage({ id }: { id: string }) {
   const dirty = JSON.stringify(f) !== JSON.stringify(start), bad = dirty ? limitError(f) || (f.categories?.length === 0 ? 'Choose at least one type of service, or allow all of them.' : '') : '';
   const save = () => run('Confirm in your wallet', async () => {
     const enc = (functionName: any, args: any) => encodeFunctionData({ abi: RovixAccountAbi, functionName, args }), calls: Hex[] = [];
-    if (f.per !== start.per || f.day !== start.day || f.month !== start.month || f.only !== start.only) calls.push(enc('setLimits', [idn, { perPayment: parseUsd(f.per)!, daily: parseUsd(f.day)!, monthly: parseUsd(f.month)!, approvedPayeesOnly: f.only }]));
+    if (f.per !== start.per || f.day !== start.day || f.month !== start.month || f.only !== start.only || f.models !== start.models) calls.push(enc('setLimits', [idn, { perPayment: parseUsd(f.per)!, daily: parseUsd(f.day)!, monthly: parseUsd(f.month)!, approvedPayeesOnly: f.only, models: f.models }]));
     const want = parsePayees(f.payees).ok, add = want.filter((x) => !a.payees.includes(x)), gone = a.payees.filter((x) => !want.includes(x));
     if (add.length) calls.push(enc('setPayees', [idn, add, true])); if (gone.length) calls.push(enc('setPayees', [idn, gone, false]));
     if (JSON.stringify(f.categories) !== JSON.stringify(start.categories)) await call('PATCH', `/agents/${a.id}`, { categories: f.categories });
@@ -55,6 +57,8 @@ export function AgentPage({ id }: { id: string }) {
         <section className="block" aria-labelledby="man"><div className="head"><h2 id="man" className="d d3">Manage</h2></div>
           <table className="rows acts"><tbody>
             <tr><th scope="row">Its money</th><td>{formatCents(a.allocated)}{a.reserved !== '0' && `, ${usd(a.reserved)} of it being paid now`}</td><td><div className="row"><button type="button" className={`btn small ${a.allocated === '0' ? 'blue' : 'quiet'}`} onClick={() => setOpen('share')}>{a.allocated === '0' ? 'Give it money' : 'Change'}</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another</button>}</div></td></tr>
+            {health.models && a.limits.models && <tr><th scope="row">AI models</th><td>{a.aiKey ? `Key ending in ${a.aiKey}.` : 'It has no key yet.'}</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('ai')}>{a.aiKey ? 'New key' : 'Make its key'}</button></td></tr>}
+            {!!stocks?.holdings.length && <tr><th scope="row">Stocks</th><td>{stockWorth(stocks, a).join(', ') || 'It cannot pay with them yet.'}</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('stock')}>Change</button></td></tr>}
             <tr><th scope="row">Setup</th><td>To move it to another app, or if its setup may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>New setup</button></td></tr>
             <tr><th scope="row">Pause</th><td>Stops its payments right away.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Resume' : 'Pause'}</button></td></tr>
           </tbody></table>
@@ -65,8 +69,11 @@ export function AgentPage({ id }: { id: string }) {
             <tr><th scope="row">Close agent</th><td>Permanent. Its money comes back to you.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('close')}>Close agent</button></td></tr>
           </tbody></table></Fold>
         </section></>}
+      {a.aiCalls > 0 && <section className="block" aria-labelledby="calls"><div className="head"><h2 id="calls" className="d d3">AI calls</h2></div><CallTable agent={a.id} limit={4} /></section>}
       <section className="block" aria-labelledby="pays"><div className="head"><h2 id="pays" className="d d3">Payments</h2></div><PaymentTable agent={a.id} limit={6} /><p style={{ marginTop: 18 }}><Link className="link" href="/app/payments">All payments</Link></p></section>
 
+      {open === 'ai' && <AiKey a={a} onClose={() => setOpen(null)} />}
+      {open === 'stock' && <StockBudget a={a} onClose={() => setOpen(null)} />}
       {open === 'share' && <GiveMoney a={a} onClose={() => setOpen(null)} />}
       {open === 'move' && <MoveDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'name' && <NameDialog a={a} onClose={() => setOpen(null)} />}

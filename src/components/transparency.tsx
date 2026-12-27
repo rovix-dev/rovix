@@ -13,7 +13,7 @@ export function Transparency() {
   if (state === 'off') return <p className="lede">Nothing to report yet. These figures appear once the Rovix contracts are connected to this site.</p>;
   if (state === 'error') return <p className="lede">The figures could not be loaded. Reload the page to try again.</p>;
   const rows: [string, string | undefined][] = [
-    ['Payment fees', d?.revenue.payments], ['Credit redemption fees', d?.revenue.redemptions], ['Conversion spreads', d?.revenue.conversions], ['Total collected', d?.revenue.total], ['Costs taken out', d?.revenue.deducted], ['Net revenue', d?.revenue.net],
+    ['Payment fees', d?.revenue.payments], ['Credit redemption fees', d?.revenue.redemptions], ['AI models', d?.revenue.models], ['Total collected', d?.revenue.total], ['Costs taken out', d?.revenue.deducted], ['Net revenue', d?.revenue.net],
     ['Set aside to buy and burn', d?.revenue.buybackWaiting], ['Set aside for liquidity', d?.revenue.liquidityWaiting], ['Credits owed', d?.reserve.owed], ['USDC held for credits', d?.reserve.held],
   ];
   return (

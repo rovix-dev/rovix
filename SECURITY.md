@@ -8,7 +8,7 @@ Report anything exploitable through [private reporting](https://github.com/rovix
 |---|---|---|---|
 | Account owner | The customer's wallet | Everything on their own account | Affect other accounts |
 | Agent signer | The customer's agent | Sign payments within its limits | Change limits, withdraw |
-| Operator | The Rovix server | Submit signed payments and credit totals, set a fee up to 1.5% | Create a payment, change a limit, withdraw |
+| Operator | The Rovix server | Submit signed payments and credit totals, set a fee up to 1.5%, charge for AI use to `RovixRevenue` where the owner allows it | Pay anyone else, change a limit, withdraw |
 | Protocol admin | The deployer's wallet | Name operators, set the fee up to 1.5%, pause payments, record deductions, set each revenue destination once | Move or freeze customer money, block withdrawals or redemptions |
 
 No contract is upgradeable. Accounts are minimal proxies to a fixed implementation.

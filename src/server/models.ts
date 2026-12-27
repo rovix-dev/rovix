@@ -1,0 +1,174 @@
+import { randomBytes } from 'node:crypto';
+import { evaluate } from '@/lib/policy';
+import { choose, costOf, fits, read, type ModelInfo } from '@/lib/router';
+import { db, newId, type Query, type Row } from './db';
+import { env } from './env';
+import { ApiError } from './errors';
+import { feeBpsFor, standardFeeBps } from './fees';
+import { L, balance, post } from './ledger';
+import { policyState } from './payments';
+import { issueCallReceipt } from './receipts';
+import { audit, rateLimit, sha256 } from './auth';
+
+/**
+ * One key for every model, paid from the same balance and inside the same limits as every
+ * other payment. The cost of a call is held before it is made and settled to what it really
+ * was afterwards. Prompts and answers pass through and are never stored.
+ */
+export const AUTO = 'rovix/auto';
+const notReady = () => new ApiError(503, 'models_not_ready', 'AI models are not switched on yet. Payments work as usual.');
+
+// ------------------------------------------------------------------ what is on offer
+
+let list: { at: number; models: ModelInfo[] } | undefined, asking: Promise<ModelInfo[]> | undefined;
+export const forgetModels = () => { list = undefined; asking = undefined; };
+
+const price = (...v: unknown[]) => { for (const x of v) { const n = typeof x === 'string' || typeof x === 'number' ? Number(x) : NaN; if (Number.isFinite(n) && n >= 0) return n; } return null; };
+
+/** Reads the list the way OpenRouter, Vercel's gateway and others that copy them write it. A model without a price is left out, because it could not be billed. */
+export function parseModels(body: any, auto: string[] = []): ModelInfo[] {
+  const rows: any[] = Array.isArray(body?.data) ? body.data : [];
+  return rows.flatMap((m) => {
+    const input = price(m?.pricing?.prompt, m?.pricing?.input), output = price(m?.pricing?.completion, m?.pricing?.output), outputs: string[] = m?.architecture?.output_modalities ?? ['text'];
+    if (typeof m?.id !== 'string' || input === null || output === null || (input === 0 && output === 0) || !outputs.includes('text') || (m.type && m.type !== 'language')) return [];
+    if (m.expiration_date && new Date(m.expiration_date) < new Date()) return [];
+    const context = Number(m.context_length ?? m.context_window) || 8192, ai = m.benchmarks?.artificial_analysis, score = price(ai?.intelligence_index, ai?.intelligence);
+    // A list of its own, cheapest-to-best, stands in for benchmarks where the service gives none.
+    const own = auto.indexOf(m.id);
+    return [{ id: m.id, name: m.name ?? m.id, context, maxOutput: Number(m.top_provider?.max_completion_tokens ?? m.max_tokens) || Math.min(context, 16_384), input, output, accepts: m.architecture?.input_modalities ?? ['text'], supports: m.supported_parameters ?? m.tags?.map((t: string) => (t === 'tool-use' ? 'tools' : t)) ?? ['tools', 'response_format'], score: auto.length ? (own < 0 ? null : ((own + 1) / auto.length) * 100) : score }];
+  });
+}
+
+export async function models(): Promise<ModelInfo[]> {
+  const m = env().models; if (!m) throw notReady();
+  if (list && Date.now() - list.at < 600_000) return list.models;
+  asking ??= (async () => {
+    const r = await fetch(`${m.url}/models`, { headers: { authorization: `Bearer ${m.key}` }, signal: AbortSignal.timeout(15_000), cache: 'no-store' }), found = r.ok ? parseModels(await r.json(), m.auto) : [];
+    if (!found.length) throw new Error(`the model list came back empty (${r.status})`);
+    list = { at: Date.now(), models: found }; return found;
+  })().finally(() => { asking = undefined; });
+  // A list from earlier today beats none.
+  return asking.catch((e) => { if (list) return list.models; console.error('models:', (e as Error).message); throw new ApiError(503, 'models_unavailable', 'The model service is not answering. Try again in a moment.'); });
+}
+export const modelsReady = async () => (env().models ? (await models().then((m) => m.length, () => 0)) : 0);
+
+// ------------------------------------------------------------------ keys
+
+export async function createAgentKey(q: Query, agent: Row, by: { id: string | null; name: string }) {
+  const secret = `rvx_ai_${randomBytes(24).toString('base64url')}`, id = newId('aik');
+  // One working key per agent. Making a new one stops the old one.
+  await q('update agent_keys set revoked_at = now() where agent_id = $1 and revoked_at is null', [agent.id]);
+  await q('insert into agent_keys (id, agent_id, hint, hash) values ($1,$2,$3,$4)', [id, agent.id, secret.slice(-4), sha256(secret)]);
+  await audit(q, by.id, by.name, 'ai_key_created', { agent: agent.id });
+  return { id, secret, baseUrl: '/v1' };
+}
+
+export async function agentForKey(header: string | null): Promise<Row> {
+  const secret = /^Bearer (rvx_ai_[\w-]{20,})$/.exec(header ?? '')?.[1], q = (await db()).query;
+  const [a] = secret ? await q('select a.*, k.id as key_id from agent_keys k join agents a on a.id = k.agent_id where k.hash = $1 and k.revoked_at is null', [sha256(secret)]) : [];
+  if (!a) throw new ApiError(401, 'invalid_api_key', "Send your agent's AI key, which starts with rvx_ai_.");
+  await rateLimit(`ai:${a.id}`, 600, 60);
+  await q("update agent_keys set last_used_at = now() where id = $1 and (last_used_at is null or last_used_at < now() - interval '1 minute')", [a.key_id]);
+  return a;
+}
+
+// ------------------------------------------------------------------ one call
+
+const micro = (usd: number) => BigInt(Math.max(1, Math.ceil(usd * 1e6 - 1e-9)));
+/** What a model costs plus our fee, in USDC base units. Holding the token lowers the fee by the same share as on payments. */
+export const charge = (usd: number, bps: number) => micro(usd * (1 + bps / 10_000));
+
+async function feeFor(q: Query, account: string) {
+  const [{ owner }] = await q('select owner from accounts where address = $1', [account]), [mine, all] = await Promise.all([feeBpsFor(q, owner), standardFeeBps()]);
+  return all ? Math.round((env().models!.feeBps * mine) / all) : env().models!.feeBps;
+}
+
+interface Open { id: string; model: ModelInfo; bps: number; maxTokens: number; held: bigint; inputTokens: number }
+
+/** Checks every rule and holds the most this call could cost, all with the agent locked. */
+async function open(agentId: string, asked: string, body: any): Promise<Open> {
+  const all = await models(), ask = read(body), d = await db();
+  const model = asked === AUTO ? choose(all, ask) : all.find((m) => m.id === asked);
+  if (!model) throw asked === AUTO ? new ApiError(400, 'no_model_fits', 'No model on offer can take this request. It may be too long, or need something none of them do.') : new ApiError(404, 'model_not_found', `There is no model called "${asked}". See /v1/models, or use ${AUTO}.`);
+  if (!fits(model, { ...ask, outputTokens: 1 })) throw new ApiError(400, 'model_cannot', `${model.id} cannot take this request. It may be too long for it, or need tools, images or files it does not handle.`);
+  const [{ account }] = await d.query('select account from agents where id = $1', [agentId]), bps = await feeFor(d.query, account); // Reads the chain, so it stays outside the lock.
+  return d.tx(async (q) => {
+    const [agent] = await q('select * from agents where id = $1 for update', [agentId]), state = await policyState(q, agent, 'account', '');
+    if (!agent.models) throw new ApiError(403, 'models_not_allowed', 'The owner has not let this agent use AI models.');
+    const least = (...v: bigint[]) => v.reduce((x, y) => (x < y ? x : y)), left = (x: bigint, y: bigint) => (x > y ? x - y : 0n);
+    const room = least(state.allocated, state.perPayment, left(state.daily, state.spentToday), left(state.monthly, state.spentThisMonth));
+    const wanted = Number(body.max_completion_tokens ?? body.max_tokens) || 0, cost = (out: number) => charge(costOf(model, ask.inputTokens, out), bps);
+    let max = Math.min(wanted || 16_384, model.maxOutput, Math.max(1, model.context - ask.inputTokens));
+    // Long answers are cut to what the agent can still afford, rather than refused.
+    if (cost(max) > room && model.output > 0) { const spare = Number(room) / 1e6 / (1 + bps / 10_000) - ask.inputTokens * model.input; max = Math.floor(spare / model.output); }
+    const enough = max >= Math.min(wanted || 256, 256), amount = enough ? cost(max) : cost(Math.min(wanted || 256, 256));
+    const decision = evaluate({ ...state, approvedPayeesOnly: false }, { category: 'models', amount, fee: 0n });
+    if (!decision.ok) throw new ApiError(decision.check === 'funds' ? 402 : 403, decision.code, decision.message, { check: decision.check });
+    const id = newId('cal');
+    await q('insert into ai_calls (id, account, agent_id, asked, model, held) values ($1,$2,$3,$4,$5,$6)', [id, agent.account, agent.id, asked, model.id, amount]);
+    await post(q, { type: 'ai_hold', account: agent.account, agentId: agent.id, paymentId: id, moves: [[L.agent(agent.id), L.held(agent.id), amount]] });
+    return { id, model, bps, maxTokens: max, held: amount, inputTokens: ask.inputTokens };
+  });
+}
+
+/** Settle a call to what it really cost. `usage` is null when it never ran, and then it is free. */
+export async function finish(id: string, usage: { input: number; output: number; usd: number; bps: number } | null) {
+  await (await db()).tx(async (q) => {
+    const [c] = await q("select * from ai_calls where id = $1 and status = 'open' for update", [id]); if (!c) return;
+    await q('select id from agents where id = $1 for update', [c.agent_id]);
+    const stillHeld = await balance(q, L.held(c.agent_id)), hold = c.held < stillHeld ? c.held : stillHeld, full = usage ? charge(usage.usd, usage.bps) : 0n, price = full < hold ? full : hold;
+    await q('update ai_calls set status = $2, input_tokens = $3, output_tokens = $4, price = $5, fee = $6, held = 0, finished_at = now() where id = $1', [id, usage ? 'done' : 'failed', usage?.input ?? 0, usage?.output ?? 0, price, usage && price > micro(usage.usd) ? price - micro(usage.usd) : 0n]);
+    await post(q, { type: 'ai_usage', account: c.account, agentId: c.agent_id, paymentId: id, memo: c.model, moves: [[L.held(c.agent_id), L.ai(c.agent_id), price], [L.held(c.agent_id), L.agent(c.agent_id), hold - price]] });
+    if (usage && price > 0n) await issueCallReceipt(q, id);
+  });
+}
+
+const counted = (o: Open, u: any, streamed: number) => {
+  const input = Number(u?.prompt_tokens) || (u ? 0 : o.inputTokens), output = Number(u?.completion_tokens) || (u ? 0 : Math.ceil(streamed / 4)), told = Number(u?.cost);
+  return { input, output, usd: Number.isFinite(told) && told > 0 ? told : costOf(o.model, input, output), bps: o.bps };
+};
+
+export async function chat(agent: Row, body: any): Promise<Response> {
+  const m = env().models; if (!m) throw notReady();
+  if (!body || typeof body !== 'object' || !Array.isArray(body.messages) || !body.messages.length) throw new ApiError(400, 'invalid_request', 'Send a list of messages.');
+  if (Number(body.n ?? 1) !== 1) throw new ApiError(400, 'invalid_request', 'Ask for one answer at a time. Leave n out.');
+  const asked = typeof body.model === 'string' && body.model ? body.model : AUTO, o = await open(agent.id, asked === 'auto' ? AUTO : asked, body), stop = new AbortController();
+  const { max_tokens, max_completion_tokens, models: _m, route: _r, provider: _p, user: _u, ...rest } = body; void max_tokens; void max_completion_tokens;
+  let up: Response;
+  try {
+    up = await fetch(`${m.url}/chat/completions`, { method: 'POST', signal: stop.signal, headers: { authorization: `Bearer ${m.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...rest, model: o.model.id, max_tokens: o.maxTokens, user: sha256(agent.id).slice(0, 32), ...(body.stream ? { stream_options: { include_usage: true } } : {}), usage: { include: true } }) });
+  } catch (e) { await finish(o.id, null); console.error('model service:', (e as Error).message); throw new ApiError(502, 'models_unavailable', 'The model service is not answering. You were not charged.'); }
+  if (!up.ok || !up.body) {
+    await finish(o.id, null);
+    const said = await up.json().catch(() => null), theirs = up.status >= 500 || [401, 402, 403].includes(up.status);
+    if (theirs) console.error('model service answered', up.status, JSON.stringify(said)?.slice(0, 300));
+    throw new ApiError(theirs ? 502 : up.status, theirs ? 'models_unavailable' : 'model_refused', theirs ? 'The model service could not take this. You were not charged.' : String(said?.error?.message ?? 'The model refused this request.').slice(0, 300));
+  }
+  const headers = { 'x-rovix-model': o.model.id, 'x-rovix-call': o.id, 'cache-control': 'no-store' };
+  if (!body.stream) {
+    const out: any = await up.json().catch(() => null);
+    if (!out?.choices) { await finish(o.id, null); throw new ApiError(502, 'models_unavailable', 'The model service sent something that could not be read. You were not charged.'); }
+    await finish(o.id, counted(o, out.usage, JSON.stringify(out.choices).length));
+    const [{ price }] = await (await db()).query('select price from ai_calls where id = $1', [o.id]);
+    return Response.json({ ...out, model: o.model.id, usage: { ...out.usage, cost: Number(price) / 1e6, cost_details: undefined } }, { headers });
+  }
+  // Passed on as it arrives. The last piece carries the usage, and the price is settled when it ends, however it ends.
+  let seen = 0, usage: any = null, rest_ = '', settled: Promise<void> | undefined;
+  const end = () => (settled ??= finish(o.id, seen || usage ? counted(o, usage, seen) : null)), read_ = new TextDecoder(), reader = up.body.getReader();
+  const look = (t: string) => { const lines = (rest_ + t).split('\n'); rest_ = lines.pop()!; for (const l of lines) if (l.startsWith('data: ') && l[6] === '{') try { const j = JSON.parse(l.slice(6)); if (j.usage) usage = j.usage; const x = j.choices?.[0]?.delta; if (x) seen += (x.content?.length ?? 0) + (x.reasoning?.length ?? 0) + (x.tool_calls ? JSON.stringify(x.tool_calls).length : 0); } catch {} };
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(c) { try { const { done, value } = await reader.read(); if (done) { await end(); c.close(); return; } look(read_.decode(value, { stream: true })); c.enqueue(value); } catch (e) { await end(); c.error(e); } },
+    async cancel() { stop.abort(); await end(); },
+  });
+  return new Response(stream, { headers: { ...headers, 'content-type': 'text/event-stream; charset=utf-8' } });
+}
+
+/** Calls whose server went away before it could settle them. Nobody pays for those. */
+export async function closeLost() {
+  const rows = await (await db()).query("select id from ai_calls where status = 'open' and created_at < now() - interval '10 minutes' limit 200");
+  for (const r of rows) await finish(r.id, null);
+  return rows.length;
+}
+
+export const callView = (c: Row) => ({ id: c.id, agentId: c.agent_id, agentName: c.agent_name, asked: c.asked, model: c.model, inputTokens: c.input_tokens, outputTokens: c.output_tokens, price: c.price, status: c.status, receiptId: c.receipt_id ?? null, createdAt: c.created_at });

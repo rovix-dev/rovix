@@ -1,0 +1,12 @@
+name: Hourly record
+# Looking at the public record is enough: the server then seals the receipts of the last hour,
+# if there are any. No secret is involved, and looking more often changes nothing.
+on:
+  schedule: [{ cron: '4 * * * *' }]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl --fail --silent --show-error --max-time 60 --retry 3 --retry-delay 10 https://www.rovix.sbs/api/v1/record

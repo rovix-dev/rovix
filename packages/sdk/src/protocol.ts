@@ -12,6 +12,9 @@ export const paymentTypes = {
   ],
 } as const;
 
+/** Paying from a stock signs which stock and the most of it that may be sold. */
+export const stockPaymentTypes = { StockPayment: [...paymentTypes.Payment, { name: 'stock', type: 'address' }, { name: 'maxIn', type: 'uint256' }] } as const;
+
 export const voucherTypes = {
   Voucher: [
     { name: 'holder', type: 'address' }, { name: 'signer', type: 'address' }, { name: 'payee', type: 'address' },
@@ -29,17 +32,21 @@ export const receiptTypes = {
 } as const;
 
 export interface PaymentMessage { agentId: bigint; payee: Address; amount: bigint; maxFee: bigint; nonce: bigint; deadline: bigint; ref: Hex }
+export interface StockPaymentMessage extends PaymentMessage { stock: Address; maxIn: bigint }
 export interface VoucherMessage { holder: Address; signer: Address; payee: Address; amount: bigint; fee: bigint }
 
-/** A receipt as it travels in JSON. `txHash` is zero for credit payments, which settle later. */
+/** A receipt as it travels in JSON. `txHash` is zero for credit payments and AI calls, which settle later, many at a time. */
 export interface Receipt {
-  id: string; paymentId: string; rail: 'account' | 'credits'; chainId: number;
+  id: string; paymentId: string; rail: 'account' | 'credits' | 'stock' | 'models'; chainId: number;
   account: Address; agentId: string; payee: Address; amount: string; fee: string; ref: Hex; txHash: Hex; issuedAt: number;
   hash: Hex; signature: Hex; signer: Address;
 }
 
 export const paymentTypedData = (chainId: number, account: Address, message: PaymentMessage) =>
   ({ domain: { name: 'Rovix Account', version: '1', chainId, verifyingContract: account }, types: paymentTypes, primaryType: 'Payment', message }) as const;
+
+export const stockPaymentTypedData = (chainId: number, account: Address, message: StockPaymentMessage) =>
+  ({ domain: { name: 'Rovix Account', version: '1', chainId, verifyingContract: account }, types: stockPaymentTypes, primaryType: 'StockPayment', message }) as const;
 
 export const voucherTypedData = (chainId: number, reserve: Address, message: VoucherMessage) =>
   ({ domain: { name: 'Rovix Reserve', version: '1', chainId, verifyingContract: reserve }, types: voucherTypes, primaryType: 'Voucher', message }) as const;

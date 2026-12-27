@@ -7,10 +7,11 @@ import { formatCents, parseUsd } from '@/lib/money';
 import { useAction, useLoad, useRovix } from './state';
 import { erc20, SendHere, useWalletUsdc } from './funds';
 import { NETWORK } from './wallet';
+import { StockSection } from './stocks';
 import { Busy, Copy, Dialog, Field, Fold, Halves, Money, Skeleton, usd, useAsked, when } from './ui';
 
 interface Entry { id: string; type: string; agentName: string | null; amount: string; received: string | null; fee: string; counterparty: string | null; txHash: string | null; createdAt: string }
-const NAMES: Record<string, string> = { deposit: 'Deposit', conversion: 'Stock sold', withdrawal: 'Withdrawal', allocation: 'To agent', credit_issue: 'Bought credits', credit_redemption: 'Credits to USDC', credit_allocation: 'Credits to agent', credit_release: 'Credits back' };
+const NAMES: Record<string, string> = { deposit: 'Deposit', withdrawal: 'Withdrawal', allocation: 'To agent', credit_issue: 'Bought credits', credit_redemption: 'Credits to USDC', credit_allocation: 'Credits to agent', credit_release: 'Credits back' };
 
 export function History({ types }: { types: string }) {
   const { data, error } = useLoad<{ entries: Entry[] }>(`/account/money?type=${types}`), [all, setAll] = useState(false);
@@ -28,7 +29,8 @@ export function MoneyPage() {
       <div className="head"><h1 className="d d2">Money</h1>{(t.creditsFree !== '0' || t.creditsWithAgents !== '0') && <Halves at="usdc" />}</div>
       <dl className="reads"><div><dt>In the account</dt><dd>{formatCents(t.inAccount)}</dd></div><div><dt>Free to withdraw</dt><dd>{formatCents(t.free)}</dd></div></dl>
       <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setAdd(true)}>Add USDC</button><button type="button" className="btn quiet" onClick={() => setOut(true)} disabled={t.free === '0'}>Withdraw</button></div>
-      <section className="block" aria-labelledby="hist"><h2 id="hist" className="d d3" style={{ marginBottom: 12 }}>History</h2><History types="deposit,conversion,withdrawal,allocation" /></section>
+      <section className="block" aria-labelledby="hist"><h2 id="hist" className="d d3" style={{ marginBottom: 12 }}>History</h2><History types="deposit,withdrawal,allocation" /></section>
+      <StockSection />
       <Fold title="Your account address"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Send only USDC on {NETWORK.name} here.</p><div className="row"><code className="m addr">{account}</code><Copy text={account} label="Copy address" /></div></Fold>
       {t.creditsFree === '0' && t.creditsWithAgents === '0' && <p style={{ marginTop: 28 }}><Link className="link" href="/app/credits">Paying less than 5 cents at a time?</Link></p>}
       {add && <AddMoney usdc={health.contracts?.usdc} account={account} onClose={() => setAdd(false)} />}

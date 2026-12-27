@@ -1,9 +1,10 @@
 // Deploys the Rovix protocol in one transaction. The website's /setup page does the same from a wallet.
 //   DEPLOYER_KEY=0x... ROVIX_OPERATOR_ADDRESS=0x... npm run contracts:deploy
-import { createPublicClient, createWalletClient, http, isAddress } from 'viem';
+import { createPublicClient, createWalletClient, getAddress, http, isAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { base, baseSepolia } from 'viem/chains';
 const { RovixProtocolAbi } = await import('../contracts/abi/index.ts');
+const { STOCKS } = await import('../src/lib/network.ts');
 const { RovixProtocolBytecode } = await import('../contracts/abi/bytecode.ts');
 const USDC = { 8453: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', 84532: '0x036CbD53842c5426634e7929541eC2318f3dCF7e' };
 const id = Number(process.env.NEXT_PUBLIC_ROVIX_CHAIN ?? 8453), chain = { 8453: base, 84532: baseSepolia }[id];
@@ -14,7 +15,7 @@ const account = privateKeyToAccount(process.env.DEPLOYER_KEY), operator = proces
 if (!operator || !isAddress(operator)) stop('Set ROVIX_OPERATOR_ADDRESS to the address of ROVIX_OPERATOR_KEY.');
 if (operator.toLowerCase() === account.address.toLowerCase()) stop('Use a different key for the operator. It lives on a server, and the admin key should not.');
 const transport = http(process.env.ROVIX_RPC_URL), pub = createPublicClient({ chain, transport }), wallet = createWalletClient({ account, chain, transport });
-const hash = await wallet.deployContract({ abi: RovixProtocolAbi, bytecode: RovixProtocolBytecode, args: [USDC[id], account.address, operator] });
+const hash = await wallet.deployContract({ abi: RovixProtocolAbi, bytecode: RovixProtocolBytecode, args: [USDC[id], account.address, operator, id === 8453 ? STOCKS.map(({ token, pool, feed }) => ({ token, pool: getAddress(pool), feed })) : []] });
 console.log('sent', hash);
 const r = await pub.waitForTransactionReceipt({ hash });
 if (r.status !== 'success') stop('The deployment failed.');

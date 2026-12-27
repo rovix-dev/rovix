@@ -13,20 +13,21 @@ import type { Query } from './db';
  *   free:<account>             not set aside for any agent
  *   agent:<agent>              set aside for an agent
  *   agent:<agent>:held         reserved for payments in progress
+ *   agent:<agent>:ai           used on AI models, not yet charged on chain
  *   credits:<account>          credits not given to an agent
  *   credits:<account>:<key>    credits given to an agent's key
  *   owed:<payee>               earned by a provider in credits, not yet collected
  *   fees:accrued               fees on credit payments, not yet collected
- *   income:payments | income:redemptions | income:conversions
+ *   income:payments | income:redemptions | income:models
  *   (costs and shares paid out reduce income through contra accounts on the debit side)
  *   spent:deductions | spent:shares
  */
 export const L = {
   vault: (a: string) => `vault:${a}`, reserve: 'reserve', revenue: 'revenue', shortfall: (a: string) => `shortfall:${a}`,
-  free: (a: string) => `free:${a}`, agent: (id: string) => `agent:${id}`, held: (id: string) => `agent:${id}:held`,
+  free: (a: string) => `free:${a}`, agent: (id: string) => `agent:${id}`, held: (id: string) => `agent:${id}:held`, ai: (id: string) => `agent:${id}:ai`,
   credits: (a: string) => `credits:${a}`, agentCredits: (a: string, signer: string) => `credits:${a}:${signer}`,
   owed: (p: string) => `owed:${p}`, accrued: 'fees:accrued',
-  incomePayments: 'income:payments', incomeRedemptions: 'income:redemptions', incomeConversions: 'income:conversions',
+  incomePayments: 'income:payments', incomeRedemptions: 'income:redemptions', incomeModels: 'income:models',
   deductions: 'spent:deductions', shares: 'spent:shares',
 } as const;
 
@@ -34,7 +35,7 @@ const DEBIT_SIDE = /^(vault:|reserve$|revenue$|shortfall:|spent:)/;
 const sideOf = (id: string) => (DEBIT_SIDE.test(id) ? 'debit' : 'credit');
 
 export interface Entry {
-  type: 'deposit' | 'conversion' | 'withdrawal' | 'allocation' | 'reservation' | 'release' | 'payment' | 'payment_accepted' | 'provider_settlement'
+  type: 'deposit' | 'ai_hold' | 'ai_usage' | 'ai_charge' | 'withdrawal' | 'allocation' | 'reservation' | 'release' | 'payment' | 'payment_accepted' | 'provider_settlement'
     | 'refund' | 'credit_issue' | 'credit_allocation' | 'credit_release' | 'credit_redemption' | 'fee_received' | 'revenue_deduction' | 'revenue_share';
   account?: string | null; agentId?: string | null; paymentId?: string | null; txHash?: string | null; memo?: string | null; reverses?: bigint | null;
   /** [debit account, credit account, amount] */

@@ -19,11 +19,11 @@ owner's wallet --limits, funds--> RovixAccount <--signed payment-- RovixSettleme
 | Contract | Job | Holds money |
 |---|---|---|
 | `RovixProtocol` | Opens accounts, points at the rest. The one address to configure | No |
-| `RovixAccount` | One per customer. USDC, agents, limits, withdrawals | Customer USDC |
+| `RovixAccount` | One per customer. USDC and stocks, agents, limits, withdrawals | Customer USDC and stocks |
 | `RovixReserve` | Credits, backed one for one | USDC behind credits |
 | `RovixSettlement` | Submits batches, records receipt roots | No |
 | `RovixRevenue` | Collected fees, deductions, 80/20 split | Fees |
-| `RovixConverter` | Sells a listed stock token for USDC into an account | Only within a transaction |
+| `RovixStocks` | Sells just enough of a listed stock to raise an exact amount of USDC. List, pools and feeds fixed at deployment, no admin | No |
 | `RovixBuyback` | Buys and burns the token | Only the buyback share |
 
 ### Choices worth knowing
@@ -34,13 +34,27 @@ owner's wallet --limits, funds--> RovixAccount <--signed payment-- RovixSettleme
 - **Windows are fixed**: UTC days, and 30-day periods counted from 1 January 1970. Fixed windows cost less gas than rolling ones. Spending can bunch up around a boundary.
 - **Batches skip failures, and refuse to run short of gas.** Otherwise gas estimation settles on an amount that makes a payment fail quietly.
 
-## Two ways to pay
+## Four ways to pay, one set of limits
 
 **Account.** The agent signs `Payment`. The server reserves, simulates, submits and waits for confirmation. The contract enforces every limit except service type and hold.
 
 **Credits.** The agent signs a `Voucher`: a running total per payee. One claim pays any number of payments. Moving credits needs the agent's signature and the settlement contract together. The contract enforces only the total credits given to that agent. The server enforces the rest. Releasing credits takes 24 hours so providers can collect first.
 
 What a provider relies on: until credits are collected, the provider trusts Rovix to submit the voucher. The amount at risk is what has built up since the last collection.
+
+**Stock.** The agent signs `StockPayment`: a payment plus which stock and the most of it to sell. `RovixAccount` checks every limit, then `RovixStocks` buys the exact USDC from one fixed pool, spending no more than the smallest of what was signed, what the owner allowed, and the feed price plus the owner's slippage (3% unless changed, 10% at most). A feed older than four days stops sales.
+
+**AI models.** `src/server/models.ts` answers OpenAI's API at `/v1`. The most a call could cost is held in the ledger with the agent locked, the call is made, and the hold settles to the real price. Calls add up in `agent:<id>:ai` until `chargeModels` settles them in one transaction. That is the one thing Rovix can move without an agent's signature, so the contract confines it: only agents whose owner set `models`, only to `RovixRevenue`, only inside the same limits. `src/lib/router.ts` is `rovix/auto`.
+
+What Rovix risks: an owner can take money back before a charge lands. At most an hour or a dollar of use is ever outstanding, and it is written off.
+
+## The hourly record
+
+`sealReceipts` commits one Merkle root per hour that has new receipts. It runs from the background jobs. `.github/workflows/hourly.yml` looks at `/api/v1/record` every hour so that this happens on a quiet site too.
+
+## Releases
+
+Contracts are never upgraded. A new version lands at an address known in advance (`RELEASE` in `src/lib/network.ts`, computed in `src/server/release.ts`), and the server deploys it with its own gas the first time it finds nothing there. The old ledger moves to the `rovix_v1` schema. `scripts/check-base.ts` rehearses a release against the real network without sending anything.
 
 ## Ledger
 
@@ -85,12 +99,13 @@ A settlement transaction is signed and stored before it is sent, so a crash at a
 | Account payments, credits, refunds, receipts, provider tools | Working |
 | Ledger, reconciliation, revenue reporting | Working |
 | API, SDK, MCP server, console, documentation | Working |
-| NVDAc conversion | Contract tested with a stand-in router. Needs pool depth, an eligibility review and a console screen |
-| ANTc conversion | As above, plus a confirmed route. The market found is on Aerodrome, and the adapter is for Uniswap v3 |
+| Paying from 13 tokenized stocks | Working. Rehearsed on Base against every real pool and feed |
+| Hourly seals and the public record | Working |
+| AI models and `rovix/auto` | Built and tested against a stand-in. Needs `ROVIX_MODELS_URL` and `ROVIX_MODELS_KEY` from a service whose terms allow resale |
 | Holder fee tiers | Tested. Needs a token and thresholds |
 | Buyback and burn | Contract tested with a stand-in router. Needs a token and a market |
 | Token and NVDAc liquidity manager | Planned. Its 20% share waits in `RovixRevenue` |
-| Recurring charges, notifications, treasury automation, collateral, other networks | Planned |
+| Earn vaults, ERC-8004 statements, hosted MCP, Trade, staking, recurring charges, notifications | Planned |
 
 ## External facts and where they came from
 
@@ -98,8 +113,10 @@ A settlement transaction is signed and stored before it is sent, so a crash at a
 |---|---|
 | USDC addresses on Base and Base Sepolia | Circle |
 | NVDAc `0xb200...108C` | base.org/assets, docs for tokenized stocks on Base |
-| ANTc `0xb200...Ba28` | Coinbase Wallet listing, base.org/markets |
-| Uniswap SwapRouter02 on Base `0x2626664c2603336E57B271c5C0b26F421741e481` | Uniswap deployment docs. Pass it when deploying `RovixConverter` |
+| Stock tokens and their price feeds | Coinbase's public API, `api.coinbase.com/v1/tokenized-stocks` and `/nav-feeds` |
+| Stock pools | Aerodrome Slipstream factory `0x9CB220581b91b0C83223012FE69688b92aD07a76`, `getPool` for each token, deepest by USDC held, read on 27 December 2026 |
+| ERC-8004 registries on Base | github.com/erc-8004/erc-8004-contracts. Not used yet |
+| OpenRouter bans reselling API access | openrouter.ai/terms, section 7(4), read on 27 December 2026 |
 | x402 v2 headers and the `exact` scheme | x402 Foundation specification |
 
 Tickers are never used to identify an asset, because copies exist.

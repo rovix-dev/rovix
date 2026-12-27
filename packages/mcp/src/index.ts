@@ -33,7 +33,7 @@ server.registerTool('rovix_pay_request', { title: 'Pay a payment request', descr
   ({ request_id, max_usd }) => run(async () => summary(await (await rovix()).pay({ requestId: request_id }, { maxTotal: units(max_usd), idempotencyKey: `mcp_${request_id}` }))));
 
 server.registerTool('rovix_pay_address', { title: 'Pay an address', description: 'Send USDC on Base to an address, within the owner\'s limits. This cannot be undone.', inputSchema: { payee: z.string().regex(/^0x[0-9a-fA-F]{40}$/), amount_usd: z.number().positive(), idempotency_key: z.string().min(1).max(100).describe('A unique name for this payment. Reuse it only to retry the same payment.') }, annotations: { destructiveHint: true, idempotentHint: true } },
-  ({ payee, amount_usd, idempotency_key }) => run(async () => summary(await (await rovix()).pay({ payee, amount: units(amount_usd) }, { rail: 'account', idempotencyKey: idempotency_key }))));
+  ({ payee, amount_usd, idempotency_key }) => run(async () => summary(await (await rovix()).pay({ payee, amount: units(amount_usd) }, { idempotencyKey: idempotency_key }))));
 
 server.registerTool('rovix_fetch', { title: 'Call a paid service', description: 'Call a web address and pay if it asks for payment (HTTP 402). Returns the response.', inputSchema: { url: z.url(), method: z.enum(['GET', 'POST', 'PUT', 'DELETE']).default('GET'), body: z.string().optional(), content_type: z.string().default('application/json'), max_usd: z.number().positive().describe('The most this call may cost, in dollars') }, annotations: { destructiveHint: true, openWorldHint: true } },
   ({ url, method, body, content_type, max_usd }) => run(async () => {

@@ -5,16 +5,18 @@ import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
-import {IRovixProtocol, IRovixReserve, Payment} from "./Interfaces.sol";
+import {IRovixProtocol, IRovixReserve, IRovixStocks, Payment} from "./Interfaces.sol";
 
 /// @title RovixAccount
-/// @notice A developer's USDC account. The owner funds it and sets limits. Agents
-///         spend inside those limits by signing payments with their own key.
+/// @notice One balance for AI agents. The owner funds it and sets limits. Agents spend
+///         inside those limits, on payments they sign and on AI models.
 ///
 ///         Three parties touch this contract and none can do another's job:
-///         - The owner holds every permission: limits, payees, withdrawal, freeze.
+///         - The owner holds every permission: limits, payees, stocks, withdrawal, freeze.
 ///         - An agent can only sign payments that fit the limits on this contract.
-///         - Rovix can only submit what an agent signed, and take a capped fee.
+///         - Rovix can submit what an agent signed and take a capped fee. Where the owner
+///           lets an agent use AI models, Rovix can also charge for that use. The charge
+///           can only go to RovixRevenue and counts against the same limits.
 ///
 /// @dev Deployed as a non-upgradeable minimal proxy, so the rules an owner signs
 ///      up to cannot be swapped out underneath them.
@@ -34,12 +36,14 @@ contract RovixAccount is ReentrancyGuardTransient {
         uint128 daily;
         uint128 monthly;
         bool approvedPayeesOnly;
+        bool models;
     }
 
     struct Agent {
         address signer;
         Status status;
         bool approvedPayeesOnly;
+        bool models;
         uint32 day;
         uint32 month;
         uint128 perPayment;
@@ -52,11 +56,16 @@ contract RovixAccount is ReentrancyGuardTransient {
 
     /// @notice Hard ceiling on the payment fee. No role can raise it.
     uint256 public constant MAX_FEE_BPS = 150;
+    /// @notice The furthest from the feed price an owner can let a stock be sold.
+    uint256 public constant MAX_SLIPPAGE_BPS = 1_000;
     uint256 public constant DAY = 1 days;
     uint256 public constant MONTH = 30 days;
 
     bytes32 public constant PAYMENT_TYPEHASH = keccak256(
         "Payment(uint256 agentId,address payee,uint256 amount,uint256 maxFee,uint256 nonce,uint256 deadline,bytes32 ref)"
+    );
+    bytes32 public constant STOCK_PAYMENT_TYPEHASH = keccak256(
+        "StockPayment(uint256 agentId,address payee,uint256 amount,uint256 maxFee,uint256 nonce,uint256 deadline,bytes32 ref,address stock,uint256 maxIn)"
     );
     bytes32 private constant DOMAIN_TYPEHASH =
         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
@@ -67,6 +76,7 @@ contract RovixAccount is ReentrancyGuardTransient {
     address public owner;
     address public pendingOwner;
     bool public frozen;
+    uint16 private _slippageBps;
     uint256 public agentCount;
     /// @notice USDC set aside for agents. The rest can be withdrawn at any time.
     uint256 public totalAllocated;
@@ -75,6 +85,8 @@ contract RovixAccount is ReentrancyGuardTransient {
     mapping(address signer => uint256 agentId) public agentIdOf;
     mapping(uint256 agentId => mapping(address payee => bool)) public isApprovedPayee;
     mapping(uint256 agentId => mapping(uint256 nonce => bool)) public nonceUsed;
+    /// @notice How much of each stock an agent may still spend, in the token's own units.
+    mapping(uint256 agentId => mapping(address stock => uint256)) public stockBudget;
 
     event AccountOpened(address indexed owner);
     event OwnershipTransferStarted(address indexed owner, address indexed pendingOwner);
@@ -84,13 +96,18 @@ contract RovixAccount is ReentrancyGuardTransient {
     event AgentSignerChanged(uint256 indexed agentId, address indexed oldSigner, address indexed newSigner);
     event AgentStatusChanged(uint256 indexed agentId, Status status);
     event LimitsChanged(
-        uint256 indexed agentId, uint256 perPayment, uint256 daily, uint256 monthly, bool approvedPayeesOnly
+        uint256 indexed agentId, uint256 perPayment, uint256 daily, uint256 monthly, bool approvedPayeesOnly, bool models
     );
     event PayeeChanged(uint256 indexed agentId, address indexed payee, bool approved);
     event AllocationChanged(uint256 indexed agentId, uint256 previous, uint256 current);
     event PaymentSettled(
         uint256 indexed agentId, address indexed payee, bytes32 indexed ref, uint256 amount, uint256 fee, uint256 nonce
     );
+    /// @dev Emitted just before the PaymentSettled it paid for.
+    event StockSpent(uint256 indexed agentId, address indexed stock, uint256 spent, uint256 usdc, uint256 nonce);
+    event ModelsCharged(uint256 indexed agentId, uint256 amount, uint256 nonce);
+    event StockBudgetSet(uint256 indexed agentId, address indexed stock, uint256 units);
+    event SlippageSet(uint256 bps);
     event NonceCancelled(uint256 indexed agentId, uint256 nonce);
     event Withdrawn(address indexed to, uint256 amount);
     event CreditsIssued(uint256 amount);
@@ -116,7 +133,12 @@ contract RovixAccount is ReentrancyGuardTransient {
     error OverAllocation();
     error FeeTooHigh();
     error NotEnoughUnallocated();
-    error CannotRescueUsdc();
+    error UseWithdraw();
+    error NotSettlement();
+    error ModelsNotAllowed();
+    error OverStockBudget();
+    error StockSoldShort();
+    error SlippageTooHigh();
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -148,30 +170,95 @@ contract RovixAccount is ReentrancyGuardTransient {
     ///        standard rate, never more. Anyone else can submit at the standard rate,
     ///        so payments keep working without the Rovix backend.
     function pay(Payment calldata p, uint256 fee, bytes calldata signature) external nonReentrant {
+        Agent storage a = _agents[p.agentId];
+        fee = _authorize(a, p, fee, hashPayment(p), signature);
+        uint256 total = p.amount + fee;
+        _count(a, total);
+        _takeAllocation(a, total);
+        _send(p, fee);
+    }
+
+    /// @notice Settle a signed payment by selling just enough of a stock this account holds.
+    ///         The payee gets USDC. Every limit applies as it does to `pay`, and the sale
+    ///         has to be close to the stock's price feed.
+    function payWithStock(Payment calldata p, uint256 fee, address stock, uint256 maxIn, bytes calldata signature)
+        external
+        nonReentrant
+    {
+        Agent storage a = _agents[p.agentId];
+        fee = _authorize(a, p, fee, hashStockPayment(p, stock, maxIn), signature);
+        uint256 total = p.amount + fee;
+        _count(a, total);
+        _sellStock(p.agentId, stock, maxIn, total, p.nonce);
+        _send(p, fee);
+    }
+
+    function _sellStock(uint256 agentId, address stock, uint256 maxIn, uint256 total, uint256 nonce) private {
+        uint256 budget = stockBudget[agentId][stock];
+        if (maxIn > budget) maxIn = budget;
+        if (maxIn == 0) revert OverStockBudget();
+        address desk = protocol.stocks();
+        uint256 before = usdc.balanceOf(address(this));
+        IERC20(stock).forceApprove(desk, maxIn);
+        uint256 spent = IRovixStocks(desk).buyUsdc(stock, total, maxIn, slippageBps());
+        IERC20(stock).forceApprove(desk, 0);
+        // Measured, not reported.
+        uint256 received = usdc.balanceOf(address(this)) - before;
+        if (received < total) revert StockSoldShort();
+        stockBudget[agentId][stock] = budget - spent;
+        emit StockSpent(agentId, stock, spent, received, nonce);
+    }
+
+    /// @notice Charge an agent for the AI models it used. Only the settlement contract can
+    ///         call this, only for agents whose owner allows it, and the money can only go
+    ///         to RovixRevenue.
+    function chargeModels(uint256 agentId, uint256 amount, uint256 nonce) external nonReentrant {
+        if (msg.sender != protocol.settlement()) revert NotSettlement();
+        if (frozen) revert AccountFrozen();
+        if (protocol.paused()) revert ProtocolPaused();
+        if (amount == 0) revert ZeroAmount();
+        Agent storage a = _agents[agentId];
+        if (a.status != Status.Active) revert AgentNotActive();
+        if (!a.models) revert ModelsNotAllowed();
+        if (nonceUsed[agentId][nonce]) revert NonceAlreadyUsed();
+        nonceUsed[agentId][nonce] = true;
+        _count(a, amount);
+        _takeAllocation(a, amount);
+        usdc.safeTransfer(protocol.revenue(), amount);
+        emit ModelsCharged(agentId, amount, nonce);
+    }
+
+    /// @dev Everything about a signed payment except the money. Returns the fee to charge.
+    function _authorize(Agent storage a, Payment calldata p, uint256 fee, bytes32 digest, bytes calldata signature)
+        private
+        returns (uint256)
+    {
         if (frozen) revert AccountFrozen();
         if (protocol.paused()) revert ProtocolPaused();
         if (block.timestamp > p.deadline) revert PaymentExpired();
         if (p.amount == 0) revert ZeroAmount();
         if (p.payee == address(0) || p.payee == address(this)) revert ZeroAddress();
 
-        Agent storage a = _agents[p.agentId];
         if (a.status != Status.Active) revert AgentNotActive();
         if (nonceUsed[p.agentId][p.nonce]) revert NonceAlreadyUsed();
         if (a.approvedPayeesOnly && !isApprovedPayee[p.agentId][p.payee]) revert PayeeNotApproved();
 
         if (msg.sender != protocol.settlement()) fee = (p.amount * protocol.standardFeeBps()) / 10_000;
         if (fee > p.maxFee || fee * 10_000 > p.amount * MAX_FEE_BPS) revert FeeTooHigh();
-        if (!SignatureChecker.isValidSignatureNow(a.signer, hashPayment(p), signature)) revert BadSignature();
+        if (!SignatureChecker.isValidSignatureNow(a.signer, digest, signature)) revert BadSignature();
 
         nonceUsed[p.agentId][p.nonce] = true;
-        _spend(a, p.amount + fee);
+        return fee;
+    }
 
+    function _send(Payment calldata p, uint256 fee) private {
         usdc.safeTransfer(p.payee, p.amount);
         if (fee != 0) usdc.safeTransfer(protocol.revenue(), fee);
         emit PaymentSettled(p.agentId, p.payee, p.ref, p.amount, fee, p.nonce);
     }
 
-    function _spend(Agent storage a, uint256 total) private {
+    /// @dev One set of limits for everything an agent spends, whatever pays for it.
+    function _count(Agent storage a, uint256 total) private {
         if (total > a.perPayment) revert OverPerPaymentLimit();
 
         uint32 day = uint32(block.timestamp / DAY);
@@ -180,13 +267,16 @@ contract RovixAccount is ReentrancyGuardTransient {
         uint256 thisMonth = (a.month == month ? a.spentThisMonth : 0) + total;
         if (today > a.daily) revert OverDailyLimit();
         if (thisMonth > a.monthly) revert OverMonthlyLimit();
-        if (total > a.allocation) revert OverAllocation();
 
         a.day = day;
         a.month = month;
         // Both totals were just checked against uint128 limits.
         a.spentToday = uint128(today);
         a.spentThisMonth = uint128(thisMonth);
+    }
+
+    function _takeAllocation(Agent storage a, uint256 total) private {
+        if (total > a.allocation) revert OverAllocation();
         a.allocation -= uint128(total);
         totalAllocated -= total;
     }
@@ -233,6 +323,13 @@ contract RovixAccount is ReentrancyGuardTransient {
         if (amount > from.allocation) revert OverAllocation();
         _setAllocation(fromId, from.allocation - amount);
         _setAllocation(toId, to.allocation + amount);
+    }
+
+    /// @notice Let an agent pay with a stock this account holds, up to `units` of it.
+    function setStockBudget(uint256 agentId, address stock, uint256 units) external onlyOwner {
+        _live(agentId);
+        stockBudget[agentId][stock] = units;
+        emit StockBudgetSet(agentId, stock, units);
     }
 
     function suspendAgent(uint256 agentId) external onlyOwner {
@@ -286,11 +383,18 @@ contract RovixAccount is ReentrancyGuardTransient {
         emit FrozenSet(frozen_);
     }
 
-    /// @notice Recover any other token sent here by mistake.
-    function rescueToken(IERC20 token, address to, uint256 amount) external onlyOwner nonReentrant {
-        if (token == usdc) revert CannotRescueUsdc();
+    /// @notice Take out a stock, or any other token held here.
+    function withdrawToken(IERC20 token, address to, uint256 amount) external onlyOwner nonReentrant {
+        if (token == usdc) revert UseWithdraw();
         if (to == address(0)) revert ZeroAddress();
         token.safeTransfer(to, amount);
+    }
+
+    /// @notice How far from its feed price a stock may be sold.
+    function setSlippage(uint16 bps) external onlyOwner {
+        if (bps == 0 || bps > MAX_SLIPPAGE_BPS) revert SlippageTooHigh();
+        _slippageBps = bps;
+        emit SlippageSet(bps);
     }
 
     // ------------------------------------------------------------------
@@ -361,6 +465,11 @@ contract RovixAccount is ReentrancyGuardTransient {
         return _agents[agentId];
     }
 
+    /// @notice 3% until the owner sets something else.
+    function slippageBps() public view returns (uint256) {
+        return _slippageBps == 0 ? 300 : _slippageBps;
+    }
+
     function unallocated() public view returns (uint256) {
         return usdc.balanceOf(address(this)) - totalAllocated;
     }
@@ -375,6 +484,12 @@ contract RovixAccount is ReentrancyGuardTransient {
         bytes32 structHash = keccak256(
             abi.encode(PAYMENT_TYPEHASH, p.agentId, p.payee, p.amount, p.maxFee, p.nonce, p.deadline, p.ref)
         );
+        return keccak256(abi.encodePacked("\x19\x01", domainSeparator(), structHash));
+    }
+
+    function hashStockPayment(Payment calldata p, address stock, uint256 maxIn) public view returns (bytes32) {
+        bytes memory start = abi.encode(STOCK_PAYMENT_TYPEHASH, p.agentId, p.payee, p.amount, p.maxFee, p.nonce);
+        bytes32 structHash = keccak256(bytes.concat(start, abi.encode(p.deadline, p.ref, stock, maxIn)));
         return keccak256(abi.encodePacked("\x19\x01", domainSeparator(), structHash));
     }
 
@@ -402,7 +517,8 @@ contract RovixAccount is ReentrancyGuardTransient {
         a.daily = l.daily;
         a.monthly = l.monthly;
         a.approvedPayeesOnly = l.approvedPayeesOnly;
-        emit LimitsChanged(agentId, l.perPayment, l.daily, l.monthly, l.approvedPayeesOnly);
+        a.models = l.models;
+        emit LimitsChanged(agentId, l.perPayment, l.daily, l.monthly, l.approvedPayeesOnly, l.models);
     }
 
     function _setPayees(uint256 agentId, address[] calldata payees, bool approved) private {

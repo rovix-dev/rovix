@@ -2,9 +2,10 @@
 import { isAddress, getAddress, type Address } from 'viem';
 import { parseUsd } from '@/lib/money';
 import { CATEGORIES, CATEGORY_NAMES, type Category } from '@/lib/policy';
+import { useRovix } from './state';
 import { Field, Money } from './ui';
 
-export interface LimitForm { per: string; day: string; month: string; only: boolean; payees: string; categories: Category[] | null }
+export interface LimitForm { per: string; day: string; month: string; only: boolean; payees: string; categories: Category[] | null; models: boolean }
 export const parsePayees = (t: string): { ok: Address[]; bad: string[] } => { const out = { ok: [] as Address[], bad: [] as string[] }; for (const x of t.split(/[\s,;]+/).filter(Boolean)) if (isAddress(x, { strict: false })) { const a = getAddress(x); if (!out.ok.includes(a)) out.ok.push(a); } else out.bad.push(x); return out; };
 export function limitError(f: LimitForm): string {
   const p = parseUsd(f.per), d = parseUsd(f.day), m = parseUsd(f.month);
@@ -20,7 +21,7 @@ export function limitError(f: LimitForm): string {
  * Where a new agent starts. The money it is given is the real ceiling, so these only stop
  * one mistake from taking all of it at once. They should not get in the way of normal work.
  */
-export const START: LimitForm = { per: '100', day: '500', month: '5000', only: false, payees: '', categories: null };
+export const START: LimitForm = { per: '100', day: '500', month: '5000', only: false, payees: '', categories: null, models: true };
 
 // Sliders move in even steps by feel, from ten cents to a hundred thousand dollars. Any amount can be typed.
 const STEPS = [0.1, 0.25, 0.5, 1, 2, 3, 5, 7.5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 250, 300, 400, 500, 750, 1000, 1500, 2000, 3000, 5000, 7500, 10000, 15000, 25000, 50000, 100000];
@@ -31,10 +32,11 @@ function Fader({ label, value, set }: { label: string; value: string; set(v: str
 }
 
 export function LimitFields({ f, set }: { f: LimitForm; set(f: LimitForm): void }) {
-  const up = (p: Partial<LimitForm>) => set({ ...f, ...p }), all = f.categories === null;
+  const up = (p: Partial<LimitForm>) => set({ ...f, ...p }), all = f.categories === null, { health } = useRovix();
   return (
     <>
       <fieldset className="faders"><legend className="sr">Limits include fees</legend><Fader label="One payment" value={f.per} set={(per) => up({ per })} /><Fader label="One day" value={f.day} set={(day) => up({ day })} /><Fader label="30 days" value={f.month} set={(month) => up({ month })} /></fieldset>
+      {(health.models || f.models) && <label className="check"><input type="checkbox" checked={f.models} onChange={(e) => up({ models: e.target.checked })} /><span>Can use AI models</span></label>}
       <label className="check"><input type="checkbox" checked={f.only} onChange={(e) => up({ only: e.target.checked })} /><span>Only pay addresses I approve</span></label>
       {f.only && <Field label="Approved addresses" hint="One per line.">{(p) => <textarea {...p} rows={3} spellCheck={false} className="m" value={f.payees} onChange={(e) => up({ payees: e.target.value })} />}</Field>}
       <label className="check"><input type="checkbox" checked={!all} onChange={(e) => up({ categories: e.target.checked ? [] : null })} /><span>Only buy certain types of service</span></label>

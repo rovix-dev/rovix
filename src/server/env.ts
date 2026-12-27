@@ -1,5 +1,5 @@
 import { isAddress, isHex, type Address, type Hex } from 'viem';
-import { networkFor, type Network } from '@/lib/network';
+import { RELEASE, networkFor, type Network } from '@/lib/network';
 
 /** Everything read from the environment, checked once. Secrets never leave this module's callers. */
 export interface Env {
@@ -15,7 +15,8 @@ export interface Env {
   /** Smallest payment worth its own transaction. Smaller ones go through credits. */
   minPayment: bigint;
   token: { address: Address; tiers: { min: bigint; bps: number }[] } | null;
-  converter: Address | null;
+  /** Where AI calls go. Any OpenAI-compatible service whose model list carries prices. */
+  models: { url: string; key: string; feeBps: number; auto: string[] } | null;
 }
 
 const key = (name: string): Hex | null => {
@@ -32,6 +33,16 @@ const addr = (name: string): Address | null => {
   return v;
 };
 
+const current = (chain: number, a: Address | null) => (a && chain === RELEASE.chain && a.toLowerCase() === RELEASE.replaced.toLowerCase() ? RELEASE.current : a);
+
+function provider(): Env['models'] {
+  const key = process.env.ROVIX_MODELS_KEY?.trim(), url = process.env.ROVIX_MODELS_URL?.trim().replace(/\/+$/, '');
+  if (!key || !url) return null;
+  const feeBps = Number(process.env.ROVIX_MODELS_FEE_BPS ?? 800);
+  if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > 3000) throw new Error('ROVIX_MODELS_FEE_BPS must be a whole number up to 3000');
+  return { url, key, feeBps, auto: (process.env.ROVIX_AUTO_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean) };
+}
+
 let cached: Env | undefined;
 export function env(): Env {
   if (cached) return cached;
@@ -46,7 +57,7 @@ export function env(): Env {
   return (cached = {
     network,
     rpcUrl: process.env.ROVIX_RPC_URL?.trim() || network.rpcUrl,
-    protocol: addr('NEXT_PUBLIC_ROVIX_PROTOCOL'),
+    protocol: current(network.id, addr('NEXT_PUBLIC_ROVIX_PROTOCOL')),
     databaseUrl: process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || null,
     operatorKey: key('ROVIX_OPERATOR_KEY'),
     receiptKey: key('ROVIX_RECEIPT_KEY') ?? key('ROVIX_OPERATOR_KEY'),
@@ -55,7 +66,7 @@ export function env(): Env {
     logRange: Number(process.env.ROVIX_LOG_RANGE ?? 2000),
     minPayment: BigInt(process.env.ROVIX_MIN_PAYMENT ?? 50_000),
     token: token && tiers.length ? { address: token, tiers } : null,
-    converter: addr('NEXT_PUBLIC_ROVIX_CONVERTER'),
+    models: provider(),
   });
 }
 export const resetEnv = () => { cached = undefined; };

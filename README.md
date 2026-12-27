@@ -2,7 +2,7 @@
 
 # Rovix
 
-Spending accounts for AI agents on Base. You fund an account with USDC and set the limits. Each agent pays for APIs, models and tools by itself, and stops where you told it to.
+The account layer for AI agents on Base: the money they spend, and the record they earn. You fund one balance and set the limits. Agents use it for AI models, services and each other, can settle a bill from a tokenized stock you hold, and leave a receipt for everything, sealed on Base every hour.
 
 ## Try it on your machine
 
@@ -26,11 +26,15 @@ This runs on Base with real USDC. To rehearse first with free tokens, set `NEXT_
 
 Every setting is described in [.env.example](.env.example). To deploy the contracts from a terminal instead, run `npm run contracts:deploy`.
 
+## Open AI models
+
+Set `ROVIX_MODELS_URL` and `ROVIX_MODELS_KEY` to any OpenAI-compatible service whose model list carries prices, then redeploy. Check its terms first: Rovix passes model access on to customers for money, which some services do not allow. OpenRouter's standard terms do not.
+
 ## What is here
 
 | Folder | Contents |
 |---|---|
-| `contracts/src` | Accounts, credit reserve, settlement, revenue, stock conversion, buyback |
+| `contracts/src` | Accounts, credit reserve, settlement, revenue, stock settlement, buyback |
 | `src/server` | Ledger, payment engine, chain sync, reconciliation, API |
 | `src/console` | The owner's console |
 | `src/app`, `src/components`, `src/content` | Website and documentation |

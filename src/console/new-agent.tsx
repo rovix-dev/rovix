@@ -12,9 +12,9 @@ import { Busy, Dialog, Field, Fold, Money, usd } from './ui';
 
 /** `asked` is an agent that made its own key and sent its owner here to approve it. */
 export function NewAgent({ asked, onClose }: { asked?: { address: Address; name: string } | null; onClose(): void }) {
-  const { refresh } = useRovix(), { busy, error, run } = useAction(), { max, quick, hint, pay, step } = useFunds();
+  const { refresh, health } = useRovix(), { busy, error, run } = useAction(), { max, quick, hint, pay, step } = useFunds();
   const [name, setName] = useState(asked?.name ?? ''), [purpose, setPurpose] = useState(''), [share, setShare] = useState(''), [own, setOwn] = useState(''), [problem, setProblem] = useState('');
-  const [f, setF] = useState<LimitForm>(START), key = useMemo(() => generatePrivateKey(), []);
+  const [f, setF] = useState<LimitForm>({ ...START, models: !!health.models }), key = useMemo(() => generatePrivateKey(), []);
   const has = asked?.address ?? own, signer = has || privateKeyToAccount(key).address, amount = share ? parseUsd(share) : 0n;
 
   const create = async () => {
@@ -24,7 +24,7 @@ export function NewAgent({ asked, onClose }: { asked?: { address: Address; name:
     // The setup opens from the Agents page once the agent exists, even if this form is gone by then.
     if (await run('go', async () => {
       if (!has) keep(fresh);
-      await pay(amount!, { functionName: 'createAgent', args: [fresh.signer, { perPayment: parseUsd(f.per)!, daily: parseUsd(f.day)!, monthly: parseUsd(f.month)!, approvedPayeesOnly: f.only }, amount!, f.only ? parsePayees(f.payees).ok : []] }, asked ? 'connect it' : 'create it');
+      await pay(amount!, { functionName: 'createAgent', args: [fresh.signer, { perPayment: parseUsd(f.per)!, daily: parseUsd(f.day)!, monthly: parseUsd(f.month)!, approvedPayeesOnly: f.only, models: f.models }, amount!, f.only ? parsePayees(f.payees).ok : []] }, asked ? 'connect it' : 'create it');
       if (has) { await settle(fresh); await refresh(); }
     }, asked ? `${name.trim()} is connected` : `${name.trim()} is added`)) onClose();
   };

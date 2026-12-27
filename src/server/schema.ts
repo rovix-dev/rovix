@@ -134,4 +134,30 @@ export const MIGRATIONS: string[] = [
   create index on reconciliations (scope, id desc);
   create table token_snapshots (wallet text not null, taken_at timestamptz not null default now(), balance numeric(78,0) not null, primary key (wallet, taken_at));
   `,
+  /* 2 */ `
+  alter table agents add column models boolean not null default false;
+  alter table payments drop constraint payments_rail_check;
+  alter table payments add constraint payments_rail_check check (rail in ('account','credits','stock','models'));
+  alter table payments add column stock text, add column max_in numeric(78,0), add column stock_spent numeric(78,0);
+
+  -- One key per agent for AI models. It can only ever spend on models.
+  create table agent_keys (
+    id text primary key, agent_id text not null references agents(id), hint text not null, hash text not null unique,
+    created_at timestamptz not null default now(), last_used_at timestamptz, revoked_at timestamptz
+  );
+  create index on agent_keys (agent_id) where revoked_at is null;
+
+  -- One row per AI call. Never the prompt or the answer, only what is needed to bill it.
+  create table ai_calls (
+    id text primary key, account text not null references accounts(address), agent_id text not null references agents(id), asked text not null, model text not null,
+    input_tokens int not null default 0, output_tokens int not null default 0, held bigint not null default 0 check (held >= 0), price bigint not null default 0 check (price >= 0), fee bigint not null default 0,
+    status text not null default 'open' check (status in ('open','done','failed','written_off')), charge_id text references payments(id), created_at timestamptz not null default now(), finished_at timestamptz
+  );
+  create index on ai_calls (agent_id, created_at desc);
+  create index on ai_calls (account, created_at desc);
+  create index on ai_calls (agent_id) where charge_id is null and status in ('open','done');
+
+  -- AI calls get receipts too, so a receipt no longer has to belong to a payment.
+  alter table receipts drop constraint receipts_payment_id_fkey;
+  `,
 ];

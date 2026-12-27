@@ -128,7 +128,7 @@ export function Gate() {
       <div className="gate-stage" ref={wrap}><canvas ref={canvas} aria-hidden="true" /></div>
       <h1 className="gate-head d">Agents that&nbsp;pay. <br />Limits that&nbsp;hold.</h1>
       <div className="gate-say">
-        <p className="lede">Give your AI agent money to spend. <span>You set the limits.</span></p>
+        <p className="lede">One balance for your AI agent. <span>You set the limits.</span></p>
         <div className="gate-go"><a className="btn blue" href="/app">Open account</a></div>
       </div>
       <div className="gate-desk">

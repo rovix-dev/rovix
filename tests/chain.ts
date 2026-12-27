@@ -7,7 +7,7 @@ import {
 import { mnemonicToAccount, type PrivateKeyAccount, type HDAccount } from 'viem/accounts';
 import { RovixProtocolAbi, RovixAccountAbi, RovixReserveAbi, RovixSettlementAbi, RovixRevenueAbi } from '../contracts/abi';
 import { RovixProtocolBytecode } from '../contracts/abi/bytecode';
-import { TestUSDC } from '../contracts/abi/test';
+import { TestFeed, TestPool, TestStock, TestUSDC } from '../contracts/abi/test';
 
 const MNEMONIC = 'test test test test test test test test test test test junk';
 export const user = (i: number) => mnemonicToAccount(MNEMONIC, { addressIndex: i });
@@ -45,10 +45,15 @@ export type Chain = Awaited<ReturnType<typeof startChain>>;
 
 export async function deployProtocol(c: Chain, admin = user(0), operator = user(1)) {
   const usdc = await c.deploy(admin, TestUSDC.abi, TestUSDC.bytecode);
-  const protocol = await c.deploy(admin, RovixProtocolAbi, RovixProtocolBytecode, [usdc, admin.address, operator.address]);
+  // One stock at $150, with a pool that holds plenty of USDC and a fresh price.
+  const stock = await c.deploy(admin, TestStock.abi, TestStock.bytecode), feed = await c.deploy(admin, TestFeed.abi, TestFeed.bytecode);
+  const pool = await c.deploy(admin, TestPool.abi, TestPool.bytecode, [usdc, stock, usdc]), PRICE = 150n * 10n ** 8n;
+  await c.write(admin, usdc, TestUSDC.abi, 'mint', [pool, usd(1_000_000)]); await c.write(admin, pool, TestPool.abi, 'set', [PRICE, false]);
+  await c.write(admin, feed, TestFeed.abi, 'set', [PRICE, (await c.pub.getBlock()).timestamp]);
+  const protocol = await c.deploy(admin, RovixProtocolAbi, RovixProtocolBytecode, [usdc, admin.address, operator.address, [{ token: stock, pool, feed }]]);
   const at = (fn: string) => c.read<Address>(protocol, RovixProtocolAbi, fn);
-  const [settlement, reserve, revenue] = await Promise.all([at('settlement'), at('reserve'), at('revenue')]);
-  return { usdc, protocol, settlement, reserve, revenue, admin, operator };
+  const [settlement, reserve, revenue, stocks] = await Promise.all([at('settlement'), at('reserve'), at('revenue'), at('stocks')]);
+  return { usdc, protocol, settlement, reserve, revenue, stocks, stock, feed, pool, admin, operator };
 }
 export type Deployment = Awaited<ReturnType<typeof deployProtocol>>;
 
@@ -74,6 +79,7 @@ export async function revertName(p: Promise<unknown>): Promise<string> {
 export const paymentTypes = { Payment: [
   { name: 'agentId', type: 'uint256' }, { name: 'payee', type: 'address' }, { name: 'amount', type: 'uint256' }, { name: 'maxFee', type: 'uint256' },
   { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint256' }, { name: 'ref', type: 'bytes32' } ] } as const;
+export const stockPaymentTypes = { StockPayment: [...paymentTypes.Payment, { name: 'stock', type: 'address' }, { name: 'maxIn', type: 'uint256' }] } as const;
 export const voucherTypes = { Voucher: [
   { name: 'holder', type: 'address' }, { name: 'signer', type: 'address' }, { name: 'payee', type: 'address' }, { name: 'amount', type: 'uint256' }, { name: 'fee', type: 'uint256' } ] } as const;
-export { RovixProtocolAbi, RovixAccountAbi, RovixReserveAbi, RovixSettlementAbi, RovixRevenueAbi, TestUSDC };
+export { RovixProtocolAbi, RovixAccountAbi, RovixReserveAbi, RovixSettlementAbi, RovixRevenueAbi, TestFeed, TestPool, TestStock, TestUSDC };

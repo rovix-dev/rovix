@@ -8,6 +8,7 @@ interface IRovixProtocol {
     function reserve() external view returns (address);
     function revenue() external view returns (address);
     function standardFeeBps() external view returns (uint16);
+    function stocks() external view returns (address);
     function paused() external view returns (bool);
     function isAccount(address account) external view returns (bool);
 }
@@ -27,6 +28,13 @@ struct Payment {
     bytes32 ref;
 }
 
+/// @dev A tokenized stock, the pool it is sold in and the feed its price is checked against.
+struct Stock {
+    address token;
+    address pool;
+    address feed;
+}
+
 /// @dev Running total an agent owes one payee, signed by the agent.
 struct Voucher {
     address holder;
@@ -38,6 +46,12 @@ struct Voucher {
 
 interface IRovixAccount {
     function pay(Payment calldata p, uint256 fee, bytes calldata signature) external;
+    function payWithStock(Payment calldata p, uint256 fee, address stock, uint256 maxIn, bytes calldata signature) external;
+    function chargeModels(uint256 agentId, uint256 amount, uint256 nonce) external;
+}
+
+interface IRovixStocks {
+    function buyUsdc(address stock, uint256 usdcOut, uint256 maxIn, uint256 slippageBps) external returns (uint256 spent);
 }
 
 interface IRovixReserve {

@@ -17,6 +17,12 @@ export const NETWORKS: Record<number, Network> = {
   31337: { id: 31337, name: 'Local chain', usdc: (process.env.NEXT_PUBLIC_ROVIX_LOCAL_USDC as Address | undefined) ?? null, explorer: null, rpcUrl: 'http://127.0.0.1:8545', confirmations: 0, testnet: true, usdcName: 'USDC', logUrls: [] },
 };
 
+/**
+ * The contracts this version of the site runs on. A site still configured with the ones they
+ * replaced moves over by itself: the address is known in advance, and the server deploys to it.
+ */
+export const RELEASE = { chain: 8453, replaced: '0xbD27c333ab5fa5509f7fA9a68C38c4E46ddb00C2' as Address, current: '0xa0a431Dc48886e923152C44f8adba3eB5de3a894' as Address, admin: '0xBaCd5BCE1683BB6c0EF3771621f826f137c0487f' as Address, operator: '0x90c4761f5B05EE8D3563740fFe3d3e5FED5335dE' as Address };
+
 export function networkFor(id: string | undefined): Network {
   const n = NETWORKS[Number(id || 8453)];
   if (!n) throw new Error(`Unsupported chain ${id}. Use 8453 (Base), 84532 (Base Sepolia) or 31337 (local).`);
@@ -24,10 +30,23 @@ export function networkFor(id: string | undefined): Network {
 }
 
 /**
- * Tokenized stocks issued by Coinbase on Base mainnet. Always matched by address:
- * copies with the same ticker exist. They are not deployed on Base Sepolia.
+ * Tokenized stocks issued by Coinbase on Base mainnet that Rovix can pay with. A stock is here
+ * only if it has a Chainlink price feed listed by Coinbase and a deep USDC pool, both read from
+ * the chain on 27 December 2026. Always matched by address: copies with the same ticker exist.
  */
-export const STOCKS = [
-  { symbol: 'NVDAc', name: 'NVIDIA', address: '0xb20000000000000000000078ee7ce2fE4908108C' as Address },
-  { symbol: 'ANTc', name: 'Anthropic', address: '0xb20000000000000000000016e38FD364d271Ba28' as Address },
+export interface StockInfo { symbol: string; name: string; token: Address; pool: Address; feed: Address }
+export const STOCKS: StockInfo[] = [
+  { symbol: 'NVDAc', name: 'NVIDIA', token: '0xb20000000000000000000078ee7ce2fE4908108C', pool: '0xf668e21993f0acd7ab00bb1cfbaed0df28a3c8ec', feed: '0x04689a41629776563E6822F76f2e57D148d28513' },
+  { symbol: 'TSLAc', name: 'Tesla', token: '0xb2000000000000000000001e800a7f5189430cD0', pool: '0x7a33000372f3f028f074182ccb9d16cbeefbf920', feed: '0xFaf869185383a24F8cb00e27BdA6b63B9905DCb4' },
+  { symbol: 'GOOGLc', name: 'Alphabet', token: '0xb2000000000000000000002D0BA3164cc74f58B7', pool: '0x16c70f04c3080a127486cdf5a4c33c066bbf47c3', feed: '0x5bF49E0ffA937CE2FfF033c739aD7C634c4D34F2' },
+  { symbol: 'AAPLc', name: 'Apple', token: '0xb200000000000000000000C2e324d24d7eEcd1fb', pool: '0xf5fcb9cdafce67d50afef298f88e709d2b946ba6', feed: '0x787f13dEa48Db0897CbCDD985de77809D837F988' },
+  { symbol: 'AMZNc', name: 'Amazon', token: '0xb200000000000000000000d9192b6B456483C2E8', pool: '0x532e0f46d1e528507fc9454d5847c231f23bddf6', feed: '0x06A8E4b3aBB3B7543d8396FB2B763d22820cB295' },
+  { symbol: 'METAc', name: 'Meta', token: '0xb2000000000000000000008bC8786B856E61707C', pool: '0xd072410fa13d242e1d53721bcf7af02e3455dc96', feed: '0x6526aE6797A76123638b863AeE4dD27Ba4E4b27D' },
+  { symbol: 'MSFTc', name: 'Microsoft', token: '0xB200000000000000000000Ab99cFa739E253872B', pool: '0x2740c0faab738f6e346e545fde02aef9b1a01ee7', feed: '0xeB10A6c9aa7E537aEd766C08c35Dae35B321b18c' },
+  { symbol: 'SPCXc', name: 'SpaceX', token: '0xb2000000000000000000007b9fcbd005511aCBd5', pool: '0x880db7dda4407d99508574e680d067d1164b3cfe', feed: '0x6A634B235903C4ad6376892180d6fF8612e3Fa68' },
+  { symbol: 'ANTc', name: 'Anthropic', token: '0xb20000000000000000000016e38FD364d271Ba28', pool: '0x599c4225fe90214795a0be228d20d7680f8ced15', feed: '0xeEDc7412E991a3F2BD693eb2aC7fB0F27d4660dA' },
+  { symbol: 'SNDKc', name: 'SanDisk', token: '0xb200000000000000000000397293Cb8cda9a10c5', pool: '0x2836e062a3fe75943a7f4a552e2365b98e414e75', feed: '0x388b0dC46C0Fb05A74BeE0994fa5b02c6Fcca2eA' },
+  { symbol: 'MSTRc', name: 'Strategy', token: '0xb2000000000000000000004884b426556b92883d', pool: '0x66dcd42e6314b287110922ae36cb2a8bdeecc153', feed: '0xB3cE282CD188b35DA0E38D8Bc7d58e33173D202a' },
+  { symbol: 'INTCc', name: 'Intel', token: '0xB2000000000000000000004AFF16039bA04bdFBc', pool: '0x3d384288fa79b51de882b06b617ab7989ccad4f3', feed: '0xAB657C39bac0D5886250D70849e2E3E008F2EECB' },
+  { symbol: 'CRCLc', name: 'Circle', token: '0xB20000000000000000000019f6E7C675b73C2e4D', pool: '0x294666ad6a415e8c33af801225c04079bb4f1133', feed: '0x0231cF2635D1E17bB5c2462cc7504Ba1fBd61f33' },
 ];
