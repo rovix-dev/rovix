@@ -48,9 +48,9 @@ export default function Product() {
           {[['Withdraw money', 'Yes', 'Never', 'Never'], ['Set or raise a limit', 'Yes', 'Never', 'Never'], ['Sign a payment', 'No need', 'Within limits', 'Never'], ['Submit a signed payment', 'Yes', 'Yes', 'Yes'], ['Charge for AI use', 'n/a', 'Never', 'Up to your daily limit for it'], ['Pause an agent', 'Yes', 'Never', 'If the books do not match'], ['Pause every payment', 'Yours', 'Never', 'In an emergency'], ['Block a withdrawal', 'n/a', 'Never', 'Never']].map((r) => <tr key={r[0]}><th scope="row">{r[0]}</th><td>{r[1]}</td><td>{r[2]}</td><td>{r[3]}</td></tr>)}
         </tbody></table></div>
       </section>
-      <section className="sec paper" aria-labelledby="next"><h2 id="next" className="d d2">What comes next</h2><p className="lede" style={{ marginTop: 18 }}>None of this is open yet.</p>
+      {NEXT.length > 0 && <section className="sec paper" aria-labelledby="next"><h2 id="next" className="d d2">What comes next</h2><p className="lede" style={{ marginTop: 18 }}>None of this is open yet.</p>
         <div className="facts" style={{ marginTop: 40 }}>{NEXT.map(([t, b]) => <div key={t}><h3 className="d d3">{t}</h3><div className="lede"><p>{b}</p></div></div>)}</div>
-      </section>
+      </section>}
       <section className="sec bluef on-blue end"><h2 className="d d2">Give an agent ten dollars</h2><div className="gate-go"><Link className="btn light" href="/app">Open account</Link></div></section>
     </>
   );
