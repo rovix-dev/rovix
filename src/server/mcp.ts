@@ -1,5 +1,6 @@
 import { formatUsd } from '@/lib/money';
-import { audit, rateLimit } from './auth';
+import { accountFor, audit, rateLimit } from './auth';
+import { ownOrigin } from './origin';
 import { NotReady, db, newId, type Row } from './db';
 import { ApiError } from './errors';
 import { NotDeployed } from './chain';
@@ -28,7 +29,7 @@ async function recent(account: string, agentId: string | null, limit: number) {
   return rows.map((r) => ({ when: r.created_at.toISOString(), agent: r.name, for: String(r.what).replace(/\s+/g, ' ').slice(0, 80), total: formatUsd(r.total), status: r.status }));
 }
 async function run(dev: Row, name: string, a: any): Promise<{ text: string; data?: object }> {
-  const d = await db(), [acct] = await d.query('select * from accounts where developer_id = $1', [dev.id]);
+  const d = await db(), acct = await accountFor(dev);
   if (!acct) return { text: 'There is no Rovix account for this wallet yet. Open one in the console.' };
   const view = await overview(acct.address), live = view.agents.filter((x) => x.status !== 'disabled');
   const find = (n: unknown) => { const w = String(n ?? '').trim().toLowerCase(), hit = live.filter((x) => x.name.toLowerCase() === w); if (hit.length !== 1) throw new ApiError(404, 'no_agent', `${hit.length ? 'More than one agent has' : 'No agent has'} that name. The agents are: ${live.map((x) => x.name).join(', ') || 'none yet'}.`); return hit[0]; };
@@ -47,13 +48,15 @@ async function run(dev: Row, name: string, a: any): Promise<{ text: string; data
 
 const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization, content-type, mcp-protocol-version, mcp-session-id', 'access-control-allow-methods': 'GET, POST, OPTIONS', 'access-control-expose-headers': 'www-authenticate' };
 const reply = (v: unknown, status = 200, h: Record<string, string> = {}) => Response.json(v, { status, headers: { 'cache-control': 'no-store', ...cors, ...h } });
-const originOf = (req: Request) => { const u = new URL(req.url), host = req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? u.host; return `${req.headers.get('x-forwarded-proto')?.split(',')[0] ?? u.protocol.replace(':', '')}://${host}`; };
+/** Null where the address is not one of ours. */
+const siteOf = (req: Request) => { try { return ownOrigin(req); } catch { return null; } };
 const ipOf = (req: Request) => req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? 'local';
 
 export async function mcp(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   if (req.method !== 'POST') return reply({ error: 'Use POST. This server answers each request on its own.' }, 405, { allow: 'POST' });
-  const site = originOf(req), dev = await holder(req.headers.get('authorization')).catch(() => null);
+  const site = siteOf(req); if (!site) return reply({ error: 'wrong_address' }, 421);
+  const dev = await holder(req.headers.get('authorization')).catch(() => null);
   if (!dev) return reply({ error: 'invalid_token', error_description: 'Connect to Rovix first.' }, 401, { 'www-authenticate': `Bearer resource_metadata="${site}/.well-known/oauth-protected-resource/mcp", scope="wallet"` });
   let m: any; try { const t = await req.text(); if (t.length > 64_000) throw 0; m = JSON.parse(t); } catch { return reply({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'The request could not be read.' } }, 400); }
   if (!m || Array.isArray(m) || m.jsonrpc !== '2.0' || typeof m.method !== 'string') return reply({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Send one JSON-RPC request at a time.' } }, 400);
@@ -80,7 +83,7 @@ export async function mcp(req: Request): Promise<Response> {
 /** Discovery, app registration and tokens. */
 export async function oauth(req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-  const site = originOf(req), path = new URL(req.url).pathname;
+  const site = siteOf(req), path = new URL(req.url).pathname; if (!site) return reply({ error: 'invalid_request', error_description: 'Open Rovix at its own address to do this.' }, 421);
   try {
     if (path.startsWith('/.well-known/oauth-protected-resource')) return reply({ resource: `${site}/mcp`, authorization_servers: [site], bearer_methods_supported: ['header'], scopes_supported: ['wallet'], resource_name: 'Rovix', resource_documentation: `${site}/docs/mcp` });
     if (path.startsWith('/.well-known/')) return reply({ issuer: site, authorization_endpoint: `${site}/app/allow`, token_endpoint: `${site}/oauth/token`, registration_endpoint: `${site}/oauth/register`, response_types_supported: ['code'], response_modes_supported: ['query'], grant_types_supported: ['authorization_code', 'refresh_token'], token_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'], scopes_supported: ['wallet'], authorization_response_iss_parameter_supported: true });

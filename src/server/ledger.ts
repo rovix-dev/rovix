@@ -28,6 +28,8 @@ export const L = {
   credits: (a: string) => `credits:${a}`, agentCredits: (a: string, signer: string) => `credits:${a}:${signer}`,
   owed: (p: string) => `owed:${p}`, accrued: 'fees:accrued',
   incomePayments: 'income:payments', incomeRedemptions: 'income:redemptions', incomeModels: 'income:models',
+  /** Sent to the revenue contract by someone who owed it nothing. */
+  incomeOther: 'income:other',
   deductions: 'spent:deductions', shares: 'spent:shares',
 } as const;
 
@@ -42,10 +44,11 @@ export interface Entry {
   moves: [debit: string, credit: string, amount: bigint][];
 }
 
+export class LedgerError extends Error {}
 export async function post(q: Query, e: Entry): Promise<bigint | null> {
   const lines = new Map<string, bigint>();
   for (const [debit, credit, amount] of e.moves) {
-    if (amount < 0n) throw new Error('ledger amounts cannot be negative');
+    if (amount < 0n) throw new LedgerError('ledger amounts cannot be negative');
     if (amount === 0n || debit === credit) continue;
     lines.set(debit, (lines.get(debit) ?? 0n) + amount);
     lines.set(credit, (lines.get(credit) ?? 0n) - amount);

@@ -47,10 +47,10 @@ export async function earnView(account: string, owner: string) {
  * Charge earnings for the AI they paid for, many calls at once. `submit` signs and sends.
  * What an owner has since taken out cannot be charged, and we carry that.
  */
-export async function chargeEarnings(everything: boolean, submit: (to: Address, args: any[], refs: string[], gas: bigint) => Promise<unknown>): Promise<number> {
+export async function chargeEarnings(everything: boolean, only: string | null, submit: (to: Address, args: any[], refs: string[], gas: bigint) => Promise<unknown>): Promise<number> {
   if (!env().earn) return 0;
   const d = await db(), due = await d.query(`select a.address, a.owner from accounts a join lateral (select sum(price) as owed, min(created_at) as since from ai_calls where account = a.address and source = 'earnings' and status = 'done' and price > 0 and charge_ref is null) x on true
-    where x.owed >= 1000000 or ($1 and x.owed > 0) or (x.owed >= 10000 and x.since < now() - interval '1 hour') or x.since < now() - interval '1 day' order by x.since limit 20`, [everything]);
+    where ($2::text is null or a.address = $2) and not exists (select 1 from earn_positions e where e.owner = a.owner and e.rest_until > now()) and x.owed is not null and (x.owed >= 1000000 or ($1 and x.owed > 0) or (x.owed >= 10000 and x.since < now() - interval '1 hour') or x.since < now() - interval '1 day') order by x.since limit 20`, [everything, only]);
   const items: { owner: Address; amount: bigint; ref: Hex }[] = [];
   for (const a of due) {
     const most = await read<bigint>('earned', [getAddress(a.owner)]), calls = await d.query("select id, price, created_at < now() - interval '1 hour' as old from ai_calls where account = $1 and source = 'earnings' and status = 'done' and price > 0 and charge_ref is null order by created_at, id limit 5000", [a.address]);
@@ -59,7 +59,7 @@ export async function chargeEarnings(everything: boolean, submit: (to: Address, 
     const ref = keccak256(stringToHex(`${taken[0]}:${taken.length}:${Date.now()}`)), item = { owner: getAddress(a.owner), amount, ref };
     // Asked first, so one the contract would refuse cannot hold up the others.
     const ok = await pub().call({ account: operator().address, to: address(), data: encodeFunctionData({ abi: RovixEarnAbi, functionName: 'charge', args: [[item]] }) }).then(() => true, () => false);
-    if (!ok) continue;
+    if (!ok) { await d.query("update earn_positions set rest_until = now() + interval '1 hour' where owner = $1", [a.owner]); continue; }
     await d.query('update ai_calls set charge_ref = $1 where id = any($2)', [ref, taken]); items.push(item);
   }
   if (!items.length) return 0;

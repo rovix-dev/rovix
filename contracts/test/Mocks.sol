@@ -298,3 +298,23 @@ contract TestVault is ERC4626 {
         super._withdraw(caller, to, owner, assets, shares);
     }
 }
+
+/// @dev A contract as an agent's key. It says yes when asked, and once turned, burns all the gas it is given.
+contract TestSigner {
+    bool public burns;
+
+    function turn(bool burns_) external {
+        burns = burns_;
+    }
+
+    function isValidSignature(bytes32, bytes calldata) external view returns (bytes4) {
+        if (burns) {
+            uint256 x;
+            while (gasleft() > 200) ++x;
+            assembly ("memory-safe") {
+                invalid()
+            }
+        }
+        return 0x1626ba7e;
+    }
+}

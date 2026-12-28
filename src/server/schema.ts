@@ -206,4 +206,13 @@ export const MIGRATIONS: string[] = [
   alter table trade_fills add column status text not null default 'done' check (status in ('waiting','sent','done','failed')), add column payload jsonb, add column tx_hash text, add column failure text, add column failure_code text;
   create index on trade_fills (created_at) where status in ('waiting','sent');
   `,
+  /* 7 */ `
+  -- One bad item in a batch must not hold up the rest: it is tried alone, and then left to rest.
+  alter table payments add column solo boolean not null default false;
+  alter table vouchers add column solo boolean not null default false, add column rest_until timestamptz;
+  alter table agents add column ai_rest_until timestamptz;
+  alter table earn_positions add column rest_until timestamptz;
+  -- A seller is paid at an address that is provably theirs: the wallet they sign in with, or their own account.
+  update providers p set payout = d.wallet from developers d where d.id = p.developer_id and p.payout <> d.wallet and not exists (select 1 from accounts a where a.address = p.payout and a.developer_id = d.id);
+  `,
 ];

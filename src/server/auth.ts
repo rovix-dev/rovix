@@ -44,6 +44,8 @@ export async function sessionDeveloper(token: string | undefined): Promise<Row |
   const [r] = await (await db()).query('select d.* from sessions s join developers d on d.id = s.developer_id where s.hash = $1 and s.expires_at > now()', [sha256(token)]);
   return r ?? null;
 }
+/** The account this wallet owns now. Someone who gave theirs away can sign in, but no longer sees it. */
+export const accountFor = async (dev: Row): Promise<Row | undefined> => (await (await db()).query('select * from accounts where developer_id = $1 and owner = $2', [dev.id, dev.wallet]))[0];
 export const endSession = async (token: string) => { await (await db()).query('delete from sessions where hash = $1', [sha256(token)]); };
 
 export async function createApiKey(developer: Row, name: string, scopes: string[]) {

@@ -4,7 +4,7 @@ import { db, newId, withLease, type Query } from './db';
 import { env } from './env';
 import { ApiError } from './errors';
 import { getContracts, lower, protocolAddress, pub, type Contracts } from './chain';
-import { L, balance, balances, post } from './ledger';
+import { L, LedgerError, balance, balances, post } from './ledger';
 import { issueReceipt } from './receipts';
 
 /**
@@ -109,20 +109,44 @@ export async function sync(maxChunks = 25): Promise<SyncResult> {
     const stop = Date.now() + 40_000; // The host ends a request at 60 seconds. What is left is picked up next time.
     for (let i = 0; i < maxChunks && at < head && Date.now() < stop; i++) {
       const { events, to } = await collectNext(c, protocol, at + 1n, head);
-      await d.tx(async (q) => {
-        for (const e of events) {
-          const fresh = await q('insert into chain_events (tx_hash, log_index, block, address, name, args) values ($1,$2,$3,$4,$5,$6) on conflict do nothing returning 1',
-            [e.tx, e.index, e.block, e.address, e.name, JSON.stringify(e.args ?? {}, (_, v) => (typeof v === 'bigint' ? v.toString() : v))]);
-          if (fresh.length) await apply(q, e, events, c, touched);
-        }
-        await q('insert into chain_state (key, value) values ($1, $2) on conflict (key) do update set value = excluded.value', [cursorKey, to]);
-      });
-      at = to;
+      for (const piece of pieces(events, to)) {
+        // The usual way is all at once. If something in it cannot be written down, it is gone through one by one, and only the account it belongs to is stopped.
+        await record(piece.events, events, piece.upto, false).catch((e) => { if (!unwritable(e)) throw e; console.error('an event could not be recorded, going one by one:', e.message); return record(piece.events, events, piece.upto, true); });
+        at = piece.upto; if (Date.now() > stop) break;
+      }
     }
     return at;
   });
+  async function record(some: Ev[], events: Ev[], upto: bigint, careful: boolean) {
+      await d.tx(async (q) => {
+        for (const e of some) {
+          const fresh = await q('insert into chain_events (tx_hash, log_index, block, address, name, args) values ($1,$2,$3,$4,$5,$6) on conflict do nothing returning 1',
+            [e.tx, e.index, e.block, e.address, e.name, JSON.stringify(e.args ?? {}, (_, v) => (typeof v === 'bigint' ? v.toString() : v))]);
+          if (!fresh.length) continue;
+          if (!careful) { await apply(q, e, events, c, touched); continue; }
+          await q('savepoint one');
+          try { await apply(q, e, events, c, touched); await q('release savepoint one'); } catch (x: any) { if (!unwritable(x)) throw x; await q('rollback to savepoint one'); await stopAccount(q, e, x); }
+        }
+        await q('insert into chain_state (key, value) values ($1, $2) on conflict (key) do update set value = excluded.value', [cursorKey, upto]);
+      });
+  }
   const synced = done ?? (await cursor()) ?? c.deployedAt - 1n;
   return { head, synced, behind: head > synced ? head - synced : 0n, touched: [...touched] };
+}
+
+/** Broken by what the event says, not by a lost connection or a busy database. */
+const unwritable = (e: any) => /^2[23]/.test(String(e?.code ?? '')) || e instanceof LedgerError || e instanceof TypeError || e instanceof RangeError;
+export const HOLD = 'The ledger and the chain do not match. This is being checked.';
+async function stopAccount(q: Query, e: Ev, why: Error) {
+  const who = e.source === 'account' ? e.address : lower(e.args.holder ?? e.args.to ?? e.args.account ?? '0x');
+  console.error('NEEDS A LOOK: could not record', e.name, 'in', e.tx, 'for', who, why.message);
+  if (e.source !== 'revenue') await q("update accounts set hold = coalesce(hold, $2) where address = $1 or ($3::text is not null and owner = $3)", [who, HOLD, e.source === 'earn' ? lower(e.args.owner) : null]);
+}
+/** A few hundred events at a time, cut between blocks, so a flood of them is worked through instead of never fitting in one go. */
+function pieces(events: Ev[], to: bigint): { events: Ev[]; upto: bigint }[] {
+  const out: { events: Ev[]; upto: bigint }[] = []; let now: Ev[] = [];
+  events.forEach((e, i) => { now.push(e); const next = events[i + 1]; if (next && ((now.length >= 300 && next.block > e.block) || now.length >= 1500)) { out.push({ events: now, upto: next.block > e.block ? e.block : e.block - 1n }); now = []; } });
+  out.push({ events: now, upto: to }); return out;
 }
 
 /** Sync until `block` is included. Used right after an owner's transaction. */
@@ -180,8 +204,9 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
 
   if (e.source === 'usdc') {
     const from = lower(a.from), account = lower(a.to);
-    // Money coming back from the reserve is recorded by the redemption itself.
-    if (from === lower(c.reserve) || !(await known(account))) return;
+    if (!(await known(account))) return;
+    // Money coming back from the reserve is recorded by the redemption itself. A seller paid into its own account gets it from there too, and that is new money.
+    if (from === lower(c.reserve) && all.some((x) => x.name === 'Redeemed' && x.tx === tx && x.index > e.index && lower(x.args.holder) === account && BigInt(x.args.amount) - BigInt(x.args.fee) === a.value)) return;
     // USDC a stock was just sold for goes straight out again to the payee. Only what is left over, if anything, was added.
     const sales = all.filter((x) => x.name === 'StockSpent' && x.tx === tx && x.address === account && x.index > e.index), sale = sales.sort((x, y) => x.index - y.index)[0];
     const paid = sale && sale.args.usdc === a.value ? all.find((x) => x.name === 'PaymentSettled' && x.tx === tx && x.address === account && x.args.nonce === sale.args.nonce && x.args.agentId === sale.args.agentId) : undefined;
@@ -207,8 +232,11 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
   }
 
   if (e.source === 'revenue') {
-    if (e.name === 'Deducted') await post(q, { type: 'revenue_deduction', txHash: tx, memo: a.reason, moves: [[L.deductions, L.revenue, a.amount]] });
-    if (e.name === 'ShareSent') await post(q, { type: 'revenue_share', txHash: tx, memo: lower(a.to), moves: [[L.shares, L.revenue, a.amount]] });
+    if (e.name !== 'Deducted' && e.name !== 'ShareSent') return;
+    // Anyone can send USDC to that contract. What is taken out beyond our own fees came from there.
+    const have = await balance(q, L.revenue), found: [string, string, bigint] = [L.revenue, L.incomeOther, BigInt(a.amount) > have ? BigInt(a.amount) - have : 0n];
+    if (e.name === 'Deducted') await post(q, { type: 'revenue_deduction', txHash: tx, memo: a.reason, moves: [found, [L.deductions, L.revenue, a.amount]] });
+    else await post(q, { type: 'revenue_share', txHash: tx, memo: lower(a.to), moves: [found, [L.shares, L.revenue, a.amount]] });
     return;
   }
 
@@ -269,6 +297,8 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
       // The previous owner's sessions and keys end with their ownership.
       await q('delete from sessions where developer_id = $1', [developer_id]);
       await q('update api_keys set revoked_at = now() where developer_id = $1 and revoked_at is null', [developer_id]);
+      await q('update oauth_grants set revoked_at = now() where developer_id = $1 and revoked_at is null', [developer_id]);
+      await q('update agent_keys set revoked_at = now() where revoked_at is null and agent_id in (select id from agents where account = $1)', [account]);
       return;
     }
     case 'FrozenSet': await q('update accounts set frozen = $2 where address = $1', [account, a.frozen]); return;
@@ -301,7 +331,13 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
     case 'PaymentSettled': {
       const ag = await agentRow(q, account, a.agentId), total: bigint = BigInt(a.amount) + BigInt(a.fee);
       const sold = all.find((x) => x.name === 'StockSpent' && x.tx === tx && x.address === account && x.args.nonce === a.nonce && x.args.agentId === a.agentId);
-      const [p] = await q('select * from payments where agent_id = $1 and nonce = $2 for update', [ag.id, a.nonce.toString()]);
+      let [p] = await q('select * from payments where agent_id = $1 and nonce = $2 for update', [ag.id, a.nonce.toString()]);
+      // An agent can sign two payments with one number, and only one can settle. The one we were told of is only paid if it is this one.
+      if (p && (p.payee !== lower(a.payee) || p.amount !== BigInt(a.amount) || p.ref.toLowerCase() !== a.ref.toLowerCase() || (p.rail === 'stock') !== !!sold)) {
+        if (p.rail === 'account' && ['authorized', 'submitted'].includes(p.status)) await releaseHold(q, ag.id, account, p.id, p.amount + p.fee);
+        await q("update payments set status = 'failed', nonce = null, failure_code = 'nonce_used_elsewhere', failure = 'The agent used the same number for a different payment, and that one settled.' where id = $1", [p.id]);
+        p = undefined as any;
+      }
       const inFlight = p && (p.status === 'authorized' || p.status === 'submitted');
       let paymentId = p?.id as string | undefined;
       if (p) await q("update payments set status = 'settled', fee = $2, tx_hash = $3, settled_at = now(), failure = null, failure_code = null where id = $1", [p.id, a.fee, tx]);

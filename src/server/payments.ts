@@ -214,17 +214,18 @@ export async function settlePending(): Promise<void> {
     await finishSent();
     for (let round = 0; round < 5; round++) {
       const d = await db();
-      const rows = await d.query(`select p.*, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.status = 'authorized' and p.rail in ('account','stock') order by p.created_at limit ${BATCH}`);
+      const rows = await d.query(`select p.*, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.status = 'authorized' and p.rail in ('account','stock') order by p.solo, p.created_at limit ${BATCH}`).then((all) => (all[0]?.solo ? all.slice(0, 1) : all.filter((p) => !p.solo)));
       if (!rows.length) return;
+      let unsure = 0;
       const items: { p: Row; item: any }[] = [];
       const c = await getContracts();
       for (const p of rows) {
         const item = { account: getAddress(p.account), payment: { agentId: p.chain_id_num, payee: getAddress(p.payee), amount: p.amount, maxFee: p.max_fee, nonce: BigInt(p.nonce), deadline: p.deadline, ref: p.ref }, fee: p.fee, signature: p.signature, stock: p.stock ? getAddress(p.stock) : zeroAddress, maxIn: p.max_in ? BigInt(p.max_in) : 0n };
         const why = await dryRun(c.settlement, item);
-        if (why === 'retry') return;
+        if (why === 'retry') { unsure++; continue; }
         if (why) await fail(p.id, why.code, why.message); else items.push({ p, item });
       }
-      if (!items.length) continue;
+      if (!items.length) { if (unsure) return; continue; }
       await send('payments', RovixSettlementAbi, 'settle', [items.map((i) => i.item)], 200_000n + items.reduce((g, i) => g + (i.p.stock ? 1_000_000n : 330_000n), 0n), { payments: items.map((i) => i.p.id) },
         async (q) => { await q("update payments set status = 'submitted' where id = any($1) and status = 'authorized'", [items.map((i) => i.p.id)]); });
       await finishSent();
@@ -247,12 +248,13 @@ function reasonFor(data: Hex | undefined): { code: string; message: string } {
 /** Try the payment without sending it, so one that will fail costs no gas. */
 async function dryRun(settlement: Address, item: any): Promise<null | 'retry' | { code: string; message: string }> {
   try {
-    await pub().call({ account: settlement, to: item.account, data: item.stock === zeroAddress ? encodeFunctionData({ abi: RovixAccountAbi, functionName: 'pay', args: [item.payment, item.fee, item.signature] }) : encodeFunctionData({ abi: RovixAccountAbi, functionName: 'payWithStock', args: [item.payment, item.fee, item.stock, item.maxIn, item.signature] }) });
+    // With a ceiling, so a key that burns gas is caught here and not in the transaction.
+    await pub().call({ account: settlement, to: item.account, gas: item.stock === zeroAddress ? 1_000_000n : 2_500_000n, data: item.stock === zeroAddress ? encodeFunctionData({ abi: RovixAccountAbi, functionName: 'pay', args: [item.payment, item.fee, item.signature] }) : encodeFunctionData({ abi: RovixAccountAbi, functionName: 'payWithStock', args: [item.payment, item.fee, item.stock, item.maxIn, item.signature] }) });
     return null;
   } catch (e: any) {
     const data = e?.walk?.((x: any) => typeof x?.data === 'string' || typeof x?.data?.data === 'string')?.data;
     const hex = typeof data === 'string' ? data : data?.data;
-    const reverted = /revert/i.test(`${e?.details} ${e?.shortMessage} ${e?.message}`);
+    const reverted = /revert|out of gas|gas required exceeds|gas limit|invalid opcode|OutOfGas/i.test(`${e?.details} ${e?.shortMessage} ${e?.message}`);
     // The network being down says nothing about the payment. Leave it for the next run.
     return reverted ? reasonFor(hex) : 'retry';
   }
@@ -315,10 +317,16 @@ async function finishSent() {
       const left = await d.query("select p.id, p.account, p.nonce, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.id = any($1) and p.status = 'submitted'", [t.payload.payments]);
       for (const p of left) {
         const why = reasonFor(failed.get(`${p.account}:${p.chain_id_num}:${BigInt(p.nonce)}`));
-        if (r.status !== 'success') { await d.query("update payments set status = 'authorized' where id = $1 and status = 'submitted'", [p.id]); continue; }
+        if (r.status !== 'success') {
+          // Something in this batch took the whole of it down. Each goes alone next time, and one that fails alone is the culprit.
+          if (left.length > 1 || t.payload.payments.length > 1) { await d.query("update payments set status = 'authorized', solo = true where id = $1 and status = 'submitted'", [p.id]); continue; }
+          await fail(p.id, 'settlement_failed', 'Base would not take this payment. Nothing moved, and the agent is paused.');
+          await d.query('update agents set held = true where id = (select agent_id from payments where id = $1)', [p.id]); continue;
+        }
         await fail(p.id, why.code, why.message);
       }
     }
+    if (t.kind === 'credits' && r.status !== 'success') for (const [a, s, p] of t.payload.vouchers ?? []) await d.query(`update vouchers set solo = true ${t.payload.vouchers.length === 1 ? ", rest_until = now() + interval '1 day'" : ''} where account = $1 and signer = $2 and payee = $3`, [a, s, p]);
     if (t.kind === 'trade') await d.tx((q) => recordTrade(q, t.payload.fill, r));
     if (t.kind === 'earn' && r.status !== 'success') await releaseCharge(d.query, t.payload.refs);
     if (t.kind === 'statement') await d.query(`update statements set ${r.status === 'success' ? 'tx_hash = $2' : 'sent_at = null, tries = tries + 1'} where id = $1`, r.status === 'success' ? [t.payload.statement, t.hash] : [t.payload.statement]);
@@ -336,18 +344,18 @@ export async function collectCredits(opts: { payee?: string; minimum?: bigint; m
     const d = await db(), c = await getContracts();
     if (await stillSending('credits')) return 0;
     const rows = await d.query(
-      `select * from vouchers where due_amount > claimed_amount and signature is not null and ($1::text is null or payee = $1)
-       and (collect_requested or due_amount - claimed_amount >= case when $1::text is not null or updated_at < now() - make_interval(mins => $3) then least($2::bigint, $4::bigint) else $2::bigint end) order by updated_at limit ${BATCH}`, [opts.payee ?? null, minimum, age, env().minPayment]);
-    const items: any[] = [];
+      `select * from vouchers where due_amount > claimed_amount and signature is not null and (rest_until is null or rest_until < now()) and ($1::text is null or payee = $1)
+       and (collect_requested or due_amount - claimed_amount >= case when $1::text is not null or updated_at < now() - make_interval(mins => $3) then least($2::bigint, $4::bigint) else $2::bigint end) order by solo, updated_at limit ${BATCH}`, [opts.payee ?? null, minimum, age, env().minPayment]).then((all) => (all[0]?.solo ? all.slice(0, 1) : all.filter((v) => !v.solo)));
+    const items: any[] = [], from: string[][] = [];
     for (const v of rows) {
       const item = { voucher: { holder: getAddress(v.account), signer: getAddress(v.signer), payee: getAddress(v.payee), amount: v.signed_amount, fee: v.signed_fee }, amount: BigInt(v.due_amount) - BigInt(v.claimed_amount), fee: v.due_fee > v.claimed_fee ? BigInt(v.due_fee) - BigInt(v.claimed_fee) : 0n, signature: v.signature };
       try {
-        await pub().call({ account: c.settlement, to: c.reserve, data: encodeFunctionData({ abi: RovixReserveAbi, functionName: 'claim', args: [item.voucher, item.amount, item.fee, item.signature] }) });
-        items.push(item);
-      } catch (e: any) { console.error('cannot collect from', v.account, 'for', v.payee, e?.shortMessage); }
+        await pub().call({ account: c.settlement, to: c.reserve, gas: 1_000_000n, data: encodeFunctionData({ abi: RovixReserveAbi, functionName: 'claim', args: [item.voucher, item.amount, item.fee, item.signature] }) });
+        items.push(item); from.push([v.account, v.signer, v.payee]);
+      } catch (e: any) { console.error('cannot collect from', v.account, 'for', v.payee, e?.shortMessage); await d.query("update vouchers set rest_until = now() + interval '20 minutes' where account = $1 and signer = $2 and payee = $3", [v.account, v.signer, v.payee]); } // Out of the way of the others.
     }
     if (!items.length) return 0;
-    await send('credits', RovixSettlementAbi, 'claimCredits', [items], 150_000n + 330_000n * BigInt(items.length), { count: items.length }, async () => {});
+    await send('credits', RovixSettlementAbi, 'claimCredits', [items], 150_000n + 330_000n * BigInt(items.length), { count: items.length, vouchers: from }, async () => {});
     await finishSent();
     return items.length;
   })) ?? 0;
@@ -357,13 +365,13 @@ export async function collectCredits(opts: { payee?: string; minimum?: bigint; m
  * Charge agents for the AI they have used, many calls in one payment. Runs once an agent owes
  * a dollar, or anything worth its gas for an hour. Never more at once than its payment limit.
  */
-export async function chargeModels(everything = false): Promise<number> {
+export async function chargeModels(everything = false, only?: string): Promise<number> {
   return (await withLease('settle', 60, async () => {
     await finishSent();
     const d = await db(), c = await getContracts(), due = await d.query(
       `select a.* from agents a join lateral (select sum(price) as owed, min(created_at) as since from ai_calls where agent_id = a.id and source = 'agent' and charge_id is null and status = 'done' and price > 0) x on true
-       where a.status = 'active' and (x.owed >= 1000000 or ($1 and x.owed > 0) or (x.owed >= 10000 and x.since < now() - interval '1 hour') or x.since < now() - interval '1 day')
-       and not exists (select 1 from payments where agent_id = a.id and rail = 'models' and status in ('authorized','submitted')) order by x.since limit ${BATCH}`, [everything]);
+       where a.status = 'active' and ($2::text is null or a.account = $2) and ($2::text is not null or a.ai_rest_until is null or a.ai_rest_until < now()) and (x.owed >= 1000000 or ($1 and x.owed > 0) or (x.owed >= 10000 and x.since < now() - interval '1 hour') or x.since < now() - interval '1 day')
+       and not exists (select 1 from payments where agent_id = a.id and rail = 'models' and status in ('authorized','submitted')) order by x.since limit ${BATCH}`, [everything || !!only, only ?? null]);
     const items: { account: Address; agentId: bigint; amount: bigint; nonce: bigint }[] = [], ids: string[] = [];
     for (const a of due) {
       const made = await d.tx(async (q) => {
@@ -375,8 +383,8 @@ export async function chargeModels(everything = false): Promise<number> {
         for (const x of calls) { if (amount + x.price > most) break; amount += x.price; taken.push(x.id); }
         if (!amount) return null;
         const nonce = randomNonce(), data = encodeFunctionData({ abi: RovixAccountAbi, functionName: 'chargeModels', args: [g.chain_id_num, amount, BigInt(nonce)] });
-        // Asked first, so one the contract would refuse is left for later and nothing is recorded.
-        if (!(await pub().call({ account: c.settlement, to: getAddress(g.account), data }).then(() => true, () => false))) return null;
+        // Asked first, so one the contract would refuse is left for later, out of the way of the others, and nothing is recorded.
+        if (!(await pub().call({ account: c.settlement, to: getAddress(g.account), data }).then(() => true, () => false))) { await q("update agents set ai_rest_until = now() + interval '1 hour' where id = $1", [g.id]); return null; }
         const id = newId('pay');
         await q(`insert into payments (id, rail, account, agent_id, signer, payee, category, amount, fee, max_fee, nonce, ref, status) values ($1,'models',$2,$3,$4,$5,'models',$6,0,0,$7,$8,'authorized')`, [id, g.account, g.id, g.signer, lower(c.revenue), amount, nonce, zeroHash]);
         await q('update ai_calls set charge_id = $1 where id = any($2)', [id, taken]);
@@ -420,10 +428,15 @@ export async function anchorReceipts(minimum = 1): Promise<number> {
   })) ?? 0;
 }
 
+/** What is left for network fees is kept for payments once it runs low. Trades and statements earn us nothing, so they stop first. */
+const KEEP = 300_000_000_000_000n;
+const gasIsShort = async () => env().network.id === 8453 && (await pub().getBalance({ address: operator().address })) < KEEP;
+
 /** Sends the trades that are waiting, one at a time. The desk's contract checks each again, and each is written down from its receipt. */
 export async function sendTrades(): Promise<number> {
   return (await withLease('settle', 60, async () => {
     await finishSent(); const d = await db(); let n = 0;
+    if (await gasIsShort()) { await d.query("update trade_fills set status = 'failed', failure = 'Rovix cannot send trades right now. You can still sell and take money out from your wallet.', failure_code = 'trading_resting' where status = 'waiting'"); return 0; }
     for (let i = 0; i < 10; i++) {
       const [f] = await d.query("select f.id, f.payload, f.created_at < now() - interval '3 minutes' as late, t.address, t.frozen from trade_fills f join trade_desks t on t.id = f.desk_id where f.status = 'waiting' order by f.created_at, f.id limit 1"); if (!f) break;
       const p = f.payload, t = { market: p.market as Address, buy: p.buy as boolean, amount: BigInt(p.amount), minOut: BigInt(p.minOut), nonce: BigInt(p.nonce), deadline: BigInt(p.deadline) };
@@ -439,11 +452,11 @@ export async function sendTrades(): Promise<number> {
 }
 
 /** AI that earnings paid for, charged to them. The contract refuses anything beyond what was earned. */
-export async function sendEarnings(everything = false): Promise<number> {
+export async function sendEarnings(everything = false, only?: string): Promise<number> {
   return (await withLease('settle', 60, async () => {
     await finishSent();
     if (await stillSending('earn')) return 0;
-    const n = await chargeEarnings(everything, (to, args, refs, gas) => send('earn', RovixEarnAbi, 'charge', args, gas, { refs }, async () => {}, to));
+    const n = await chargeEarnings(everything || !!only, only ?? null, (to, args, refs, gas) => send('earn', RovixEarnAbi, 'charge', args, gas, { refs }, async () => {}, to));
     if (n) await finishSent();
     return n;
   })) ?? 0;
@@ -452,7 +465,7 @@ export async function sendEarnings(everything = false): Promise<number> {
 /** Post the daily statements of public agents beside their ERC-8004 identity, one transaction each. */
 export async function sendStatements(): Promise<number> {
   return (await withLease('settle', 60, async () => {
-    await finishSent();
+    await finishSent(); if (await gasIsShort()) return 0;
     return postStatements(SITE, (registry, args, id) => send('statement', reputationAbi, 'giveFeedback', args, 450_000n, { statement: id }, async (q) => { await q('update statements set sent_at = now() where id = $1', [id]); }, registry));
   })) ?? 0;
 }

@@ -23,7 +23,7 @@ export interface Env {
   /** Where idle USDC can earn, once it is open. */
   earn: { address: Address; vault: Address } | null;
   /** Where AI calls go. Any OpenAI-compatible service whose model list carries prices. */
-  models: { url: string; key: string; feeBps: number; auto: string[] } | null;
+  models: { url: string; key: string; feeBps: number; auto: string[]; trust: bigint } | null;
 }
 
 const key = (name: string): Hex | null => {
@@ -47,7 +47,8 @@ function provider(): Env['models'] {
   if (!key) return null;
   const feeBps = Number(process.env.ROVIX_MODELS_FEE_BPS ?? 800);
   if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > 3000) throw new Error('ROVIX_MODELS_FEE_BPS must be a whole number up to 3000');
-  return { url, key, feeBps, auto: (process.env.ROVIX_AUTO_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean) };
+  // How much AI a new account may have used but not yet paid for. It grows with what it has paid.
+  return { url, key, feeBps, trust: BigInt(process.env.ROVIX_AI_TRUST ?? 250_000), auto: (process.env.ROVIX_AUTO_MODELS ?? '').split(',').map((m) => m.trim()).filter(Boolean) };
 }
 
 let cached: Env | undefined;

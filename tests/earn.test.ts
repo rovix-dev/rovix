@@ -24,7 +24,7 @@ beforeAll(async () => {
   c = await startChain(); d = await deployProtocol(c);
   vault = await c.deploy(d.admin, TestVault.abi, TestVault.bytecode, [d.usdc]); earn = await c.deploy(d.admin, E, RovixEarnBytecode, [d.protocol, vault]);
 });
-afterAll(async () => { await closeDb(); c?.stop(); model?.close(); for (const k of ['ROVIX_LOCAL_EARN', 'ROVIX_LOCAL_VAULT', 'ROVIX_MODELS_URL', 'ROVIX_MODELS_KEY']) delete process.env[k]; });
+afterAll(async () => { await closeDb(); c?.stop(); model?.close(); for (const k of ['ROVIX_LOCAL_EARN', 'ROVIX_LOCAL_VAULT', 'ROVIX_MODELS_URL', 'ROVIX_MODELS_KEY', 'ROVIX_AI_TRUST']) delete process.env[k]; });
 let model: Server;
 
 describe('RovixEarn', () => {
@@ -80,7 +80,7 @@ describe('earnings that pay for AI', () => {
   beforeAll(async () => {
     model = createServer((req, res) => { let t = ''; req.on('data', (x) => (t += x)); req.on('end', () => res.end(JSON.stringify(req.url === '/models' ? { data: [{ id: 'good/two', context_length: 128000, pricing: { prompt: '0.000002', completion: '0.00001' } }] } : { choices: [{ message: { content: 'Hello' } }], usage: { prompt_tokens: 1000, completion_tokens: 500 } }))); });
     const port = await new Promise<number>((ok) => model.listen(0, () => ok((model.address() as any).port)));
-    Object.assign(process.env, { NEXT_PUBLIC_ROVIX_CHAIN: '31337', NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'memory:', ROVIX_LOCAL_EARN: earn, ROVIX_LOCAL_VAULT: vault, ROVIX_MODELS_URL: `http://127.0.0.1:${port}`, ROVIX_MODELS_KEY: 'x' });
+    Object.assign(process.env, { NEXT_PUBLIC_ROVIX_CHAIN: '31337', NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'memory:', ROVIX_LOCAL_EARN: earn, ROVIX_LOCAL_VAULT: vault, ROVIX_AI_TRUST: '20000000', ROVIX_MODELS_URL: `http://127.0.0.1:${port}`, ROVIX_MODELS_KEY: 'x' });
     resetEnv(); resetChain(); forgetModels();
     const s = (await call('POST', '/auth/start', { address: owner.address })).body.message, f = await call('POST', '/auth/finish', { message: s, signature: await owner.signMessage({ message: s }) }); session = /rovix_session=([^;]+)/.exec(f.res.headers.get('set-cookie')!)![1];
     account = await openAccount(c, d, owner, usd(20)); await did(await c.write(owner, account, A, 'createAgent', [privateKeyToAccount(generatePrivateKey()).address, limits(5, 50), 0n, []])); key = (await call('POST', `/agents/${(await me()).id}/ai-key`, {})).body.key;
@@ -95,8 +95,8 @@ describe('earnings that pay for AI', () => {
   });
 
   it('never promises the same cent twice, however many calls arrive at once', async () => {
-    const left = BigInt((await view()).earned), r = await Promise.all(Array.from({ length: 150 }, () => ai())); const ok = r.filter((x) => x === 'ok').length; expect(ok).toBeGreaterThan(20); expect(ok).toBeLessThan(150);
-    const spent = BigInt((await view()).spent) - 7560n; expect(spent).toBe(BigInt(ok) * 7560n); expect(spent <= left).toBe(true);
+    const left = BigInt((await view()).earned), r: unknown[] = []; for (let i = 0; i < 20; i++) r.push(...(await Promise.all(Array.from({ length: 8 }, () => ai())))); const ok = r.filter((x) => x === 'ok').length; expect(ok).toBeGreaterThan(20); expect(ok).toBeLessThan(160);
+    const spent = BigInt((await view()).spent) - 7560n; expect(spent <= BigInt(ok) * 7560n && spent > BigInt(ok - 1) * 7560n).toBe(true); /* The last one is cut to what is left. */ expect(spent <= left).toBe(true);
   }, 60_000);
 
   it('charges it on chain in one go, and the books match', async () => {

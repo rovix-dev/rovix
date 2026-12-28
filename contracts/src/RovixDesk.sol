@@ -71,6 +71,7 @@ contract RovixDesk is ReentrancyGuardTransient {
 
     uint256 public constant MAX_SLIPPAGE_BPS = 1_000;
     uint256 public constant LEAST_TRADE = 1e6;
+    uint256 public constant SPECK = 1e4;
     bytes32 public constant TRADE_TYPEHASH =
         keccak256("Trade(address market,bool buy,uint256 amount,uint256 minOut,uint256 nonce,uint256 deadline)");
     bytes32 private constant DOMAIN_TYPEHASH =
@@ -241,12 +242,16 @@ contract RovixDesk is ReentrancyGuardTransient {
     }
 
     /// @notice Sell everything held here and take out the USDC. All of it happens or none of it.
+    ///         Anything worth less than a cent is sent out as it is: a speck cannot be sold at a
+    ///         fair price, and one sent here by a stranger must not be able to block this.
     function sellAllAndWithdraw(address to) external onlyOwner nonReentrant {
         _roll();
         address[] memory held = _held;
         for (uint256 i; i < held.length; ++i) {
             uint256 units = IERC20(held[i]).balanceOf(address(this));
-            if (units != 0) _swap(held[i], false, units, 0, 0);
+            if (units == 0) continue;
+            if (_worth(held[i], units) < SPECK) _withdraw(held[i], units, to);
+            else _swap(held[i], false, units, 0, 0);
         }
         address usdc = address(home.usdc());
         uint256 cash = IERC20(usdc).balanceOf(address(this));

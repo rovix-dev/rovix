@@ -42,7 +42,7 @@ beforeAll(async () => {
   });
   const port = await new Promise<number>((ok) => model.listen(0, () => ok((model.address() as any).port)));
   c = await startChain(); d = await deployProtocol(c);
-  Object.assign(process.env, { NEXT_PUBLIC_ROVIX_CHAIN: '31337', NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), DATABASE_URL: 'memory:' });
+  Object.assign(process.env, { NEXT_PUBLIC_ROVIX_CHAIN: '31337', NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'memory:' });
   resetEnv(); resetChain(); forgetStocks();
   const s = (await call('POST', '/auth/start', { address: owner.address })).body.message, f = await call('POST', '/auth/finish', { message: s, signature: await owner.signMessage({ message: s }) }); session = /rovix_session=([^;]+)/.exec(f.res.headers.get('set-cookie')!)![1];
   account = await openAccount(c, d, owner, usd(100));
@@ -50,13 +50,13 @@ beforeAll(async () => {
   agent = new Rovix({ account, agentId: 1, privateKey: agentKey, apiUrl: origin, fetch: api });
   void port; process.env.MODEL_PORT = String(port);
 });
-afterAll(async () => { await closeDb(); c?.stop(); model?.close(); for (const k of ['ROVIX_MODELS_URL', 'ROVIX_MODELS_KEY']) delete process.env[k]; });
+afterAll(async () => { await closeDb(); c?.stop(); model?.close(); for (const k of ['ROVIX_MODELS_URL', 'ROVIX_MODELS_KEY', 'ROVIX_AI_TRUST']) delete process.env[k]; });
 
 describe('AI models from the same balance', () => {
   it('says so plainly while no model service is connected', async () => {
     key = (await call('POST', `/agents/${(await me()).id}/ai-key`, {})).body.key; expect(key).toMatch(/^rvx_ai_/);
     expect((await call('GET', '/session')).body.models).toBe(false); expect(await code(ai({}))).toBe('models_not_ready');
-    Object.assign(process.env, { ROVIX_MODELS_URL: `http://127.0.0.1:${process.env.MODEL_PORT}`, ROVIX_MODELS_KEY: 'upstream-secret' }); resetEnv(); forgetModels();
+    Object.assign(process.env, { ROVIX_MODELS_URL: `http://127.0.0.1:${process.env.MODEL_PORT}`, ROVIX_MODELS_KEY: 'upstream-secret', ROVIX_AI_TRUST: '20000000' }); resetEnv(); forgetModels();
     expect((await call('GET', '/health')).body.models).toBe(3);
   });
 

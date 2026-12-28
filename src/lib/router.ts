@@ -15,10 +15,12 @@ export interface Ask { level: 0 | 1 | 2; inputTokens: number; outputTokens: numb
 const HARD = /\b(prove|proof|theorem|derive|architect(ure)?|refactor|debug|race condition|deadlock|optimi[sz]e|complexity|algorithm|vulnerabilit\w+|audit|formal(ly)?|integral|differential equation|step[- ]by[- ]step|trade-?offs?|root cause|migration plan|smart contract)\b/i;
 const CODE = /```|\bfunction\s*\w*\(|=>|\bclass \w+|\bdef \w+\(|\bSELECT\b.+\bFROM\b|#include|\bimport .+ from\b/;
 
+const bytes = new TextEncoder(), size = (t: string) => bytes.encode(t).length;
 export function read(body: any): Ask {
   const messages: any[] = Array.isArray(body?.messages) ? body.messages : [], parts = messages.flatMap((m) => (Array.isArray(m?.content) ? m.content : [{ type: 'text', text: typeof m?.content === 'string' ? m.content : '' }]));
   const text = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')), kinds = new Set(parts.map((p) => p?.type)), tools = Array.isArray(body?.tools) && body.tools.length > 0;
-  const chars = text.reduce((n, t) => n + t.length, 0) + (tools ? JSON.stringify(body.tools).length : 0) + messages.reduce((n, m) => n + (m?.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0);
+  // Counted in bytes, because letters outside English take a token or more each.
+  const chars = text.reduce((n, t) => n + size(t), 0) + (body?.response_format ? JSON.stringify(body.response_format).length : 0) + (tools ? JSON.stringify(body.tools).length : 0) + messages.reduce((n, m) => n + (m?.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0);
   const images = parts.filter((p) => p?.type === 'image_url' || p?.type === 'input_image').length;
   // Three characters to a token is on the high side for English, so a price worked out from this is rarely too low.
   const inputTokens = Math.ceil(chars / 3) + messages.length * 6 + images * 1500;

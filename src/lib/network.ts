@@ -40,7 +40,7 @@ export const EARN = { chain: 8453, open: true, vault: '0xeE8F4eC5672F09119b96Ab6
  * Desks that trade real money. There is no cap on what one desk can be given. The admin can set
  * one on chain, which only ever limits money going in.
  */
-export const TRADE = { chain: 8453, open: true, address: '0x3709283EAF502F9bDc7fF282b7281Cd6126e9C6e' as Address, mostPerDesk: 2n ** 256n - 1n };
+export const TRADE = { chain: 8453, open: true, address: '0x640aB29C840C9bd74178B00BC8f417AE22CF4F53' as Address, mostPerDesk: 2n ** 256n - 1n };
 
 /** The ERC-8004 registries, at the addresses their authors publish. A local chain gets stand-ins. */
 export const REGISTRIES: Record<number, { identity: Address; reputation: Address } | undefined> = {

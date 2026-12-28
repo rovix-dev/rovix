@@ -11,7 +11,7 @@ import { resetChain } from '@/server/chain';
 import { post } from '@/server/ledger';
 
 let c: Chain, d: Deployment, account: Address, session = '', providerSession = '', providerKey = '', readKey = '';
-const owner = user(2), providerOwner = user(3), payout = user(4).address, origin = 'http://rovix.test';
+const owner = user(2), providerOwner = user(3), payout = user(3).address, origin = 'http://rovix.test';
 const agentKey = generatePrivateKey(), agentAddr = privateKeyToAccount(agentKey).address;
 let agent: Rovix, svc: Record<string, any> = {};
 
@@ -305,7 +305,7 @@ describe('selling to agents', () => {
     const p = new RovixProvider({ apiKey: providerKey, serviceId: svc.Search.id, apiUrl: origin, fetch: api });
     const paid = await agent.pay({ requestId: (await p.createRequest()).id }, { rail: 'account' });
     expect(await code(p.refund({ paymentId: paid.id }))).toBe('transfer_required');
-    const t = await c.write(user(4), d.usdc, TestUSDC.abi, 'transfer', [account, usd(0.05)]);
+    const t = await c.write(providerOwner, d.usdc, TestUSDC.abi, 'transfer', [account, usd(0.05)]);
     await p.refund({ paymentId: paid.id, txHash: t.transactionHash });
     expect((await call('GET', `/payments/${paid.id}`, { session })).body.payment.status).toBe('refunded');
     const again = await agent.pay({ requestId: (await p.createRequest()).id }, { rail: 'account' });

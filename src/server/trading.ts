@@ -173,8 +173,12 @@ export async function quoteOrder(agent: Row, a: Ask) {
   return { practice: false, sign: { chainId: env().network.id, desk: getAddress(r.address), trade: text(await draft(a, m.symbol, await deskState(r.address))) } };
 }
 /** Queue a real trade, send it, and wait for what Base says happened. */
+/** We pay the network fee of every trade, so there is an end to how many a day. */
+const TRADES_A_DAY = 100;
 async function placeReal(r: Row, symbol: string, t: SignedTrade, signature: Hex, by: 'agent' | 'plan') {
-  const d = await db(), id = newId('trd'); await d.query("insert into trade_fills (id, desk_id, market, side, units, usd, price, by, status, payload) values ($1,$2,$3,$4,0,0,0,$5,'waiting',$6)", [id, r.id, symbol, t.buy ? 'buy' : 'sell', by, JSON.stringify({ ...text(t), signature })]);
+  const d = await db(), id = newId('trd'), [{ n }] = await d.query("select count(*)::int as n from trade_fills f join trade_desks t on t.id = f.desk_id where t.account = $1 and f.payload is not null and f.created_at > now() - interval '1 day'", [r.account]);
+  if (n >= TRADES_A_DAY) throw new ApiError(429, 'too_many_trades', `Rovix sends up to ${TRADES_A_DAY} trades a day for one account. Try again tomorrow, or trade less often.`);
+  await d.query("insert into trade_fills (id, desk_id, market, side, units, usd, price, by, status, payload) values ($1,$2,$3,$4,0,0,0,$5,'waiting',$6)", [id, r.id, symbol, t.buy ? 'buy' : 'sell', by, JSON.stringify({ ...text(t), signature })]);
   for (const until = Date.now() + 40_000; ; ) {
     await sendTrades(); const [f] = await d.query('select * from trade_fills where id = $1', [id]);
     if (f.status === 'done' || f.status === 'failed' || Date.now() > until) return f; await new Promise((ok) => setTimeout(ok, env().network.id === 31337 ? 60 : 600));

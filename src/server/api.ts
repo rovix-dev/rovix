@@ -3,11 +3,12 @@ import { z } from 'zod';
 import { RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi, RovixSettlementAbi } from '@contracts/abi';
 import { CATEGORIES } from '@/lib/policy';
 import { STOCKS } from '@/lib/network';
-import { SESSION_COOKIE, audit, createApiKey, endSession, finishSignIn, keyDeveloper, linkedAgent, rateLimit, sessionDeveloper, signedAgent, startSignIn } from './auth';
+import { SESSION_COOKIE, accountFor, audit, createApiKey, endSession, finishSignIn, keyDeveloper, linkedAgent, rateLimit, sessionDeveloper, signedAgent, startSignIn } from './auth';
 import { NotDeployed, getContracts, lower, operator, protocolAddress, pub, receiptSigner, ownConnection } from './chain';
 import { NotReady, WrongDatabase, db, newId, type Row } from './db';
 import { env, missingSetup } from './env';
 import { ApiError, notFound } from './errors';
+import { fromHere, originOf, ownOrigin } from './origin';
 import { feeBpsFor } from './fees';
 import { L, balance, post } from './ledger';
 import { callView, createAgentKey, modelKeyWorks, modelsReady } from './models';
@@ -46,7 +47,7 @@ const hex = z.string().regex(/^0x[0-9a-fA-F]+$/, 'This must be hex.').max(8192);
 const text = (max: number) => z.string().trim().max(max);
 
 async function accountOf(dev: Row): Promise<Row> {
-  const [a] = await (await db()).query('select * from accounts where developer_id = $1', [dev.id]);
+  const a = await accountFor(dev);
   if (!a) throw new ApiError(409, 'no_account', 'Open a Rovix account first.');
   return a;
 }
@@ -54,7 +55,13 @@ const accountView = (a: Row) => ({ address: getAddress(a.address), owner: getAdd
 
 // ------------------------------------------------------------------ status
 
-on('GET', '/health', 'public', async () => {
+/** Asks the chain several things, and anyone may ask it, so on a real network one answer is good for a few seconds. */
+let healthy: { at: number; value: Promise<Record<string, unknown>> } | undefined;
+on('GET', '/health', 'public', () => {
+  if (healthy && env().network.id !== 31337 && Date.now() - healthy.at < 10_000) return healthy.value;
+  healthy = { at: Date.now(), value: health() }; healthy.value.catch(() => { healthy = undefined; }); return healthy.value;
+});
+const health = async () => {
   const missing = missingSetup(), { network, protocol, token } = env();
   const out: Record<string, unknown> = { ok: missing.length === 0, missing, network: { id: network.id, name: network.name, testnet: network.testnet, explorer: network.explorer }, protocol, token: token?.address ?? null, models: await modelsReady(), modelKey: env().models ? { true: 'accepted', false: 'not recognised', null: 'not checked' }[String(modelKeyWorks())] : 'not set' };
   if (protocol) {
@@ -76,7 +83,7 @@ on('GET', '/health', 'public', async () => {
     } catch (e) { out.ok = false; out.chainError = 'The network could not be reached.'; console.error('health:', (e as Error).message); }
   }
   return out;
-});
+};
 
 let events: { at: number; ok: boolean; connection: string } | undefined;
 let transparency: { at: number; value: unknown } | undefined;
@@ -90,10 +97,10 @@ on('GET', '/transparency', 'public', async () => {
   const inc = Object.fromEntries((await d.query("select id, abs(balance) as v from ledger_accounts where id like 'income:%'")).map((r) => [r.id.slice(7), r.v as bigint]));
   const [n] = await d.query("select count(*) filter (where status in ('settled','accepted'))::int as payments, coalesce(sum(amount) filter (where status in ('settled','accepted')), 0)::text as volume, (select count(*) from agents)::int as agents from payments where rail <> 'models'");
   const income = { payments: inc.payments ?? 0n, redemptions: inc.redemptions ?? 0n, models: inc.models ?? 0n };
-  const total = income.payments + income.redemptions + income.models;
+  const total = income.payments + income.redemptions + income.models, other = inc.other ?? 0n;
   const value = {
     network: env().network.name, testnet: env().network.testnet, contracts: { protocol: protocolAddress(), reserve: c.reserve, revenue: c.revenue, settlement: c.settlement },
-    reserve: { held: backing[0], owed: backing[1] }, revenue: { total, ...income, deducted, net: total - deducted, waitingToSplit: unsplit, buybackWaiting: buybackShare, liquidityWaiting: liquidityShare, sentToBuyback: toBuyback, sentToLiquidity: toLiquidity },
+    reserve: { held: backing[0], owed: backing[1] }, revenue: { total, ...income, deducted, net: total + other - deducted, waitingToSplit: unsplit, buybackWaiting: buybackShare, liquidityWaiting: liquidityShare, sentToBuyback: toBuyback, sentToLiquidity: toLiquidity },
     activity: { payments: n.payments, volume: BigInt(n.volume), agents: n.agents }, receiptBatches: batches, tokenLive: !!env().token, at: new Date(),
   };
   transparency = { at: Date.now(), value };
@@ -121,7 +128,7 @@ on('POST', '/auth/end', 'public', async (c) => {
   return { ok: true };
 });
 const me = async (dev: Row) => {
-  const d = await db(), [[a], [p]] = await Promise.all([d.query('select * from accounts where developer_id = $1', [dev.id]), d.query('select * from providers where developer_id = $1', [dev.id])]);
+  const d = await db(), [a, [p]] = await Promise.all([accountFor(dev), d.query('select * from providers where developer_id = $1', [dev.id])]);
   return { wallet: getAddress(dev.wallet), account: a ? accountView(a) : null, provider: p ? providerView(p) : null };
 };
 on('GET', '/me', 'session', (c) => me(c.dev!));
@@ -154,7 +161,7 @@ on('POST', '/account/sync', 'session', async (c) => {
     result = await syncTo(r.blockNumber);
     transparency = undefined; // The totals just changed.
   } else result = await sync();
-  const [a] = await (await db()).query('select *, reconciled_at is null or reconciled_at < now() - interval \'60 seconds\' as due from accounts where developer_id = $1', [c.dev!.id]);
+  const [a] = await (await db()).query('select *, reconciled_at is null or reconciled_at < now() - interval \'60 seconds\' as due from accounts where developer_id = $1 and owner = $2', [c.dev!.id, c.dev!.wallet]);
   const rec = a && (txHash || a.due) && result.behind < 250n ? await reconcileAccount(a.address) : null;
   return { behind: result.behind, account: a ? getAddress(a.address) : null, reconciled: rec ? rec.ok : null };
 });
@@ -384,17 +391,24 @@ async function providerOf(dev: Row): Promise<Row> {
 }
 const url = z.string().max(300).refine((v) => { try { return ['https:', 'http:'].includes(new URL(v).protocol); } catch { return false; } }, 'Enter a full web address, starting with https://');
 
+/** Where a seller may be paid: the wallet they sign in with, or their own Rovix account. Anything else could be someone else's. */
+const payable = async (dev: Row): Promise<string[]> => { const a = await accountFor(dev); return [dev.wallet, ...(a ? [a.address] : [])]; };
+/** A sale is a seller's if it went through one of their services, or straight to an address of theirs. Naming an address is not enough. */
+const SALE = `(p.service_id in (select id from services where provider_id = $1) or (p.payee = $2 and $3))`;
+const saleArgs = async (dev: Row, p: Row) => [p.id, p.payout, (await payable(dev)).includes(p.payout)];
+
 on('GET', '/provider', 'provider', async (c) => {
-  const p = await providerOf(c.dev!), d = await db();
-  const [t] = await d.query(`select count(*) filter (where status in ('settled','accepted'))::int as payments, coalesce(sum(amount - refunded) filter (where status in ('settled','accepted','refunded')), 0)::text as earned, coalesce(sum(refunded), 0)::text as refunded from payments where payee = $1`, [p.payout]);
+  const p = await providerOf(c.dev!), d = await db(), mine = await saleArgs(c.dev!, p);
+  const [t] = await d.query(`select count(*) filter (where status in ('settled','accepted'))::int as payments, coalesce(sum(amount - refunded) filter (where status in ('settled','accepted','refunded')), 0)::text as earned, coalesce(sum(refunded), 0)::text as refunded from payments p where ${SALE}`, mine);
   return {
     provider: providerView(p), services: (await d.query('select * from services where provider_id = $1 order by created_at desc', [p.id])).map(serviceView),
-    totals: { payments: t.payments, earned: BigInt(t.earned), refunded: BigInt(t.refunded), waiting: await balance(d.query, L.owed(p.payout)) },
-    payments: (await d.query(`${PAYMENT_SELECT} where p.payee = $1 and p.status <> 'failed' order by p.created_at desc limit 100`, [p.payout])).map((x) => ({ ...paymentView(x), agentName: `Agent ${x.agent_id.slice(-4)}`, agentId: undefined })),
+    totals: { payments: t.payments, earned: BigInt(t.earned), refunded: BigInt(t.refunded), waiting: mine[2] ? await balance(d.query, L.owed(p.payout)) : 0n },
+    payments: (await d.query(`${PAYMENT_SELECT} where ${SALE} and p.status <> 'failed' order by p.created_at desc limit 100`, mine)).map((x) => ({ ...paymentView(x), agentName: `Agent ${x.agent_id.slice(-4)}`, agentId: undefined })),
   };
 });
 on('PUT', '/provider', 'session', async (c) => {
   const b = read(c, z.object({ name: text(60).min(1, 'Enter a name.'), website: z.union([url, z.literal('')]).optional(), payout: address })), d = await db();
+  if (!(await payable(c.dev!)).includes(lower(b.payout))) throw new ApiError(403, 'not_your_address', 'You can be paid at the wallet you signed in with or at your Rovix account. To use another wallet, sign in with that one.');
   await d.query('insert into providers (id, developer_id, name, website, payout) values ($1,$2,$3,$4,$5) on conflict (developer_id) do update set name = excluded.name, website = excluded.website, payout = excluded.payout', [newId('prv'), c.dev!.id, b.name, b.website || null, lower(b.payout)]);
   await audit(d.query, c.dev!.id, c.dev!.wallet, 'provider_saved', b);
   return { provider: providerView(await providerOf(c.dev!)) };
@@ -415,7 +429,7 @@ on('PUT', '/provider/services/:id', 'provider', async (c) => {
 });
 on('POST', '/provider/collect', 'provider', async (c) => {
   await rateLimit(`collect:${c.dev!.id}`, 6, 60);
-  const p = await providerOf(c.dev!);
+  const p = await providerOf(c.dev!); if (!(await payable(c.dev!)).includes(p.payout)) throw new ApiError(403, 'not_your_address', 'Save your seller profile again to choose where you are paid.');
   return { collected: await collectCredits({ payee: p.payout }), waiting: await balance((await db()).query, L.owed(p.payout)) };
 });
 
@@ -447,13 +461,13 @@ on('GET', '/payment-requests/:id', 'public', async (c) => ({ request: await requ
 on('POST', '/refunds', 'provider', async (c) => {
   const b = read(c, z.object({ paymentId: z.string().max(40), amount: amount.optional(), txHash: bytes32.optional(), reason: text(200).optional() }));
   const provider = await providerOf(c.dev!), d = await db();
-  const [seen] = await d.query('select * from payments where id = $1 and payee = $2', [b.paymentId, provider.payout]);
+  const [seen] = await d.query(`select p.* from payments p where ${SALE} and p.id = $4`, [...(await saleArgs(c.dev!, provider)), b.paymentId]);
   if (!seen) throw notFound('That payment');
-  if (seen.rail === 'account') {
+  if (seen.rail !== 'credits') {
     // The money has left Rovix, so a refund is a USDC transfer the provider makes. We confirm it.
     if (!b.txHash) throw new ApiError(400, 'transfer_required', `Send the USDC back to ${getAddress(seen.account)}, then submit the transaction hash.`);
     const r = await pub().getTransactionReceipt({ hash: b.txHash as Hex }).catch(() => null);
-    const sent = r?.status === 'success' ? (parseEventLogs({ abi: parseAbi(['event Transfer(address indexed from, address indexed to, uint256 value)']), logs: r.logs.filter((l) => lower(l.address) === lower(usdcCache!)), eventName: 'Transfer' }) as any[]).filter((e) => lower(e.args.from) === provider.payout && lower(e.args.to) === seen.account).reduce((s, e) => s + BigInt(e.args.value), 0n) : 0n;
+    const sent = r?.status === 'success' ? (parseEventLogs({ abi: parseAbi(['event Transfer(address indexed from, address indexed to, uint256 value)']), logs: r.logs.filter((l) => lower(l.address) === lower(usdcCache!)), eventName: 'Transfer' }) as any[]).filter((e) => lower(e.args.from) === seen.payee && lower(e.args.to) === seen.account).reduce((s, e) => s + BigInt(e.args.value), 0n) : 0n;
     if (sent === 0n) throw new ApiError(400, 'transfer_not_found', 'That transaction does not send USDC from your payout address to the customer account.');
     b.amount = sent.toString();
   }
@@ -504,17 +518,17 @@ on('GET', '/assets', 'public', async () => ({ assets: STOCKS.map(({ symbol, name
 const cookie = (req: Request) => req.headers.get('cookie')?.split(/;\s*/).find((x) => x.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
 
 export async function handle(req: Request): Promise<Response> {
-  const u = new URL(req.url), parts = u.pathname.replace(/^\/api\/v1\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
+  const u = new URL(req.url);
   try {
+    let parts: string[]; try { parts = u.pathname.replace(/^\/api\/v1\/?/, '').split('/').filter(Boolean).map(decodeURIComponent); } catch { throw new ApiError(404, 'unknown_endpoint', 'There is no endpoint at this path.'); }
     const hits = routes.filter((r) => r.parts.length === parts.length && r.parts.every((p, i) => p.startsWith(':') || p === parts[i]));
     // Exact paths win over ones with a parameter.
     const r = hits.filter((x) => x.method === req.method).sort((a, b) => a.parts.filter((p) => p[0] === ':').length - b.parts.filter((p) => p[0] === ':').length)[0];
     if (!r) throw hits.length ? new ApiError(405, 'method_not_allowed', `Use ${hits.map((h) => h.method).join(' or ')} here.`) : new ApiError(404, 'unknown_endpoint', 'There is no endpoint at this path.');
-    const host = req.headers.get('x-forwarded-host') ?? req.headers.get('host') ?? u.host, proto = req.headers.get('x-forwarded-proto')?.split(',')[0] ?? u.protocol.replace(':', '');
-    const c: Ctx = { req, url: u, params: parts.filter((_, i) => r.parts[i].startsWith(':')), body: req.method === 'GET' ? '' : await limited(req), ip: req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? 'local', origin: `${proto}://${host}`, cookies: [] };
+    const c: Ctx = { req, url: u, params: parts.filter((_, i) => r.parts[i].startsWith(':')), body: req.method === 'GET' ? '' : await limited(req), ip: req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? 'local', origin: ['auth', 'allow'].includes(parts[0]) ? ownOrigin(req) : originOf(req), cookies: [] };
 
     if (parts[0] !== 'health') await rateLimit(`ip:${c.ip}`, 3000, 60);
-    if (parts[0] === 'auth') await rateLimit(`auth:${c.ip}`, 30, 60);
+    if (parts[0] === 'auth') { if (req.method !== 'GET' && !fromHere(req)) throw new ApiError(403, 'wrong_origin', 'This request came from another site.'); await rateLimit(`auth:${c.ip}`, 30, 60); }
     if (r.auth === 'agent') { c.agent = await signedAgent(req.headers, req.method, u.pathname + u.search, c.body); await rateLimit(`agent:${c.agent.id}`, 1200, 60); }
     else if (r.auth !== 'public') {
       const bearer = /^Bearer (rvx_\w+_[\w-]+)$/.exec(req.headers.get('authorization') ?? '')?.[1];
@@ -522,8 +536,7 @@ export async function handle(req: Request): Promise<Response> {
         if (r.auth === 'session') throw new ApiError(403, 'sign_in_required', 'API keys cannot do this. Sign in with the owner wallet.');
         c.dev = await keyDeveloper(bearer, r.auth);
       } else {
-        const from = req.headers.get('origin');
-        if (req.method !== 'GET' && from && new URL(from).host !== host) throw new ApiError(403, 'wrong_origin', 'This request came from another site.');
+        if (req.method !== 'GET' && !fromHere(req)) throw new ApiError(403, 'wrong_origin', 'This request came from another site.');
         c.dev = (await sessionDeveloper(cookie(req))) ?? undefined;
         if (!c.dev) throw new ApiError(401, 'sign_in_required', 'Sign in with your wallet, or send an API key.');
       }

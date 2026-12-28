@@ -76,6 +76,11 @@ describe('RovixDesk', () => {
     await c.write(owner, x, D, 'setSigner', [user(4).address]); expect(await revertName(go({}, x))).toBe('BadSignature'); await c.write(owner, x, D, 'sellAllAndWithdraw', [owner.address]); expect(await bal(x)).toBe(0n);
   });
 
+  it('closes even when a stranger leaves a speck of a token behind', async () => {
+    await price(150); const x = await open(200), to = user(11).address; await go({ amount: usd(100) }, x); const h = (await state(x)).holdings[0]; await c.write(d.admin, d.stock, TestStock.abi, 'mint', [x, 2n]); await go({ buy: false, amount: h.units }, x);
+    expect((await state(x)).holdings).toHaveLength(1); await own('sellAllAndWithdraw', [to], x); expect((await state(x)).equity).toBe(0n); expect((await bal(to)) > usd(199.8)).toBe(true); expect(await bal(to, d.stock)).toBe(2n);
+  });
+
   it('the admin can raise the cap and nothing else', async () => { expect(await revertName(c.write(owner, home, T, 'setMostPerDesk', [1n]))).toBe('NotAdmin'); await c.write(d.admin, home, T, 'setMostPerDesk', [usd(9000)]); expect(await c.read(home, T, 'mostPerDesk')).toBe(usd(9000)); await open(8000); });
 
   it('holds through 150 random moves: no trade loses more than its limit, and nothing leaves but to the owner', async () => {

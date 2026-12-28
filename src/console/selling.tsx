@@ -1,12 +1,11 @@
 'use client';
 import Link from 'next/link';
 import { useState } from 'react';
-import { isAddress } from 'viem';
 import { formatUsd, parseUsd } from '@/lib/money';
 import { CATEGORIES, CATEGORY_NAMES } from '@/lib/policy';
 import { ApiKeys } from './api-keys';
 import { call, useAction, useLoad, useRovix } from './state';
-import { Addr, Busy, Copy, Dialog, Empty, Field, Money, Skeleton, Tag, usd, when } from './ui';
+import { Addr, Busy, Copy, Dialog, Empty, Field, Money, Skeleton, Tag, short, usd, when } from './ui';
 
 export function Selling() {
   const { me } = useRovix(), { data, error, reload } = useLoad<any>(me?.provider ? '/provider' : null), [open, setOpen] = useState<any>(null), { busy, run } = useAction();
@@ -31,11 +30,11 @@ export function Selling() {
 }
 
 function Profile({ onClose }: { onClose(): void }) {
-  const { me, refresh } = useRovix(), { busy, error, run } = useAction(), p = me?.provider, [name, setName] = useState(p?.name ?? ''), [web, setWeb] = useState(p?.website ?? ''), [pay, setPay] = useState<string>(p?.payout ?? me?.wallet ?? ''), ok = isAddress(pay, { strict: false });
+  const { me, refresh } = useRovix(), { busy, error, run } = useAction(), p = me?.provider, [name, setName] = useState(p?.name ?? ''), [web, setWeb] = useState(p?.website ?? ''), [pay, setPay] = useState<string>(p?.payout ?? me?.wallet ?? ''), account = me?.account?.address;
   return <Dialog title="Your seller profile" onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Saving', async () => { await call('PUT', '/provider', { name, website: web, payout: pay }); await refresh(); }, 'Profile saved')) onClose(); }}>
     <Field label="Name" hint="Customers see this.">{(x) => <input {...x} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />}</Field><Field label="Website" hint="Optional.">{(x) => <input {...x} type="url" value={web} onChange={(e) => setWeb(e.target.value)} placeholder="https://" />}</Field>
-    <Field label="Pay me at" hint="You get paid here. It is public. Use one you control." error={pay && !ok ? 'That is not an address.' : undefined}>{(x) => <input {...x} className="m" spellCheck={false} value={pay} onChange={(e) => setPay(e.target.value.trim())} />}</Field>{error && <p className="err" role="alert">{error}</p>}
-    <div className="row end-row"><button className="btn blue" disabled={!!busy || !name.trim() || !ok}><Busy on={busy} busy="Saving">Save profile</Busy></button></div></form></Dialog>;
+    <Field label="Pay me at" hint="This address is public. To use another wallet, sign in with it.">{(x) => <select {...x} value={pay} onChange={(e) => setPay(e.target.value)}>{me && <option value={me.wallet}>My wallet, {short(me.wallet)}</option>}{account && <option value={account}>My Rovix account, {short(account)}</option>}</select>}</Field>{error && <p className="err" role="alert">{error}</p>}
+    <div className="row end-row"><button className="btn blue" disabled={!!busy || !name.trim()}><Busy on={busy} busy="Saving">Save profile</Busy></button></div></form></Dialog>;
 }
 function Service({ s, done, onClose }: { s: any; done(): void; onClose(): void }) {
   const { busy, error, run } = useAction(), [f, setF] = useState({ name: s?.name ?? '', description: s?.description ?? '', category: s?.category ?? 'apis', url: s?.url ?? '', pricing: s?.pricing ?? 'fixed', price: s ? formatUsd(s.unitPrice, { symbol: false }).replace(/,/g, '') : '', unit: s?.unit ?? 'request', acceptsCredits: s?.acceptsCredits ?? true, listed: s?.listed ?? true, active: s?.active ?? true }), up = (p: Partial<typeof f>) => setF({ ...f, ...p }), n = parseUsd(f.price);

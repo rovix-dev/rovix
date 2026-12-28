@@ -3,6 +3,7 @@ import { RovixAccountAbi, RovixReserveAbi } from '@contracts/abi';
 import { db } from './db';
 import { getContracts, lower, protocolAddress, pub } from './chain';
 import { L, balances } from './ledger';
+import { HOLD } from './sync';
 
 const erc20 = parseAbi(['function balanceOf(address) view returns (uint256)']);
 export interface Check { name: string; ledger: string; chain: string; ok: boolean }
@@ -35,7 +36,7 @@ export async function reconcileAccount(address: string): Promise<{ ok: boolean; 
     check('USDC in the account', b.get(L.vault(address))!, vault), check('Free to use', b.get(L.free(address))!, vault - allocated),
     check('Credits not given to an agent', b.get(L.credits(address))!, credits), ...perAgent,
   ];
-  const ok = checks.every((x) => x.ok), HOLD = 'The ledger and the chain do not match. This is being checked.';
+  const ok = checks.every((x) => x.ok);
   await d.query('insert into reconciliations (scope, ok, block, detail) values ($1,$2,$3,$4)', [address, ok, block, JSON.stringify(checks)]);
   await d.query(`update accounts set reconciled_at = now(), hold = case when $2 then nullif(hold, $3) else coalesce(hold, $3) end where address = $1`, [address, ok, HOLD]);
   if (!ok) console.error('reconciliation failed for', address, JSON.stringify(checks.filter((x) => !x.ok)));

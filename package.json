@@ -53,6 +53,7 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "semver@7": "^7.8.6"
+    "semver@7": "^7.8.6",
+    "es-toolkit": "^1.53.1"
   }
 }

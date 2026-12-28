@@ -17,5 +17,6 @@ No contract is upgradeable. Accounts are minimal proxies to a fixed implementati
 
 1. **Contract problem:** the admin calls `setPaused(true)`. Payments and credit claims stop. Withdrawals and redemptions continue.
 2. **Operator key leaked:** the admin calls `setOperator(old, false)`, then approves a new one and replaces `ROVIX_OPERATOR_KEY`.
-3. **Ledger mismatch:** the affected account is put on hold automatically. Compare `GET /account/reconciliation` with the chain. Correct the ledger with a new entry. Entries cannot be edited.
-4. **Database lost:** restore the latest backup. Chain events after it are read again automatically. Credit payments that were accepted but not collected exist only in the database, so keep point-in-time recovery on.
+3. **Network fees run low:** trades and statements stop at 0.0003 ETH so payments can go on. Top up the operator.
+4. **Ledger mismatch:** the affected account is put on hold automatically. Compare `GET /account/reconciliation` with the chain. Correct the ledger with a new entry. Entries cannot be edited.
+5. **Database lost:** restore the latest backup. Chain events after it are read again automatically. Credit payments that were accepted but not collected exist only in the database, so keep point-in-time recovery on.
