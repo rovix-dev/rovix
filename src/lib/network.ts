@@ -36,6 +36,12 @@ export function networkFor(id: string | undefined): Network {
  */
 export const EARN = { chain: 8453, open: true, vault: '0xeE8F4eC5672F09119b96Ab6fB59C27E1b7e44b61' as Address, address: '0x440a5416B1EC8dE2d15Ed9aB029C2a5C571cF63f' as Address };
 
+/**
+ * Desks that trade real money. New and not yet checked by an outside auditor, so one desk can be
+ * given at most this much. The admin can raise it on chain.
+ */
+export const TRADE = { chain: 8453, open: false, address: '0x0000000000000000000000000000000000000000' as Address, mostPerDesk: 1_000_000_000n };
+
 /** The ERC-8004 registries, at the addresses their authors publish. A local chain gets stand-ins. */
 export const REGISTRIES: Record<number, { identity: Address; reputation: Address } | undefined> = {
   8453: { identity: '0x8004A169FB4a3325136EB29fA0ceB6D2e539a432', reputation: '0x8004BAa17C55a88189AE136b182e5fdA19dE9b63' },

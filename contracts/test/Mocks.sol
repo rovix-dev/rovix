@@ -174,6 +174,7 @@ contract TestPool {
         external
         returns (int256 amount0, int256 amount1)
     {
+        if (amount > 0) return _exactIn(to, zeroForOne, uint256(amount), data);
         address stock = zeroForOne ? token0 : token1;
         require(amount < 0 && stock != usdc, "exact output of USDC only");
         uint256 out = uint256(-amount);
@@ -184,6 +185,21 @@ contract TestPool {
         (amount0, amount1) = zeroForOne ? (int256(owed), amount) : (amount, int256(owed));
         ISwapCallback(msg.sender).uniswapV3SwapCallback(amount0, amount1, data);
         require(IERC20(stock).balanceOf(address(this)) >= before + owed, "not paid");
+    }
+
+    /// @dev Takes an exact amount in, either way. `short` pays out half of what it should.
+    function _exactIn(address to, bool zeroForOne, uint256 paid, bytes calldata data)
+        private
+        returns (int256 amount0, int256 amount1)
+    {
+        (address tin, address tout) = zeroForOne ? (token0, token1) : (token1, token0);
+        uint256 out = tin == usdc ? (paid * 1e10) / price : (paid * price) / 1e10;
+        if (short) out /= 2;
+        IERC20(tout).transfer(to, out);
+        uint256 before = IERC20(tin).balanceOf(address(this));
+        (amount0, amount1) = zeroForOne ? (int256(paid), -int256(out)) : (-int256(out), int256(paid));
+        ISwapCallback(msg.sender).uniswapV3SwapCallback(amount0, amount1, data);
+        require(IERC20(tin).balanceOf(address(this)) >= before + paid, "not paid");
     }
 }
 

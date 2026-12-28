@@ -19,6 +19,7 @@ const state = Object.fromEntries([owner, RELEASE.operator, STOCKS[0].pool].map((
 let out: any[] | undefined;
 for (const url of URLS) try {
   const ask = async (method: string, params: unknown[]) => { const j: any = await (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json(); if (!j.result) throw new Error(JSON.stringify(j.error).slice(0, 300)); return j.result; };
+  if ((await ask('eth_getCode', [r.address, 'latest'])) !== '0x' && now[0].name === 'deploy') now.shift(); // Already live, so the real one is used.
   const head = await ask('eth_getBlockByNumber', ['latest', false]), time = Number(head.timestamp);
   out = await ask('eth_simulateV1', [{ blockStateCalls: [{ blockOverrides: { time: numberToHex(time + 2) }, stateOverrides: state, calls: bare(now) }, { blockOverrides: { time: numberToHex(time + 30 * 86_400) }, calls: bare(later) }], validation: false }, 'latest']); console.log('through', new URL(url).host); break;
 } catch (e) { console.log('  could not use', url, (e as Error).message); }

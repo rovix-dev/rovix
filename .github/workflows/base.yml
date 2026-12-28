@@ -12,3 +12,4 @@ jobs:
       - run: npm ci
       - run: npx tsx scripts/check-base.ts
       - run: npx tsx scripts/check-earn.ts
+      - run: npx tsx scripts/check-desk.ts
