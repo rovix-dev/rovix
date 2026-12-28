@@ -12,7 +12,7 @@ const NOTED = ['ai_key', 'not_recorded', 'job', 'behind'];
 
 /** For the wallet that runs Rovix. Every button is a transaction that wallet signs, so signing in alone changes nothing. */
 export function Admin() {
-  const { tx, health } = useRovix(), { data: v, error: why, reload } = useLoad<View>('/admin'), { busy, error, run } = useAction(), [open, setOpen] = useState<'collect' | 'key' | null>(null);
+  const { tx, health } = useRovix(), { data: v, error: why, reload } = useLoad<View>(health.admin ? '/admin' : null), { busy, error, run } = useAction(), [open, setOpen] = useState<'collect' | 'key' | null>(null);
   if (!health.admin) return <Empty title="Nothing here"><p>This page is for the wallet that runs Rovix.</p></Empty>;
   if (why) return <Empty title="Could not load this"><p>{why}</p><button type="button" className="btn quiet" onClick={() => reload()}>Try again</button></Empty>;
   if (!v) return <Skeleton rows={4} />;
