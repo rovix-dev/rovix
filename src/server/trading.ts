@@ -1,14 +1,17 @@
-import { parseAbi } from 'viem';
+import { getAddress, parseAbi, type Hex } from 'viem';
 import { MARKETS, PLANS, backtest, dayOf, decide, equity, marketOf, newBook, roll, stopped, trade, worth, type Book, type DeskLimits, type Order, type Plan, type Quote } from '@/lib/trading';
 import { db, newId, type Query, type Row } from './db';
 import { env } from './env';
 import { ApiError, notFound } from './errors';
-import { pub } from './chain';
+import { lower, pub } from './chain';
+import { deskState, desksOnChain, fromEight, listed, listedAs, mostPerDesk, openedBy, recordOwnerSale, type DeskState, type SignedTrade } from './desks';
+import { sendTrades } from './payments';
 
 /**
- * Practice trading: real prices, pretend money. A desk belongs to one agent, keeps to the
- * limits its owner set, and trades at the price of the real pool on Base with its real fee.
- * It touches no wallet, no contract and no ledger.
+ * Trading desks. Each belongs to one agent and keeps to the limits its owner set. A practice
+ * desk has pretend money and trades at the price and fee of the real pool on Base, in our
+ * database only. A real one is a contract on Base (see desks.ts), and here only its name,
+ * plan and history are kept.
  */
 const feedAbi = parseAbi(['function latestRoundData() view returns (uint80, int256, uint256, uint256, uint80)']), poolAbi = parseAbi(['function slot0() view returns (uint160)', 'function fee() view returns (uint24)']);
 const BACK = 120, LEAST_DAYS = 30, DAY = 86_400_000;
@@ -93,15 +96,44 @@ export async function openDesk(account: string, n: NewDesk): Promise<string> {
   const d = await db(), id = newId('dsk'), b = newBook(n.cash, Date.now());
   await d.tx(async (q) => {
     const [a] = await q("select id from agents where id = $1 and account = $2 and status <> 'disabled' for update", [n.agentId, account]); if (!a) throw notFound('That agent');
-    if ((await q('select 1 from trade_desks where agent_id = $1 and closed_at is null', [a.id])).length) throw new ApiError(409, 'has_desk', 'This agent is already practicing. Close that desk to start over.');
+    if ((await q('select 1 from trade_desks where agent_id = $1 and closed_at is null', [a.id])).length) throw new ApiError(409, 'has_desk', 'This agent already has a desk. Close it to start over.');
     await q('insert into trade_desks (id, agent_id, account, plan, market, start_cash, cash, per_trade, daily, slippage_bps, monthly_loss_bps, day, month, month_start) values ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$6)', [id, a.id, account, n.plan, n.plan === 'agent' ? null : marketOf(n.market!)!.symbol, n.cash, n.limits.perTrade, n.limits.daily, n.limits.slippageBps, n.limits.monthlyLossBps, b.day, b.month]);
     await q('insert into trade_values (desk_id, day, value) values ($1, current_date, $2) on conflict do nothing', [id, n.cash]);
   });
   await runPlans(id).catch((e) => console.error('first run:', e)); return id;
 }
+/** Links a desk the owner just opened on Base with their own wallet. */
+export async function linkDesk(account: Row, n: { agentId: string; plan: Plan; market?: string; txHash: Hex }, offered: boolean): Promise<string> {
+  const d = await db(), o = await openedBy(n.txHash), [a] = await d.query('select * from agents where id = $1 and account = $2', [n.agentId, account.address]); if (!a) throw notFound('That agent');
+  if (lower(o.owner) !== lower(account.owner) || lower(o.signer) !== lower(a.signer)) throw new ApiError(409, 'not_this_agent', 'That transaction did not open a desk for this agent from your wallet.');
+  if (n.plan !== 'agent') checkDesk({ plan: n.plan, market: n.market, cash: 100_000_000n, limits: { perTrade: 1_000_000n, daily: 1_000_000n, slippageBps: 100, monthlyLossBps: 1000 } }, offered);
+  const id = await adopt(a, o.desk, n.plan, n.plan === 'agent' ? null : marketOf(n.market!)!.symbol, offered); await runPlans(id).catch((e) => console.error('first run:', e)); return id;
+}
+async function adopt(a: Row, address: string, plan: Plan, market: string | null, stocks: boolean): Promise<string> {
+  const d = await db(), s = await deskState(address), id = newId('dsk'), day = dayOf(Date.now());
+  return d.tx(async (q) => {
+    await q('select id from agents where id = $1 for update', [a.id]); const [have] = await q('select id from trade_desks where address = $1', [lower(address)]); if (have) return have.id;
+    await q('update trade_desks set closed_at = now() where agent_id = $1 and closed_at is null and not real', [a.id]); // Real money takes the place of practice.
+    if ((await q('select 1 from trade_desks where agent_id = $1 and closed_at is null', [a.id])).length) throw new ApiError(409, 'has_desk', 'This agent already has a desk with real money.');
+    await q("insert into trade_desks (id, agent_id, account, plan, market, start_cash, cash, per_trade, daily, slippage_bps, monthly_loss_bps, day, month, month_start, real, address, stocks) values ($1,$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11,$12,$6,true,$13,$14)", [id, a.id, a.account, plan, market, s.putIn, s.limits.perTrade, s.limits.daily, s.limits.slippageBps, s.limits.monthlyLossBps, day, day.slice(0, 7), lower(address), stocks]);
+    await q('insert into trade_values (desk_id, day, value) values ($1, current_date, 0) on conflict do nothing', [id]); return id;
+  });
+}
+/** Finds desks this owner has on Base that never made it here, such as when the page was closed too soon. Their money must never be out of sight. */
+async function findLost(account: string, offered: boolean) {
+  const d = await db(), [acct] = await d.query('select owner from accounts where address = $1', [account]), all = await desksOnChain(acct.owner); if (!all.length) return;
+  const have = new Set((await d.query('select address from trade_desks where address = any($1)', [all.map(lower)])).map((r) => r.address));
+  for (const x of all) if (!have.has(lower(x))) { const s = await deskState(x), [a] = await d.query('select * from agents where account = $1 and signer = $2', [account, lower(s.signer)]); if (a && s.equity > 0n) await adopt(a, x, 'agent', null, offered).catch((e) => console.error('desk', x, e.message)); }
+}
+
+export async function soldByOwner(account: string, id: string, txHash: Hex) {
+  const d = await db(), [r] = await d.query('select * from trade_desks where id = $1 and account = $2 and real', [id, account]); if (!r) throw notFound('That desk'); await d.tx((q) => recordOwnerSale(q, r, txHash));
+}
 export async function changeDesk(account: string, id: string, c: { frozen?: boolean; public?: boolean; close?: boolean; limits?: DeskLimits }) {
   const d = await db(), [r] = await d.query('select * from trade_desks where id = $1 and account = $2 and closed_at is null', [id, account]); if (!r) throw notFound('That desk');
-  const l = c.limits ?? limitsOf(r); if (c.limits) checkDesk({ plan: 'agent', cash: r.start_cash, limits: l });
+  if (r.real && c.limits) throw new ApiError(409, 'on_chain', 'The limits of a real desk are changed from your wallet.');
+  if (r.real && c.close) { const s = await deskState(r.address); if (s.equity >= 10_000n) throw new ApiError(409, 'desk_has_money', 'Take the money out first.'); }
+  const l = c.limits ?? limitsOf(r); if (c.limits) checkDesk({ plan: 'agent', cash: 100_000_000n, limits: l });
   await d.query('update trade_desks set frozen = coalesce($2, frozen), public = coalesce($3, public), closed_at = case when $4 then now() end, per_trade = $5, daily = $6, slippage_bps = $7, monthly_loss_bps = $8 where id = $1', [id, c.frozen ?? null, c.public ?? null, !!c.close, l.perTrade, l.daily, l.slippageBps, l.monthlyLossBps]);
 }
 
@@ -113,27 +145,67 @@ async function place(q: Query, r: Row, o: Order, prices: Map<string, Quote>, by:
   const id = newId('trd'), f = t.fill; await q('insert into trade_fills (id, desk_id, market, side, units, usd, price, gain, by) values ($1,$2,$3,$4,$5,$6,$7,$8,$9)', [id, r.id, f.market, f.side, f.units, f.usd, f.price, f.gain, by]);
   return { ok: true as const, id, fill: f };
 }
-export async function order(agent: Row, a: { market: string; side: 'buy' | 'sell'; usd?: bigint; units?: bigint }) {
+interface Ask { market: string; side: 'buy' | 'sell'; usd?: bigint; units?: bigint }
+async function deskFor(agent: Row, a: Ask) {
   const m = marketOf(a.market); if (!m) throw new ApiError(400, 'unknown_market', `There is no market called "${a.market}".`);
   if ((a.usd === undefined) === (a.units === undefined)) throw new ApiError(400, 'invalid_request', 'Send either usd or units.');
   if (agent.held || agent.status !== 'active') throw new ApiError(403, 'agent_suspended', 'The owner has paused this agent.');
+  const [r] = await (await db()).query('select * from trade_desks where agent_id = $1 and closed_at is null', [agent.id]); if (!r) throw new ApiError(409, 'no_desk', 'The owner has not opened a desk for this agent.');
+  if (r.plan !== 'agent') throw new ApiError(409, 'desk_has_plan', 'This desk follows a plan its owner chose, so the agent does not trade on it.');
+  if (r.frozen) throw new ApiError(403, 'desk_frozen', 'The owner has frozen this desk.');
+  if (r.real && !r.stocks && m.kind === 'stock') throw new ApiError(451, 'stocks_not_offered', 'Tokenized stocks are not offered where this desk was opened.');
+  return { r, m };
+}
+/** Works out the exact trade to sign: what goes in, and the least that may come out. Half a percent under what the pool offers now, so nobody can take more than that from it on the way. */
+async function draft(o: Ask, symbol: string, s: DeskState): Promise<SignedTrade> {
+  const m = await listedAs(symbol), p = (await quotes()).get(symbol); if (!m || !p) throw new ApiError(409, 'no_price', `There is no recent price for ${symbol}.`);
+  const buy = o.side === 'buy', fee = BigInt(p.feePpm), price = buy ? (p.pool * (1_000_000n + fee)) / 1_000_000n : (p.pool * (1_000_000n - fee)) / 1_000_000n, h = s.holdings.find((x) => x.market.symbol === symbol), least = (v: bigint) => (v * 995n) / 1000n;
+  if (buy) { const usd = o.usd ?? worth(o.units!, price); return { market: m.token, buy, amount: usd, minOut: fromEight(m, least((usd * 10_000_000_000n) / price)), nonce: nonce(), deadline: soon() }; }
+  const units = o.units ?? (o.usd! * 10_000_000_000n) / price; if (!h) throw new ApiError(403, 'not_enough', 'It does not hold that much.');
+  // Selling all of it sells the last fraction too.
+  return { market: m.token, buy, amount: units === h.units ? h.raw : fromEight(m, units), minOut: least(worth(units, price)), nonce: nonce(), deadline: soon() };
+}
+const nonce = () => BigInt(`0x${[...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('')}`), soon = () => BigInt(Math.floor(Date.now() / 1000) + 150), text = (t: SignedTrade) => ({ market: t.market, buy: t.buy, amount: t.amount.toString(), minOut: t.minOut.toString(), nonce: t.nonce.toString(), deadline: t.deadline.toString() });
+
+/** What an agent has to sign before it trades. On a practice desk, nothing. */
+export async function quoteOrder(agent: Row, a: Ask) {
+  const { r, m } = await deskFor(agent, a); if (!r.real) return { practice: true, sign: null };
+  return { practice: false, sign: { chainId: env().network.id, desk: getAddress(r.address), trade: text(await draft(a, m.symbol, await deskState(r.address))) } };
+}
+/** Queue a real trade, send it, and wait for what Base says happened. */
+async function placeReal(r: Row, symbol: string, t: SignedTrade, signature: Hex, by: 'agent' | 'plan') {
+  const d = await db(), id = newId('trd'); await d.query("insert into trade_fills (id, desk_id, market, side, units, usd, price, by, status, payload) values ($1,$2,$3,$4,0,0,0,$5,'waiting',$6)", [id, r.id, symbol, t.buy ? 'buy' : 'sell', by, JSON.stringify({ ...text(t), signature })]);
+  for (const until = Date.now() + 40_000; ; ) {
+    await sendTrades(); const [f] = await d.query('select * from trade_fills where id = $1', [id]);
+    if (f.status === 'done' || f.status === 'failed' || Date.now() > until) return f; await new Promise((ok) => setTimeout(ok, env().network.id === 31337 ? 60 : 600));
+  }
+}
+export async function order(agent: Row, a: Ask & { signed?: SignedTrade; signature?: Hex }) {
+  const { r: desk, m } = await deskFor(agent, a);
+  if (desk.real) {
+    if (!a.signed || !a.signature) throw new ApiError(400, 'signature_needed', 'This desk holds real money, so the agent has to sign each trade. Update the Rovix SDK or MCP server.');
+    if (lower(a.signed.market) !== lower((await listedAs(m.symbol))!.token) || a.signed.buy !== (a.side === 'buy')) throw new ApiError(400, 'signature_mismatch', 'What was signed is not what was asked for.');
+    const f = await placeReal(desk, m.symbol, a.signed, a.signature, 'agent'); if (f.status === 'failed') throw new ApiError(403, f.failure_code, f.failure);
+    if (f.status !== 'done') throw new ApiError(504, 'still_trading', 'Base has not confirmed this yet. Look at the desk before you trade again.', { id: f.id });
+    return { practice: false, id: f.id, market: f.market, side: f.side, units: f.units, usd: f.usd, price: f.price, gain: f.gain, txHash: f.tx_hash };
+  }
   const prices = await quotes(), d = await db();
-  const t = await d.tx(async (q) => {
-    const [r] = await q('select * from trade_desks where agent_id = $1 and closed_at is null for update', [agent.id]); if (!r) throw new ApiError(409, 'no_desk', 'The owner has not opened a practice desk for this agent.');
-    if (r.plan !== 'agent') throw new ApiError(409, 'desk_has_plan', 'This desk follows a plan its owner chose, so the agent does not trade on it.');
-    return place(q, r, { ...a, market: m.symbol }, prices, 'agent');
-  });
+  const t = await d.tx(async (q) => { const [r] = await q('select * from trade_desks where id = $1 and closed_at is null for update', [desk.id]); if (!r) throw new ApiError(409, 'no_desk', 'This desk was just closed.'); return place(q, r, { market: m.symbol, side: a.side, usd: a.usd, units: a.units }, prices, 'agent'); });
   if (!t.ok) throw new ApiError(403, t.code, t.message);
-  return { practice: true, id: t.id, market: t.fill.market, side: t.fill.side, units: t.fill.units, usd: t.fill.usd, price: t.fill.price, gain: t.fill.gain };
+  return { practice: true, id: t.id, market: t.fill.market, side: t.fill.side, units: t.fill.units, usd: t.fill.usd, price: t.fill.price, gain: t.fill.gain, txHash: null };
 }
 
 /** Ready-made plans act once a day, on yesterday's close and at today's live price. */
 export async function runPlans(only?: string): Promise<number> {
-  const d = await db(), due = await d.query("select id, market from trade_desks where closed_at is null and not frozen and plan <> 'agent' and (last_run is null or last_run < current_date) and ($1::text is null or id = $1) limit 200", [only ?? null]); if (!due.length) return 0;
+  const d = await db(), due = await d.query("select id, market, real from trade_desks where closed_at is null and not frozen and plan <> 'agent' and (last_run is null or last_run < current_date) and ($1::text is null or id = $1) limit 200", [only ?? null]); if (!due.length) return 0;
   const prices = await quotes(), past = new Map<string, bigint[]>(); let n = 0;
+  // Real trades wait for Base. What does not fit in this run is done by the next one.
+  const until = Date.now() + 30_000;
   for (const x of due) {
+    if (Date.now() > until) break;
     if (!past.has(x.market)) past.set(x.market, (await history(x.market, 30)).map((h) => h.price));
     const closes = past.get(x.market)!; if (!prices.get(x.market)) continue; // No fresh price. Try again later today.
+    if (x.real) { if (await runReal(x.id, closes.length ? closes : [prices.get(x.market)!.feed]).catch((e) => { console.error('plan on', x.id, e.message); return false; })) n++; continue; }
     await d.tx(async (q) => {
       const [r] = await q('select t.*, a.held, a.status as agent_status from trade_desks t join agents a on a.id = t.agent_id where t.id = $1 and (last_run is null or last_run < current_date) for update of t', [x.id]); if (!r) return;
       await q('update trade_desks set last_run = current_date where id = $1', [r.id]); if (r.held || r.agent_status !== 'active') return;
@@ -143,31 +215,51 @@ export async function runPlans(only?: string): Promise<number> {
   }
   return n;
 }
-/** What every desk is worth today, for its chart. */
+/** One day of a plan with real money. The day is marked first, so a crash halfway can miss a day but never trade it twice. */
+async function runReal(id: string, closes: bigint[]): Promise<boolean> {
+  const d = await db(), [r] = await d.query("update trade_desks t set last_run = current_date from agents a where t.id = $1 and a.id = t.agent_id and not a.held and a.status = 'active' and (last_run is null or last_run < current_date) returning t.*", [id]); if (!r) return false;
+  const s = await deskState(r.address), costs = new Map((await d.query('select market, cost from trade_holdings where desk_id = $1', [id])).map((h) => [h.market, h.cost as bigint])), now = dayOf(Date.now()); if (s.frozen) return false;
+  const b: Book = { start: s.putIn, cash: s.cash, tradedToday: s.tradedToday, day: now, month: now.slice(0, 7), monthStart: s.monthStart, holdings: new Map(s.holdings.map((h) => [h.market.symbol, { units: h.units, cost: costs.get(h.market.symbol) ?? h.worth }])) };
+  const o = decide(r.plan, r.market, closes, b, s.limits); if (!o) return false; if (o.side === 'buy' && s.equity * 10_000n <= s.monthStart * BigInt(10_000 - s.limits.monthlyLossBps)) return false;
+  return (await placeReal(r, r.market, await draft(o, r.market, s), '0x', 'plan')).status === 'done';
+}
+/** What every desk is worth today, for its chart. With real money it is what was made or lost, so adding money does not look like winning. */
 export async function recordValues() {
   const d = await db(), desks = await d.query('select * from trade_desks where closed_at is null'); if (!desks.length) return 0;
-  const p = await quotes(); for (const r of desks) { const b = await bookOf(d.query, r); if ([...b.holdings.keys()].every((m) => p.has(m))) await d.query('insert into trade_values (desk_id, day, value) values ($1, current_date, $2) on conflict (desk_id, day) do update set value = excluded.value', [r.id, equity(b, priceIn(p))]); }
+  const p = await quotes(); for (const r of desks) { if (r.real) { await deskState(r.address).then((s) => d.query('insert into trade_values (desk_id, day, value) values ($1, current_date, $2) on conflict (desk_id, day) do update set value = excluded.value', [r.id, s.equity + s.takenOut - s.putIn])).catch((e) => console.error('desk', r.id, e.message)); continue; } const b = await bookOf(d.query, r); if ([...b.holdings.keys()].every((m) => p.has(m))) await d.query('insert into trade_values (desk_id, day, value) values ($1, current_date, $2) on conflict (desk_id, day) do update set value = excluded.value', [r.id, equity(b, priceIn(p))]); }
   return desks.length;
 }
 
 // ------------------------------------------------------------------ what is shown
 
-const SELECT = 'select t.*, a.name as agent_name from trade_desks t join agents a on a.id = t.agent_id';
+const SELECT = 'select t.*, a.name as agent_name, a.signer as agent_signer from trade_desks t join agents a on a.id = t.agent_id';
+const history50 = async (id: string) => { const d = await db(), [fills, values] = await Promise.all([d.query("select * from trade_fills where desk_id = $1 and status = 'done' order by created_at desc, id limit 50", [id]), d.query("select to_char(day, 'YYYY-MM-DD') as day, value::text from trade_values where desk_id = $1 order by day limit 400", [id])]);
+  return { fills: fills.map((f) => ({ id: f.id, market: f.market, side: f.side, units: f.units, usd: f.usd, price: f.price, gain: f.gain, txHash: f.tx_hash, at: f.created_at })), values: values.map((v) => [v.day, v.value]) }; };
+async function realView(r: Row, full: boolean) {
+  const s = await deskState(r.address), made = s.equity + s.takenOut - s.putIn, costs = new Map((await (await db()).query('select market, units, cost from trade_holdings where desk_id = $1', [r.id])).map((h) => [h.market, h as { units: bigint; cost: bigint }]));
+  // Some may have been sold or taken out without this page. What is left cost its share.
+  const paid = (m: string, units: bigint) => { const c = costs.get(m); return !c || units > c.units ? null : (c.cost * units) / c.units; };
+  const base = { id: r.id, practice: false, agentId: r.agent_id, name: r.agent_name, address: getAddress(r.address), plan: r.plan, planName: PLANS[r.plan as Plan].name, market: r.market, start: s.putIn, cash: s.cash, value: s.equity, made, returnBps: s.putIn ? Number((made * 10_000n) / s.putIn) : 0, frozen: r.frozen || s.frozen, frozenOnBase: s.frozen, stopped: s.equity * 10_000n <= s.monthStart * BigInt(10_000 - s.limits.monthlyLossBps) && s.monthStart > 0n, public: r.public, tradedToday: s.tradedToday, limits: s.limits, stocks: r.stocks,
+    // A new setup gives the agent a new key, and the desk only knows the old one.
+    wrongKey: r.plan === 'agent' && lower(s.signer) !== r.agent_signer, signer: getAddress(r.agent_signer), createdAt: r.created_at };
+  return full ? { ...base, holdings: s.holdings.map((h) => ({ market: h.market.symbol, token: h.market.token, raw: h.raw, units: h.units, cost: paid(h.market.symbol, h.units), value: h.worth })), ...(await history50(r.id)) } : base;
+}
 async function view(r: Row, full: boolean) {
+  if (r.real) return realView(r, full);
   const d = await db(), p = await quotes(), b = await bookOf(d.query, r); roll(b, Date.now(), () => equity(b, priceIn(p))); const value = equity(b, priceIn(p)), l = limitsOf(r);
-  const base = { id: r.id, practice: true, agentId: r.agent_id, name: r.agent_name, plan: r.plan, planName: PLANS[r.plan as Plan].name, market: r.market, start: r.start_cash, cash: b.cash, value, returnBps: Number(((value - r.start_cash) * 10_000n) / r.start_cash), frozen: r.frozen, stopped: stopped(b, l, value), public: r.public, tradedToday: b.tradedToday, limits: l, createdAt: r.created_at };
+  const base = { id: r.id, practice: true, agentId: r.agent_id, name: r.agent_name, plan: r.plan, planName: PLANS[r.plan as Plan].name, market: r.market, start: r.start_cash, cash: b.cash, value, made: value - r.start_cash, returnBps: Number(((value - r.start_cash) * 10_000n) / r.start_cash), frozen: r.frozen, stopped: stopped(b, l, value), public: r.public, tradedToday: b.tradedToday, limits: l, createdAt: r.created_at };
   if (!full) return base;
-  const [fills, values] = await Promise.all([d.query('select * from trade_fills where desk_id = $1 order by created_at desc, id limit 50', [r.id]), d.query("select to_char(day, 'YYYY-MM-DD') as day, value::text from trade_values where desk_id = $1 order by day limit 400", [r.id])]);
-  return { ...base, holdings: [...b.holdings].map(([market, h]) => ({ market, units: h.units, cost: h.cost, value: p.has(market) ? worth(h.units, p.get(market)!.feed) : null })), fills: fills.map((f) => ({ id: f.id, market: f.market, side: f.side, units: f.units, usd: f.usd, price: f.price, gain: f.gain, at: f.created_at })), values: values.map((v) => [v.day, v.value]) };
+  return { ...base, holdings: [...b.holdings].map(([market, h]) => ({ market, units: h.units, cost: h.cost, value: p.has(market) ? worth(h.units, p.get(market)!.feed) : null })), ...(await history50(r.id)) };
 }
 export async function overviewOf(account: string, offered: boolean) {
+  if (env().trade) await findLost(account, offered).catch((e) => console.error('looking for desks:', e.message));
   const p = await quotes(), rows = await (await db()).query(`${SELECT} where t.account = $1 and t.closed_at is null order by t.created_at`, [account]);
-  return { markets: MARKETS.filter((m) => p.has(m.symbol) && (offered || m.kind !== 'stock')).map((m) => ({ symbol: m.symbol, name: m.name, kind: m.kind, price: p.get(m.symbol)!.feed })), desks: await Promise.all(rows.map((r) => view(r, false))) };
+  return { markets: MARKETS.filter((m) => p.has(m.symbol) && (offered || m.kind !== 'stock')).map((m) => ({ symbol: m.symbol, name: m.name, kind: m.kind, price: p.get(m.symbol)!.feed })), real: env().trade ? { contract: env().trade!.address, most: await mostPerDesk() } : null, desks: await Promise.all(rows.map((r) => view(r, false))) };
 }
 export async function deskOf(account: string, id: string) { const [r] = await (await db()).query(`${SELECT} where t.id = $1 and t.account = $2 and t.closed_at is null`, [id, account]); if (!r) throw notFound('That desk'); return view(r, true); }
 export async function deskOfAgent(agentId: string) { const [r] = await (await db()).query(`${SELECT} where t.agent_id = $1 and t.closed_at is null`, [agentId]); if (!r) throw new ApiError(409, 'no_desk', 'The owner has not opened a practice desk for this agent.'); return view(r, true); }
 /** Only desks their owner made public, and never whose they are. */
-export async function publicDesk(id: string) { const [r] = await (await db()).query(`${SELECT} where t.id = $1 and t.public and t.closed_at is null`, [id]); if (!r) throw notFound('A public desk with this link'); const { agentId: _, ...v } = await view(r, true); return v; }
+export async function publicDesk(id: string) { const [r] = await (await db()).query(`${SELECT} where t.id = $1 and t.public and t.closed_at is null`, [id]); if (!r) throw notFound('A public desk with this link'); const { agentId: _, address: _a, signer: _s, wrongKey: _w, fills, ...v } = (await view(r, true)) as any; return { ...v, fills: fills.map(({ txHash: _t, ...f }: any) => f) }; }
 
 export async function test(n: Omit<NewDesk, 'agentId'>, offered: boolean) {
   checkDesk(n, offered); if (n.plan === 'agent') throw new ApiError(400, 'no_plan', 'Choose a plan to test. An agent\u2019s own trades cannot be replayed.');

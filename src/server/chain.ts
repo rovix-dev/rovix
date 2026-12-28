@@ -2,7 +2,7 @@ import { createPublicClient, defineChain, fallback, http, type Address, type Hex
 import { base, baseSepolia } from 'viem/chains';
 import { privateKeyToAccount } from 'viem/accounts';
 import { RovixProtocolAbi } from '@contracts/abi';
-import { EARN, RELEASE } from '@/lib/network';
+import { EARN, RELEASE, TRADE } from '@/lib/network';
 import { env } from './env';
 
 
@@ -54,6 +54,13 @@ export async function deployEarn() {
   if (env().network.id === EARN.chain) await land(e.address, () => earnRelease(protocolAddress(), e.vault), 2_500_000n);
   earnReady = true;
 }
+let tradeReady = false;
+export async function deployTrade() {
+  const t = env().trade; if (!t || tradeReady) return;
+  const { tradeRelease } = await import('./release');
+  if (env().network.id === TRADE.chain) await land(t.address, () => tradeRelease(protocolAddress()), 9_000_000n);
+  tradeReady = true;
+}
 async function land(address: Address, make: () => { address: Address; data: Hex }, gas: bigint) {
   const live = async () => ((await pub().getCode({ address })) ?? '0x').length > 2;
   if (await live()) return;
@@ -86,6 +93,6 @@ export function getContracts(): Promise<Contracts> {
 
 export const operator = () => { const k = env().operatorKey; if (!k) throw new NotDeployed(); return privateKeyToAccount(k); };
 export const receiptSigner = () => { const k = env().receiptKey; if (!k) throw new NotDeployed(); return privateKeyToAccount(k); };
-export const resetChain = () => { client = undefined; contracts = undefined; earnReady = false; };
+export const resetChain = () => { client = undefined; contracts = undefined; earnReady = false; tradeReady = false; };
 export const lower = (a: string) => a.toLowerCase() as Address;
 export type { Hex };

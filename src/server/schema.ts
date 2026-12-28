@@ -200,4 +200,10 @@ export const MIGRATIONS: string[] = [
   create table market_days (market text not null, day date not null, price bigint not null, primary key (market, day));
   create table market_blocks (day date primary key, block bigint not null);
   `,
+  /* 6 */ `
+  -- Desks can hold real money. Then the desk is a contract on Base, and what it holds is read from there.
+  alter table trade_desks add column real boolean not null default false, add column address text unique, add column stocks boolean not null default true;
+  alter table trade_fills add column status text not null default 'done' check (status in ('waiting','sent','done','failed')), add column payload jsonb, add column tx_hash text, add column failure text, add column failure_code text;
+  create index on trade_fills (created_at) where status in ('waiting','sent');
+  `,
 ];

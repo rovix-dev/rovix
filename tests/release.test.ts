@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
 import { closeDb, db } from '@/server/db';
 import { env, resetEnv } from '@/server/env';
-import { EARN, NETWORKS, RELEASE, STOCKS } from '@/lib/network';
-import { earnRelease, release } from '@/server/release';
+import { EARN, NETWORKS, RELEASE, STOCKS, TRADE } from '@/lib/network';
+import { earnRelease, release, tradeRelease } from '@/server/release';
 import { MIGRATIONS } from '@/server/schema';
 import { L, balance, post } from '@/server/ledger';
 
@@ -14,7 +14,7 @@ afterAll(async () => { await closeDb(); });
 it('ships contracts that land at the address the site expects', () => {
   // If this fails, the contracts changed. They need a new address in RELEASE, and a plan for whoever has money in the old ones.
   expect(release(NETWORKS[8453].usdc!, RELEASE.admin, RELEASE.operator).address).toBe(RELEASE.current);
-  expect(earnRelease(RELEASE.current, EARN.vault).address).toBe(EARN.address); expect(new Set(STOCKS.map((s) => s.pool)).size).toBe(STOCKS.length);
+  expect(earnRelease(RELEASE.current, EARN.vault).address).toBe(EARN.address); expect(tradeRelease(RELEASE.current).address).toBe(TRADE.address); expect(new Set(STOCKS.map((s) => s.pool)).size).toBe(STOCKS.length);
 });
 
 it('starts new books for new contracts, and keeps the old ones', async () => {

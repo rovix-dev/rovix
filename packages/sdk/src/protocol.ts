@@ -31,6 +31,12 @@ export const receiptTypes = {
   ],
 } as const;
 
+/** One trade on a desk with real money. The agent signs what goes in and the least that may come out. */
+export const tradeTypes = { Trade: [{ name: 'market', type: 'address' }, { name: 'buy', type: 'bool' }, { name: 'amount', type: 'uint256' }, { name: 'minOut', type: 'uint256' }, { name: 'nonce', type: 'uint256' }, { name: 'deadline', type: 'uint256' }] } as const;
+export interface TradeMessage { market: Address; buy: boolean; amount: bigint; minOut: bigint; nonce: bigint; deadline: bigint }
+export const tradeTypedData = (chainId: number, desk: Address, message: TradeMessage) =>
+  ({ domain: { name: 'Rovix Desk', version: '1', chainId, verifyingContract: desk }, types: tradeTypes, primaryType: 'Trade', message }) as const;
+
 export interface PaymentMessage { agentId: bigint; payee: Address; amount: bigint; maxFee: bigint; nonce: bigint; deadline: bigint; ref: Hex }
 export interface StockPaymentMessage extends PaymentMessage { stock: Address; maxIn: bigint }
 export interface VoucherMessage { holder: Address; signer: Address; payee: Address; amount: bigint; fee: bigint }

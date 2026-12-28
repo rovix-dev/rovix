@@ -1,6 +1,6 @@
 import { getAddress, verifyTypedData, type Address, type Hex } from 'viem';
 import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
-import { paymentTypedData, receiptHash, receiptTypedData, requestMessage, stockPaymentTypedData, voucherTypedData, type Receipt } from './protocol';
+import { paymentTypedData, receiptHash, receiptTypedData, requestMessage, stockPaymentTypedData, tradeTypedData, voucherTypedData, type Receipt } from './protocol';
 
 /** What pays: the agent's USDC, its credits, or a tokenized stock the owner lets it use. */
 export type Rail = 'account' | 'credits' | 'stock';
@@ -80,13 +80,19 @@ export class Rovix {
   quote(target: PayTarget, rail: Rail = 'account', stock?: string): Promise<Quote> { return this.call('POST', '/quotes', { rail, ...(stock ? { stock } : {}), ...plain(target) }); }
 
   /**
-   * Trade on this agent's practice desk: live prices, pretend money. `usd` has six decimals and
-   * `units` has eight. Refused if it breaks a limit the owner set.
+   * Trade on this agent's desk, within the limits its owner set. Whether that is pretend or real
+   * money is up to the owner: `practice` in the answer says which. `usd` has six decimals and
+   * `units` has eight. With real money the agent signs the trade here, and Base enforces it.
    */
-  trade(order: { market: string; side: 'buy' | 'sell'; usd?: bigint; units?: bigint }): Promise<{ practice: true; id: string; market: string; side: string; units: string; usd: string; price: string; gain: string | null }> {
-    return this.call('POST', '/agent/trades', { market: order.market, side: order.side, usd: order.usd?.toString(), units: order.units?.toString() });
+  async trade(order: { market: string; side: 'buy' | 'sell'; usd?: bigint; units?: bigint }): Promise<{ practice: boolean; id: string; market: string; side: string; units: string; usd: string; price: string; gain: string | null; txHash: Hex | null }> {
+    const ask = { market: order.market, side: order.side, usd: order.usd?.toString(), units: order.units?.toString() }, { sign } = await this.call('POST', '/agent/trades/quote', ask);
+    if (!sign) return this.call('POST', '/agent/trades', ask);
+    const t = sign.trade, message = { market: getAddress(t.market), buy: order.side === 'buy', amount: BigInt(t.amount), minOut: BigInt(t.minOut), nonce: BigInt(t.nonce), deadline: BigInt(t.deadline) };
+    // Never sign for more than was asked, or for nothing back.
+    if (t.buy !== message.buy || message.minOut <= 0n || (message.buy && order.usd !== undefined && message.amount !== order.usd)) throw new RovixError('bad_quote', 'The quote does not match this trade, so it was not signed.');
+    return this.call('POST', '/agent/trades', { ...ask, signed: t, signature: await this.signer.signTypedData(tradeTypedData(sign.chainId, getAddress(sign.desk), message)) });
   }
-  /** The practice desk: cash, holdings, limits, value and latest trades. */
+  /** Its desk: cash, holdings, limits, value and latest trades. `practice` says whether the money is pretend. */
   desk(): Promise<any> { return this.call('GET', '/agent/desk'); }
 
   /** A key for AI models, for any tool that works with OpenAI's API. It spends from this agent's balance and nothing else. Making one stops the last. */

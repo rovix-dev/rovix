@@ -7,7 +7,7 @@ const W = 1000, H = 260, day = (d: string) => new Date(`${d}T12:00:00Z`).toLocal
 export function ValueLine({ values, start, label }: { values: [string, string][]; start: string; label: string }) {
   const [at, setAt] = useState<number | null>(null), box = useRef<HTMLDivElement>(null);
   if (values.length < 2) return null;
-  const n = values.map(([, v]) => Number(v)), s = Number(start), lo = Math.min(...n, s), hi = Math.max(...n, s), pad = (hi - lo || s * 0.01) * 0.12, x = (i: number) => (i / (n.length - 1)) * W, y = (v: number) => H - ((v - lo + pad) / (hi - lo + 2 * pad)) * H;
+  const n = values.map(([, v]) => Number(v)), s = Number(start), lo = Math.min(...n, s), hi = Math.max(...n, s), pad = (hi - lo || Math.abs(s) * 0.01 || 1) * 0.12, x = (i: number) => (i / (n.length - 1)) * W, y = (v: number) => H - ((v - lo + pad) / (hi - lo + 2 * pad)) * H;
   const shown = at ?? n.length - 1, move = (e: React.PointerEvent) => { const r = box.current!.getBoundingClientRect(); setAt(Math.max(0, Math.min(n.length - 1, Math.round(((e.clientX - r.left) / r.width) * (n.length - 1))))); };
   return <figure style={{ margin: '24px 0' }}>
     <figcaption style={{ display: 'flex', justifyContent: 'space-between', gap: 16, marginBottom: 10 }}><b>{formatUsd(BigInt(values[shown][1]) / 10_000n * 10_000n)}</b><span>{day(values[shown][0])}</span></figcaption>

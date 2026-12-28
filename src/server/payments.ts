@@ -1,5 +1,5 @@
 import { decodeErrorResult, encodeFunctionData, getAddress, hashTypedData, isAddress, keccak256, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
-import { RovixAccountAbi, RovixEarnAbi, RovixReserveAbi, RovixSettlementAbi } from '@contracts/abi';
+import { RovixAccountAbi, RovixDeskAbi, RovixEarnAbi, RovixReserveAbi, RovixSettlementAbi } from '@contracts/abi';
 import { merkleTree, paymentTypedData, receiptLeaf, refFor, stockPaymentTypedData, voucherTypedData } from '@rovix/sdk';
 import { DAY, MONTH, evaluate, windowStart, type PolicyState } from '@/lib/policy';
 import { feeFor, formatUsd } from '@/lib/money';
@@ -14,6 +14,7 @@ import { releaseHold, sync, syncTo } from './sync';
 import { budgetOf, offer } from './stocks';
 import { AI_WAITING, aiFromEarnings } from './views';
 import { chargeEarnings, releaseCharge } from './earn';
+import { recordTrade, wouldRefuse } from './desks';
 import { postStatements, reputationAbi } from './identity';
 import { SITE } from '@/content/site';
 
@@ -299,6 +300,7 @@ async function finishSent() {
       if (t.age > 3900) {
         await d.query("update settlement_txs set status = 'dropped' where hash = $1", [t.hash]);
         if (t.kind === 'earn') await releaseCharge(d.query, t.payload.refs);
+        if (t.kind === 'trade') await d.tx((q) => recordTrade(q, t.payload.fill, null));
         if (t.kind === 'statement') await d.query('update statements set sent_at = null, tries = tries + 1 where id = $1', [t.payload.statement]);
         for (const id of t.payload.payments ?? []) await fail(id, 'payment_expired', REASONS.PaymentExpired);
       }
@@ -317,6 +319,7 @@ async function finishSent() {
         await fail(p.id, why.code, why.message);
       }
     }
+    if (t.kind === 'trade') await d.tx((q) => recordTrade(q, t.payload.fill, r));
     if (t.kind === 'earn' && r.status !== 'success') await releaseCharge(d.query, t.payload.refs);
     if (t.kind === 'statement') await d.query(`update statements set ${r.status === 'success' ? 'tx_hash = $2' : 'sent_at = null, tries = tries + 1'} where id = $1`, r.status === 'success' ? [t.payload.statement, t.hash] : [t.payload.statement]);
     await d.query("update settlement_txs set status = 'mined' where hash = $1", [t.hash]);
@@ -414,6 +417,24 @@ export async function anchorReceipts(minimum = 1): Promise<number> {
     await send('receipts', RovixSettlementAbi, 'commitReceipts', [root, BigInt(rows.length)], 200_000n, { batch: onChain, count: rows.length, root }, async () => {});
     await finishSent();
     return rows.length;
+  })) ?? 0;
+}
+
+/** Sends the trades that are waiting, one at a time. The desk's contract checks each again, and each is written down from its receipt. */
+export async function sendTrades(): Promise<number> {
+  return (await withLease('settle', 60, async () => {
+    await finishSent(); const d = await db(); let n = 0;
+    for (let i = 0; i < 10; i++) {
+      const [f] = await d.query("select f.id, f.payload, f.created_at < now() - interval '3 minutes' as late, t.address, t.frozen from trade_fills f join trade_desks t on t.id = f.desk_id where f.status = 'waiting' order by f.created_at, f.id limit 1"); if (!f) break;
+      const p = f.payload, t = { market: p.market as Address, buy: p.buy as boolean, amount: BigInt(p.amount), minOut: BigInt(p.minOut), nonce: BigInt(p.nonce), deadline: BigInt(p.deadline) };
+      // One order that is still on its way must not be judged against a desk it is about to change.
+      if ((await d.query("select 1 from trade_fills where status = 'sent' and desk_id = (select desk_id from trade_fills where id = $1)", [f.id])).length) break;
+      const no = f.late ? { code: 'trade_expired', message: 'This took too long. Try again.' } : f.frozen ? { code: 'desk_frozen', message: 'The owner has frozen this desk.' } : await wouldRefuse(f.address, t, p.signature);
+      if (no) { await d.query("update trade_fills set status = 'failed', failure = $2, failure_code = $3 where id = $1 and status = 'waiting'", [f.id, no.message, no.code]); continue; }
+      const hash = await send('trade', RovixDeskAbi, 'trade', [t, p.signature], 1_500_000n, { fill: f.id }, async (q) => { await q("update trade_fills set status = 'sent' where id = $1", [f.id]); }, getAddress(f.address));
+      await d.query('update trade_fills set tx_hash = $2 where id = $1', [f.id, hash]); await finishSent(); n++;
+    }
+    return n;
   })) ?? 0;
 }
 

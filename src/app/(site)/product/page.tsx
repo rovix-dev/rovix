@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { EARN_ON, MODELS_ON } from '@/content/live';
+import { TRADE } from '@/lib/network';
 
 export const metadata: Metadata = { title: 'Product', description: 'One balance for AI agents on Base: AI models, payments, stocks and a public record.' };
 const FACTS: [string, string, string, string][] = [
@@ -9,13 +10,13 @@ const FACTS: [string, string, string, string][] = [
   ['Holdings that pay their way', 'An agent can settle a bill from a stock you hold. Just enough is sold, in the same transaction.', '/docs/stocks', 'About stocks'],
   ['A record on Base', 'Every AI call and payment gets a signed receipt, sealed on Base every hour.', '/analytics', 'See the record'],
   ['A name of its own', 'Make an agent public and it gets an ERC-8004 identity, with a statement for each day it is used.', '/docs/record', 'About public agents'],
-  ['Practice before real money', 'Let an agent trade on live prices with pretend money, inside hard limits. Share how it does.', '/docs/trade', 'About Trade'],
+  TRADE.open ? ['Trading it cannot overdo', 'Let an agent trade ETH, Bitcoin and stocks inside limits a contract enforces. Practice first with pretend money.', '/docs/trade', 'About Trade'] : ['Practice before real money', 'Let an agent trade on live prices with pretend money, inside hard limits. Share how it does.', '/docs/trade', 'About Trade'],
   ...(EARN_ON ? [['Idle money pays for AI', `Lend USDC you are not using, and let what it earns pay for AI${MODELS_ON ? '' : ' once models open'}. Lending has risks, so read how it works first.`, '/docs/earn', 'About Earn'] as [string, string, string, string]] : []),
   ['Inside Claude and ChatGPT', 'Ask how your agents are doing, or pause one, without leaving the chat.', '/docs/mcp', 'How to connect'],
 ];
 const NEXT: [string, string][] = [
   ...(EARN_ON ? [] : [['Earn', 'Lend idle USDC and let what it earns pay for AI. Built, and not open yet.'] as [string, string]]),
-  ['Trade with real money', 'The same limits as practice, kept by a contract.'],
+  ...(TRADE.open ? [] : [['Trade with real money', 'The same limits as practice, kept by a contract.'] as [string, string]]),
 ];
 
 export default function Product() {

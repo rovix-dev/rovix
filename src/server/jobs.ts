@@ -1,7 +1,7 @@
-import { deployEarn } from './chain';
+import { deployEarn, deployTrade } from './chain';
 import { db } from './db';
 import { closeLost } from './models';
-import { chargeModels, collectCredits, sealReceipts, sendEarnings, sendStatements, settlePending } from './payments';
+import { chargeModels, collectCredits, sealReceipts, sendEarnings, sendStatements, sendTrades, settlePending } from './payments';
 import { reconcileAccount, reconcileReserve } from './reconcile';
 import { sync } from './sync';
 import { fillHistory, recordValues, runPlans } from './trading';
@@ -17,6 +17,7 @@ export async function runJobs() {
   await step('earnings', async () => { await deployEarn(); return sendEarnings(); });
   await step('receipts', () => sealReceipts());
   await step('statements', () => sendStatements());
+  await step('trades', async () => { await deployTrade(); return sendTrades(); });
   await step('prices', () => fillHistory());
   await step('practice', async () => ({ trades: await runPlans(), desks: await recordValues() }));
   await step('reserve', async () => (await reconcileReserve())?.ok ?? null);

@@ -15,7 +15,7 @@ import { requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
 import { link, publicAgent, registration, statement } from './identity';
-import { changeDesk, checkDesk, deskOf, deskOfAgent, history, openDesk, order, overviewOf, publicDesk, test } from './trading';
+import { changeDesk, checkDesk, deskOf, deskOfAgent, history, openDesk, linkDesk, order, overviewOf, publicDesk, quoteOrder, soldByOwner, test } from './trading';
 import { marketOf } from '@/lib/trading';
 import { earnView } from './earn';
 import { approve, connections, describe, disconnect } from './oauth';
@@ -60,7 +60,7 @@ on('GET', '/health', 'public', async () => {
   if (protocol) {
     try {
       const c = await getContracts();
-      const earn = env().earn?.address; out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue, stocks: c.stocks, earn: earn && ((await pub().getCode({ address: earn })) ?? '0x').length > 2 ? earn : null };
+      const earn = env().earn?.address, trade = env().trade?.address; out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue, stocks: c.stocks, earn: earn && ((await pub().getCode({ address: earn })) ?? '0x').length > 2 ? earn : null, trade: trade && ((await pub().getCode({ address: trade })) ?? '0x').length > 2 ? trade : null };
       if (env().operatorKey) {
         const [gas, allowed, paused] = await Promise.all([pub().getBalance({ address: operator().address }), pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'isOperator', args: [operator().address] }), pub().readContract({ address: protocolAddress(), abi: RovixProtocolAbi, functionName: 'paused' })]);
         out.operator = { address: operator().address, allowed, gas: formatUnits(gas, 18), low: gas < 200_000_000_000_000n };
@@ -127,7 +127,7 @@ const me = async (dev: Row) => {
 on('GET', '/me', 'session', (c) => me(c.dev!));
 /** Everything the console needs to open, in one answer, from our own records only, so it never waits for the network. Being signed out is an answer, not an error. */
 on('GET', '/session', 'public', async (c) => {
-  const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, models: !!env().models, modelFeeBps: env().models?.feeBps ?? null, stocks: stocksOffered(c.req.headers.get('x-vercel-ip-country')), registry: env().registries?.identity ?? null, earn: env().earn?.address ?? null, contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
+  const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, models: !!env().models, modelFeeBps: env().models?.feeBps ?? null, stocks: stocksOffered(c.req.headers.get('x-vercel-ip-country')), registry: env().registries?.identity ?? null, earn: env().earn?.address ?? null, trade: env().trade?.address ?? null, contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
   if (missing.length) return base;
   const dev = await sessionDeveloper(cookie(c.req)); if (!dev) return base;
   const who = await me(dev);
@@ -294,13 +294,20 @@ const deskPlan = z.object({ plan: z.enum(['agent', 'steady', 'dips', 'trend']), 
 const offeredTo = (c: Ctx) => stocksOffered(c.req.headers.get('x-vercel-ip-country'));
 on('GET', '/trade', 'read', async (c) => overviewOf((await accountOf(c.dev!)).address, offeredTo(c)));
 on('POST', '/trade/desks', 'session', async (c) => { const a = await accountOf(c.dev!), b = read(c, deskPlan.extend({ agentId: text(40) })); checkDesk(b, offeredTo(c)); await rateLimit(`desk:${a.address}`, 30, 3600); return { id: await openDesk(a.address, b) }; });
+/** The owner opened a desk with real money from their own wallet. This remembers whose it is and what it does. */
+on('POST', '/trade/desks/real', 'session', async (c) => { const a = await accountOf(c.dev!), b = read(c, z.object({ agentId: text(40), plan: z.enum(['agent', 'steady', 'dips', 'trend']), market: text(12).optional(), txHash: bytes32 })); if (!env().trade) throw new ApiError(409, 'not_open', 'Trading with real money is not open here.'); return { id: await linkDesk(a, { ...b, txHash: b.txHash as Hex }, offeredTo(c)) }; });
+on('POST', '/trade/desks/:id/sold', 'session', async (c) => { await soldByOwner((await accountOf(c.dev!)).address, c.params[0], read(c, z.object({ txHash: bytes32 })).txHash as Hex); return { ok: true }; });
 on('GET', '/trade/desks/:id', 'read', async (c) => deskOf((await accountOf(c.dev!)).address, c.params[0]));
 on('PATCH', '/trade/desks/:id', 'session', async (c) => { await changeDesk((await accountOf(c.dev!)).address, c.params[0], read(c, z.object({ frozen: z.boolean().optional(), public: z.boolean().optional(), close: z.boolean().optional(), limits: deskLimits.optional() }))); return { ok: true }; });
 on('POST', '/trade/backtest', 'session', async (c) => { await rateLimit(`backtest:${c.dev!.id}`, 60, 600); return test(read(c, deskPlan), offeredTo(c)); });
 on('GET', '/trade/public/:id', 'public', (c) => publicDesk(c.params[0]));
 on('GET', '/trade/prices/:market', 'public', async (c) => { const m = marketOf(c.params[0]); if (!m) throw notFound('That market'); return { market: m.symbol, closes: await history(m.symbol) }; });
 on('GET', '/agent/desk', 'agent', (c) => deskOfAgent(c.agent!.id));
-on('POST', '/agent/trades', 'agent', async (c) => { const b = read(c, z.object({ market: text(12), side: z.enum(['buy', 'sell']), usd: amount.optional(), units: amount.optional() })); return order(c.agent!, { market: b.market, side: b.side, usd: b.usd ? BigInt(b.usd) : undefined, units: b.units ? BigInt(b.units) : undefined }); });
+const tradeAsk = z.object({ market: text(12), side: z.enum(['buy', 'sell']), usd: amount.optional(), units: amount.optional() }), whole = z.string().regex(/^\d{1,78}$/).transform((v) => BigInt(v));
+const signedTrade = z.object({ market: address, buy: z.boolean(), amount: whole, minOut: whole, nonce: whole, deadline: whole });
+const wants = (b: z.infer<typeof tradeAsk>) => ({ market: b.market, side: b.side, usd: b.usd ? BigInt(b.usd) : undefined, units: b.units ? BigInt(b.units) : undefined });
+on('POST', '/agent/trades/quote', 'agent', async (c) => quoteOrder(c.agent!, wants(read(c, tradeAsk))));
+on('POST', '/agent/trades', 'agent', async (c) => { const b = read(c, tradeAsk.extend({ signed: signedTrade.optional(), signature: hex.optional() })); return order(c.agent!, { ...wants(b), signed: b.signed && { ...b.signed, market: getAddress(b.signed.market) }, signature: b.signature as Hex | undefined }); });
 
 /** The public record. Totals and seals, and the latest receipts without saying whose they are. */
 let record: { at: number; value: unknown } | undefined;
