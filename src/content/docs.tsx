@@ -165,7 +165,7 @@ const ok = await verifyReceipt(receipt, receiptSigner)`}</Code>
   { slug: 'trade', group: 'Money', title: 'Trade', about: 'Let an agent trade, with pretend or real money.', body: <>
     <p>Open a desk under <Link href="/app/trade">Trade</Link> and give it to an agent. Practice desks use live prices and pretend money. {TRADE.open ? 'Real desks hold your USDC and trade on Base.' : 'Desks with real money are coming.'}</p>
     <h2 id="real">With real money</h2>
-    <p>A real desk is its own contract on Base, funded from your wallet. Only you can take money out of it. One desk can be given up to ${Number(TRADE.mostPerDesk / 1_000_000n).toLocaleString('en-US')} to start with, and can grow past that.</p>
+    <p>A real desk is its own contract on Base, funded from your wallet. Only you can take money out of it. You choose how much it gets.</p>
     <T head={['', 'You', 'Your agent', 'Rovix']} rows={[['Take money out', 'Any time', 'Never', 'Never'], ['Trade', 'Sell, any time', 'By signing each trade', 'Only a plan you chose'], ['Change a limit', 'Any time', 'Never', 'Never'], ['Freeze', 'Any time', 'Never', 'Can stop sending trades'], ['Stop you leaving', 'n/a', 'Never', 'Never']]} />
     <p>What a trade buys always lands back on the desk, so no trade can pay anyone else. There is no Rovix fee on trades. You pay the pool&rsquo;s own fee, and Rovix covers the network fee.</p>
     <p>You can lose what you put in. Limits slow a loss down, but a price can fall further before the next trade, and the contract could have a flaw.</p>

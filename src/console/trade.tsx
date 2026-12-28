@@ -15,7 +15,7 @@ interface Limits { perTrade: string; daily: string; slippageBps: number; monthly
 interface Desk { id: string; practice: boolean; agentId: string; name: string; plan: Plan; planName: string; market: string | null; start: string; cash: string; value: string; made: string; returnBps: number; frozen: boolean; stopped: boolean; public: boolean; tradedToday: string; limits: Limits; address?: Address; frozenOnBase?: boolean; wrongKey?: boolean; signer?: Address }
 interface Holding { market: string; token?: Address; raw?: string; units: string; cost: string | null; value: string | null }
 interface FullDesk extends Desk { holdings: Holding[]; fills: { id: string; market: string; side: string; units: string; usd: string; price: string; gain: string | null; txHash: string | null; at: string }[]; values: [string, string][] }
-interface Trade { markets: { symbol: string; name: string; kind: string; price: string }[]; real: { contract: Address; most: string } | null; desks: Desk[] }
+interface Trade { markets: { symbol: string; name: string; kind: string; price: string }[]; real: { contract: Address; most: string | null } | null; desks: Desk[] }
 const units = (u: string) => (Number(u) / 1e8).toLocaleString(undefined, { maximumSignificantDigits: 6 }), price = (p: string) => formatUsd(BigInt(p) / 100n / 10_000n * 10_000n), plain = (v: string | bigint) => formatUsd(BigInt(v), { symbol: false }).replace(/,/g, '').replace(/\.00$/, '');
 const planOf = (d: Desk) => (d.market ? `${d.planName}, ${d.market}` : d.planName), stateOf = (d: Desk): [string, string] => (d.frozen ? ['no', 'Frozen'] : d.stopped ? ['part', 'Not buying'] : ['on', d.practice ? 'Practicing' : 'Trading']);
 const erc20 = parseAbi(['function approve(address,uint256) returns (bool)', 'function allowance(address,address) view returns (uint256)']);
@@ -65,7 +65,7 @@ function NewDesk({ t, onClose, done }: { t: Trade; onClose(): void; done(): void
   const { data, tx } = useRovix(), { busy, error, run } = useAction(), allow = useAllow(), wallet = useWalletUsdc(), [real, setReal] = useState(false), [step, setStep] = useState('Starting');
   // An agent that is practicing can move on to real money. One with real money already has its desk.
   const free = data!.agents.filter((a) => a.status !== 'disabled' && !t.desks.some((d) => d.agentId === a.id && (!real || !d.practice))), [picked, setAgent] = useState(''), agent = free.find((a) => a.id === picked) ?? free[0];
-  const [plan, setPlan] = useState<Plan>('agent'), [market, setMarket] = useState(t.markets[0]?.symbol ?? ''), [cash, setCash] = useState('10000'), l = useLimits(PRACTICE), n = parseUsd(cash), most = t.real ? BigInt(t.real.most) : 0n, max = wallet !== undefined && wallet < most ? wallet : most;
+  const [plan, setPlan] = useState<Plan>('agent'), [market, setMarket] = useState(t.markets[0]?.symbol ?? ''), [cash, setCash] = useState('10000'), l = useLimits(PRACTICE), n = parseUsd(cash), most = t.real?.most ? BigInt(t.real.most) : undefined, max = wallet === undefined || (most !== undefined && most < wallet) ? most : wallet;
   const swap = (r: boolean) => { setReal(r); setCash(r ? '' : '10000'); l.set(r ? { per: '100', day: '300' } : { per: '1000', day: '2000' }); };
   const bad = !n ? '' : real ? (n < 1_000_000n ? 'Start with at least $1.' : '') : n < 100_000_000n ? 'Practice with at least $100.' : '';
   const go = async () => {
@@ -78,10 +78,10 @@ function NewDesk({ t, onClose, done }: { t: Trade; onClose(): void; done(): void
     {t.real && <div className="seg" role="radiogroup" aria-label="What money">{([[false, 'Practice'], [true, 'Real money']] as const).map(([v, name]) => <button key={name} type="button" role="radio" aria-checked={real === v} onClick={() => swap(v)}>{name}</button>)}</div>}
     <Field label="Agent">{(p) => <select {...p} value={agent?.id ?? ''} onChange={(e) => setAgent(e.target.value)}>{free.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>}</Field>
     <PlanFields t={t} plan={plan} setPlan={setPlan} market={market} setMarket={setMarket} all />
-    {real ? <Money label="Money it can trade with" value={cash} set={setCash} max={max} hint={wallet === 0n ? 'Your wallet has no USDC yet.' : `From your wallet. Up to ${formatCents(most)} for one desk.`} /> : <Money label="Pretend money" value={cash} set={setCash} />}
+    {real ? <Money label="Money it can trade with" value={cash} set={setCash} max={max} hint={wallet === 0n ? 'Your wallet has no USDC yet.' : most === undefined ? 'From your wallet.' : `From your wallet. Up to ${formatCents(most)} for one desk.`} /> : <Money label="Pretend money" value={cash} set={setCash} />}
     <Fold title="Change its limits">{l.fields}</Fold>
     {real && <p style={{ marginTop: 14 }}>This is real money, and the agent can lose it. {plan === 'agent' ? 'It signs every trade itself.' : 'You let Rovix make these trades for you.'} You can freeze it or take the money out at any time.</p>}
-    {(l.bad || bad || error) && <p className="err" role="alert">{l.bad || bad || error}</p>}<div className="row end-row"><button className="btn blue" disabled={!!busy || !!l.bad || !!bad || !n || !agent || (real && n > max)}><Busy on={busy && step} busy={step}>{real ? `Open with ${n ? usd(n) : 'real money'}` : 'Start practicing'}</Busy></button></div></form></Dialog>;
+    {(l.bad || bad || error) && <p className="err" role="alert">{l.bad || bad || error}</p>}<div className="row end-row"><button className="btn blue" disabled={!!busy || !!l.bad || !!bad || !n || !agent || (real && max !== undefined && n > max)}><Busy on={busy && step} busy={step}>{real ? `Open with ${n ? usd(n) : 'real money'}` : 'Start practicing'}</Busy></button></div></form></Dialog>;
 }
 
 function TestPlan({ t, onClose }: { t: Trade; onClose(): void }) {

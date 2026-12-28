@@ -37,7 +37,8 @@ export async function desksOnChain(owner: string): Promise<Address[]> {
   if (!env().trade) return []; await deployTrade();
   return [...(await pub().readContract({ address: env().trade!.address, abi: RovixTradeAbi, functionName: 'desksOf', args: [getAddress(owner)] }))];
 }
-export const mostPerDesk = async () => { await deployTrade(); return pub().readContract({ address: env().trade!.address, abi: RovixTradeAbi, functionName: 'mostPerDesk' }); };
+/** Nothing when there is no cap. */
+export const mostPerDesk = async () => { await deployTrade(); const most = await pub().readContract({ address: env().trade!.address, abi: RovixTradeAbi, functionName: 'mostPerDesk' }); return most >= 2n ** 128n ? null : most; };
 /** The desk an owner's transaction opened, read from its receipt. */
 export async function openedBy(txHash: Hex): Promise<{ owner: Address; desk: Address; signer: Address }> {
   const r = await pub().waitForTransactionReceipt({ hash: txHash, timeout: 30_000 }).catch(() => null); if (!r) throw new ApiError(504, 'not_confirmed', 'The network has not confirmed this yet. Your desk will show here once it does.');
