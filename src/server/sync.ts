@@ -6,6 +6,7 @@ import { ApiError } from './errors';
 import { getContracts, lower, protocolAddress, pub, type Contracts } from './chain';
 import { L, LedgerError, balance, balances, post } from './ledger';
 import { issueReceipt } from './receipts';
+import { raise } from './watch';
 
 /**
  * Follows the chain and mirrors it into the ledger. The chain is the authority: owners
@@ -140,6 +141,7 @@ export const HOLD = 'The ledger and the chain do not match. This is being checke
 async function stopAccount(q: Query, e: Ev, why: Error) {
   const who = e.source === 'account' ? e.address : lower(e.args.holder ?? e.args.to ?? e.args.account ?? '0x');
   console.error('NEEDS A LOOK: could not record', e.name, 'in', e.tx, 'for', who, why.message);
+  await raise(q, 'not_recorded', `${e.name} in ${e.tx}`);
   if (e.source !== 'revenue') await q("update accounts set hold = coalesce(hold, $2) where address = $1 or ($3::text is not null and owner = $3)", [who, HOLD, e.source === 'earn' ? lower(e.args.owner) : null]);
 }
 /** A few hundred events at a time, cut between blocks, so a flood of them is worked through instead of never fitting in one go. */
@@ -305,12 +307,16 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
     case 'AgentCreated':
       await q('insert into agents (id, account, chain_id_num, signer, name) values ($1,$2,$3,$4,$5)', [newId('agt'), account, a.agentId, lower(a.signer), `Agent ${a.agentId}`]);
       return;
-    case 'AgentSignerChanged': await q('update agents set signer = $3 where account = $1 and chain_id_num = $2', [account, a.agentId, lower(a.newSigner)]); return;
+    case 'AgentSignerChanged':
+      await q('update agents set signer = $3 where account = $1 and chain_id_num = $2', [account, a.agentId, lower(a.newSigner)]);
+      // Whoever held the old key could have made an AI key with it, so that ends too.
+      await q('update agent_keys set revoked_at = now() where revoked_at is null and agent_id = (select id from agents where account = $1 and chain_id_num = $2)', [account, a.agentId]);
+      return;
     case 'AgentStatusChanged':
       await q('update agents set status = $3, held = case when $3 = \'active\' then false else held end where account = $1 and chain_id_num = $2', [account, a.agentId, ['', 'active', 'suspended', 'disabled'][Number(a.status)]]);
       return;
     case 'LimitsChanged':
-      await q('update agents set per_payment = $3, daily = $4, monthly = $5, approved_only = $6, models = $7 where account = $1 and chain_id_num = $2', [account, a.agentId, cap(a.perPayment), cap(a.daily), cap(a.monthly), a.approvedPayeesOnly, a.models]);
+      await q('update agents set per_payment = $3, daily = $4, monthly = $5, approved_only = $6, models = $7::bigint > 0, models_daily = $7 where account = $1 and chain_id_num = $2', [account, a.agentId, cap(a.perPayment), cap(a.daily), cap(a.monthly), a.approvedPayeesOnly, cap(a.modelsDaily)]);
       return;
     case 'PayeeChanged': {
       const ag = await agentRow(q, account, a.agentId);

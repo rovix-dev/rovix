@@ -23,12 +23,15 @@ it('starts new books for new contracts, and keeps the old ones', async () => {
   if (pg) { const { default: P } = await import('pg'), c = new P.Client({ connectionString: pg }); await c.connect(); await c.query('drop database if exists rovix_move'); await c.query('create database rovix_move'); await c.end(); const u = new URL(pg); u.pathname = '/rovix_move'; where = { DATABASE_URL: u.href }; }
   set(where); let q = (await db()).query;
   // As the live site has it: the first version's tables, one account, one agent and some history.
-  await q("insert into chain_state (key, value) values ($1, 5)", [`cursor:${RELEASE.replaced.toLowerCase()}`]); await q("insert into developers (id, wallet) values ('dev_1','0xabc')"); await (await db()).tx((t) => post(t, { type: 'deposit', moves: [[L.vault('0x1'), L.free('0x1'), 5n]] }));
-  await closeDb(); set({ ...where, NEXT_PUBLIC_ROVIX_PROTOCOL: RELEASE.replaced }); expect(env().protocol).toBe(RELEASE.current);
+  await q("insert into chain_state (key, value) values ($1, 5)", [`cursor:${RELEASE.replaced[0].toLowerCase()}`]); await q("insert into developers (id, wallet) values ('dev_1','0xabc')"); await (await db()).tx((t) => post(t, { type: 'deposit', moves: [[L.vault('0x1'), L.free('0x1'), 5n]] }));
+  await closeDb(); set({ ...where, NEXT_PUBLIC_ROVIX_PROTOCOL: RELEASE.replaced[0] }); expect(env().protocol).toBe(RELEASE.current);
   q = (await db()).query;
   expect(await q('select * from developers')).toHaveLength(0); expect(await balance(q, L.vault('0x1'))).toBe(0n); expect(Number((await q('select max(id) as n from migrations'))[0].n)).toBe(MIGRATIONS.length);
   expect(await q('select wallet from rovix_v1.developers')).toEqual([{ wallet: '0xabc' }]); expect((await q("select balance from rovix_v1.ledger_accounts where id = 'vault:0x1'"))[0].balance).toBe(5n);
   // The new books work like the old ones did, rules included.
   await (await db()).tx((t) => post(t, { type: 'deposit', moves: [[L.vault('0x2'), L.free('0x2'), 7n]] })); expect(await balance(q, L.free('0x2'))).toBe(7n); await expect(q('delete from ledger_entries')).rejects.toThrow(/append only/);
   await closeDb(); q = (await db()).query; expect(await balance(q, L.free('0x2'))).toBe(7n); // And it happens once.
+  // The second version's books go the same way, beside the first's.
+  await q('insert into chain_state (key, value) values ($1, 5)', [`cursor:${RELEASE.replaced[1].toLowerCase()}`]); await closeDb(); set({ ...where, NEXT_PUBLIC_ROVIX_PROTOCOL: RELEASE.replaced[1] }); q = (await db()).query;
+  expect(await balance(q, L.free('0x2'))).toBe(0n); expect((await q("select balance from rovix_v2.ledger_accounts where id = 'vault:0x2'"))[0].balance).toBe(7n); expect((await q("select balance from rovix_v1.ledger_accounts where id = 'vault:0x1'"))[0].balance).toBe(5n);
 }, 60_000);

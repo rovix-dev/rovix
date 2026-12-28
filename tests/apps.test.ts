@@ -36,7 +36,7 @@ beforeAll(async () => {
   resetEnv(); resetChain();
   const s = (await call('POST', '/auth/start', { address: owner.address })).body.message, f = await call('POST', '/auth/finish', { message: s, signature: await owner.signMessage({ message: s }) }); session = /rovix_session=([^;]+)/.exec(f.res.headers.get('set-cookie')!)![1];
   account = await openAccount(c, d, owner, usd(100));
-  await own('createAgent', [privateKeyToAccount(key).address, { perPayment: usd(5), daily: usd(20), monthly: usd(100), approvedPayeesOnly: false, models: false }, usd(50), []]);
+  await own('createAgent', [privateKeyToAccount(key).address, { perPayment: usd(5), daily: usd(20), monthly: usd(100), approvedPayeesOnly: false, modelsDaily: 0n }, usd(50), []]);
   id = (await call('GET', '/agents')).body.agents[0].id; await call('PATCH', `/agents/${id}`, { name: 'Scout', purpose: 'Finds papers' });
   agent = new Rovix({ account, agentId: 1, privateKey: key, apiUrl: origin, fetch: async (i, init) => handle(new Request(i as any, init)) });
 });

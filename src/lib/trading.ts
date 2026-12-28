@@ -67,11 +67,13 @@ export function decide(plan: Plan, market: string, closes: bigint[], b: Book, l:
   const p = closes.at(-1); if (!p || plan === 'agent') return null;
   const h = b.holdings.get(market), room = small(l.perTrade, l.daily > b.tradedToday ? l.daily - b.tradedToday : 0n), buy = (usd: bigint): Order | null => { const n = small(usd, room, b.cash); return n >= 1_000_000n ? { market, side: 'buy', usd: n } : null; };
   const sell = (): Order | null => { if (!h) return null; const all = worth(h.units, p); return { market, side: 'sell', units: all > (room * 98n) / 100n ? (h.units * room * 98n) / (all * 100n) : h.units }; };
-  if (plan === 'steady') return buy(b.start / 100n);
+  // A share of what the desk started with, and never under the smallest trade there is.
+  const part = (n: bigint) => (b.start / n > 1_000_000n ? b.start / n : 1_000_000n);
+  if (plan === 'steady') return buy(part(100n));
   if (closes.length < 20) return null;
   const last = closes.slice(-20);
-  if (plan === 'dips') { const high = last.reduce((a, x) => (x > a ? x : a)); if (h && worth(h.units, p) * 100n >= h.cost * 108n) return sell(); return p * 100n <= high * 92n ? buy(b.start / 10n) : null; }
-  const avg = last.reduce((a, x) => a + x, 0n) / 20n; return p > avg ? buy(b.start / 4n) : sell();
+  if (plan === 'dips') { const high = last.reduce((a, x) => (x > a ? x : a)); if (h && worth(h.units, p) * 100n >= h.cost * 108n) return sell(); return p * 100n <= high * 92n ? buy(part(10n)) : null; }
+  const avg = last.reduce((a, x) => a + x, 0n) / 20n; return p > avg ? buy(part(4n)) : sell();
 }
 
 export interface Backtest { days: number; from: string; to: string; end: bigint; returnBps: number; holdBps: number; worstBps: number; trades: number; refused: number; values: [day: string, value: string][] }

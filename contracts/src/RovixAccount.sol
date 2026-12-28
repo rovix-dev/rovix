@@ -16,7 +16,8 @@ import {IRovixProtocol, IRovixReserve, IRovixStocks, Payment} from "./Interfaces
 ///         - An agent can only sign payments that fit the limits on this contract.
 ///         - Rovix can submit what an agent signed and take a capped fee. Where the owner
 ///           lets an agent use AI models, Rovix can also charge for that use. The charge
-///           can only go to RovixRevenue and counts against the same limits.
+///           can only go to RovixRevenue, counts against the same limits, and has a daily
+///           limit of its own.
 ///
 /// @dev Deployed as a non-upgradeable minimal proxy, so the rules an owner signs
 ///      up to cannot be swapped out underneath them.
@@ -36,14 +37,14 @@ contract RovixAccount is ReentrancyGuardTransient {
         uint128 daily;
         uint128 monthly;
         bool approvedPayeesOnly;
-        bool models;
+        /// @dev The most Rovix may charge in a day for AI models. Zero means none at all.
+        uint96 modelsDaily;
     }
 
     struct Agent {
         address signer;
         Status status;
         bool approvedPayeesOnly;
-        bool models;
         uint32 day;
         uint32 month;
         uint128 perPayment;
@@ -52,6 +53,9 @@ contract RovixAccount is ReentrancyGuardTransient {
         uint128 spentToday;
         uint128 spentThisMonth;
         uint128 allocation;
+        uint96 modelsDaily;
+        uint96 modelsToday;
+        uint32 modelsDay;
     }
 
     /// @notice Hard ceiling on the payment fee. No role can raise it.
@@ -96,7 +100,7 @@ contract RovixAccount is ReentrancyGuardTransient {
     event AgentSignerChanged(uint256 indexed agentId, address indexed oldSigner, address indexed newSigner);
     event AgentStatusChanged(uint256 indexed agentId, Status status);
     event LimitsChanged(
-        uint256 indexed agentId, uint256 perPayment, uint256 daily, uint256 monthly, bool approvedPayeesOnly, bool models
+        uint256 indexed agentId, uint256 perPayment, uint256 daily, uint256 monthly, bool approvedPayeesOnly, uint256 modelsDaily
     );
     event PayeeChanged(uint256 indexed agentId, address indexed payee, bool approved);
     event AllocationChanged(uint256 indexed agentId, uint256 previous, uint256 current);
@@ -136,6 +140,7 @@ contract RovixAccount is ReentrancyGuardTransient {
     error UseWithdraw();
     error NotSettlement();
     error ModelsNotAllowed();
+    error OverModelsLimit();
     error OverStockBudget();
     error StockSoldShort();
     error SlippageTooHigh();
@@ -210,8 +215,8 @@ contract RovixAccount is ReentrancyGuardTransient {
     }
 
     /// @notice Charge an agent for the AI models it used. Only the settlement contract can
-    ///         call this, only for agents whose owner allows it, and the money can only go
-    ///         to RovixRevenue.
+    ///         call this, only for agents whose owner allows it and up to the daily limit
+    ///         they set for it, and the money can only go to RovixRevenue.
     function chargeModels(uint256 agentId, uint256 amount, uint256 nonce) external nonReentrant {
         if (msg.sender != protocol.settlement()) revert NotSettlement();
         if (frozen) revert AccountFrozen();
@@ -219,9 +224,14 @@ contract RovixAccount is ReentrancyGuardTransient {
         if (amount == 0) revert ZeroAmount();
         Agent storage a = _agents[agentId];
         if (a.status != Status.Active) revert AgentNotActive();
-        if (!a.models) revert ModelsNotAllowed();
+        if (a.modelsDaily == 0) revert ModelsNotAllowed();
         if (nonceUsed[agentId][nonce]) revert NonceAlreadyUsed();
         nonceUsed[agentId][nonce] = true;
+        uint32 day = uint32(block.timestamp / DAY);
+        uint256 used = (a.modelsDay == day ? a.modelsToday : 0) + amount;
+        if (used > a.modelsDaily) revert OverModelsLimit();
+        // Just checked against a uint96 limit.
+        (a.modelsDay, a.modelsToday) = (day, uint96(used));
         _count(a, amount);
         _takeAllocation(a, amount);
         usdc.safeTransfer(protocol.revenue(), amount);
@@ -517,8 +527,8 @@ contract RovixAccount is ReentrancyGuardTransient {
         a.daily = l.daily;
         a.monthly = l.monthly;
         a.approvedPayeesOnly = l.approvedPayeesOnly;
-        a.models = l.models;
-        emit LimitsChanged(agentId, l.perPayment, l.daily, l.monthly, l.approvedPayeesOnly, l.models);
+        a.modelsDaily = l.modelsDaily;
+        emit LimitsChanged(agentId, l.perPayment, l.daily, l.monthly, l.approvedPayeesOnly, l.modelsDaily);
     }
 
     function _setPayees(uint256 agentId, address[] calldata payees, bool approved) private {

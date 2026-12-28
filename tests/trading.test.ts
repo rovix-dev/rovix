@@ -15,6 +15,8 @@ const L = (o: Partial<DeskLimits> = {}): DeskLimits => ({ perTrade: usd(1000), d
 const closes = (prices: number[]) => prices.map((p, i) => ({ day: new Date(Date.parse('2026-08-01') + i * 86_400_000).toISOString().slice(0, 10), price: px(p) }));
 
 describe('the rules of a desk', () => {
+  it('a plan on a small desk buys the smallest amount there is, and never nothing', () => { const flat = Array.from({ length: 30 }, () => 100n * 10n ** 8n); for (const n of [5, 20, 99]) expect(decide('steady', 'ETH', flat, newBook(usd(n), Date.now()), L())).toMatchObject({ side: 'buy', usd: usd(1) }); expect(decide('steady', 'ETH', flat, newBook(usd(500), Date.now()), L())).toMatchObject({ usd: usd(5) }); });
+
   it('buys and sells at the pool price with its fee, and keeps count to the cent', () => {
     const b = newBook(usd(10_000), T), r = trade(b, L(), { market: 'ETH', side: 'buy', usd: usd(1000) }, q(2000, 2000, 3000), usd(10_000)); expect(r).toMatchObject({ ok: true, fill: { price: px(2006), usd: usd(1000) } });
     expect(b.cash).toBe(usd(9000)); expect(equity(b, () => px(2000))).toBeLessThan(usd(10_000)); expect(equity(b, () => px(2000))).toBeGreaterThan(usd(9996.9));
@@ -48,7 +50,7 @@ describe('practice desks', () => {
   beforeAll(async () => {
     c = await startChain(); d = await deployProtocol(c); Object.assign(process.env, { NEXT_PUBLIC_ROVIX_CHAIN: '31337', NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'memory:' }); resetEnv(); resetChain(); prices({ ETH: wavy(2000), NVDAc: wavy(150) });
     const s = (await call('POST', '/auth/start', { address: owner.address })).body.message, f = await call('POST', '/auth/finish', { message: s, signature: await owner.signMessage({ message: s }) }); session = /rovix_session=([^;]+)/.exec(f.res.headers.get('set-cookie')!)![1];
-    account = await openAccount(c, d, owner, usd(20)); for (const k of [key, generatePrivateKey()]) await call('POST', '/account/sync', { txHash: (await c.write(owner, account, A, 'createAgent', [privateKeyToAccount(k).address, { perPayment: usd(5), daily: usd(5), monthly: usd(5), approvedPayeesOnly: false, models: false }, 0n, []])).transactionHash });
+    account = await openAccount(c, d, owner, usd(20)); for (const k of [key, generatePrivateKey()]) await call('POST', '/account/sync', { txHash: (await c.write(owner, account, A, 'createAgent', [privateKeyToAccount(k).address, { perPayment: usd(5), daily: usd(5), monthly: usd(5), approvedPayeesOnly: false, modelsDaily: 0n }, 0n, []])).transactionHash });
     id = (await call('GET', '/agents')).body.agents[0].id; agent = new Rovix({ account, agentId: 1, privateKey: key, apiUrl: origin, fetch: async (i, init) => handle(new Request(i as any, init)) });
   });
   afterAll(async () => { await closeDb(); c?.stop(); delete process.env.ROVIX_LOCAL_PRICES; });

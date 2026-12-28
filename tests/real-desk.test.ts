@@ -24,7 +24,7 @@ beforeAll(async () => {
   Object.assign(process.env, { NEXT_PUBLIC_ROVIX_CHAIN: '31337', NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'memory:', ROVIX_LOCAL_TRADE: home }); resetEnv(); resetChain(); forgetDesks();
   await prices(150); await c.write(d.admin, d.stock, TestStock.abi, 'mint', [d.pool, 10n ** 14n]); await c.write(d.admin, d.usdc, TestUSDC.abi, 'mint', [owner.address, usd(20_000)]); await c.write(owner, d.usdc, TestUSDC.abi, 'approve', [home, maxUint256]);
   const s = (await call('POST', '/auth/start', { address: owner.address })).body.message, f = await call('POST', '/auth/finish', { message: s, signature: await owner.signMessage({ message: s }) }); session = /rovix_session=([^;]+)/.exec(f.res.headers.get('set-cookie')!)![1]; account = await openAccount(c, d, owner, usd(20));
-  for (let i = 0; i < 4; i++) { const k = generatePrivateKey(); keys.push(k); await call('POST', '/account/sync', { txHash: (await c.write(owner, account, A, 'createAgent', [privateKeyToAccount(k).address, { perPayment: usd(5), daily: usd(5), monthly: usd(5), approvedPayeesOnly: false, models: false }, 0n, []])).transactionHash }); agents.push(new Rovix({ account, agentId: i + 1, privateKey: k, apiUrl: origin, fetch: async (u, init) => handle(new Request(u as any, init)) })); }
+  for (let i = 0; i < 4; i++) { const k = generatePrivateKey(); keys.push(k); await call('POST', '/account/sync', { txHash: (await c.write(owner, account, A, 'createAgent', [privateKeyToAccount(k).address, { perPayment: usd(5), daily: usd(5), monthly: usd(5), approvedPayeesOnly: false, modelsDaily: 0n }, 0n, []])).transactionHash }); agents.push(new Rovix({ account, agentId: i + 1, privateKey: k, apiUrl: origin, fetch: async (u, init) => handle(new Request(u as any, init)) })); }
   ids = (await call('GET', '/agents')).body.agents.map((a: any) => a.id);
 });
 afterAll(async () => { await closeDb(); c?.stop(); for (const k of ['ROVIX_LOCAL_TRADE', 'ROVIX_LOCAL_PRICES']) delete process.env[k]; });
@@ -90,6 +90,6 @@ describe('a desk with real money', () => {
   });
 
   it('gives everything back when the owner closes it', async () => {
-    const v = await see(), had = await bal(owner.address); await prices(130); await own(desk.address, 'sellAllAndWithdraw', [owner.address]); expect((await bal(owner.address)) - had >= BigInt(v.cash)).toBe(true); expect(await bal(desk.address)).toBe(0n); expect((await call('PATCH', `/trade/desks/${desk.id}`, { close: true })).status).toBe(200); expect((await call('GET', '/trade')).body.desks.some((x: any) => x.id === desk.id)).toBe(false);
+    const v = await see(), had = await bal(owner.address); await prices(130); await own(desk.address, 'sellAllAndWithdraw', [owner.address, v.holdings.reduce((n: bigint, h: any) => n + BigInt(h.least), 0n) * 0n]); expect((await bal(owner.address)) - had >= BigInt(v.cash)).toBe(true); expect(await bal(desk.address)).toBe(0n); expect((await call('PATCH', `/trade/desks/${desk.id}`, { close: true })).status).toBe(200); expect((await call('GET', '/trade')).body.desks.some((x: any) => x.id === desk.id)).toBe(false);
   });
 });

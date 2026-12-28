@@ -4,13 +4,19 @@ import { closeLost } from './models';
 import { chargeModels, collectCredits, sealReceipts, sendEarnings, sendStatements, sendTrades, settlePending } from './payments';
 import { reconcileAccount, reconcileReserve } from './reconcile';
 import { sync } from './sync';
+import { raise, settle, tell } from './watch';
 import { fillHistory, recordValues, runPlans } from './trading';
 
 /** Everything that has to happen even when nobody is looking. Each step stands alone. */
 export async function runJobs() {
   const out: Record<string, unknown> = {};
-  const step = async (name: string, fn: () => Promise<unknown>) => { try { out[name] = await fn(); } catch (e) { out[name] = 'failed'; console.error(`job ${name}:`, e); } };
-  await step('sync', async () => { const r = await sync(60); return { behind: r.behind.toString() }; });
+  const step = async (name: string, fn: () => Promise<unknown>) => {
+    try { out[name] = await fn(); await settle((await db()).query, `job:${name}`); } catch (e) {
+      out[name] = 'failed'; console.error(`job ${name}:`, e);
+      await db().then((d) => raise(d.query, `job:${name}`, `It is the one called ${name}.`)).catch(() => {});
+    }
+  };
+  await step('sync', async () => { const r = await sync(60), d = await db(); if (r.behind > 3000n) await raise(d.query, 'behind'); else await settle(d.query, 'behind'); return { behind: r.behind.toString() }; });
   await step('settle', async () => { await settlePending(); return 'done'; });
   await step('collect', () => collectCredits());
   await step('models', async () => { await closeLost(); return chargeModels(); });
@@ -27,6 +33,7 @@ export async function runJobs() {
     for (const r of rows) if ((await reconcileAccount(r.address))?.ok === false) bad++;
     return { checked: rows.length, mismatched: bad };
   });
+  await step('alerts', () => tell());
   await step('cleanup', async () => {
     const d = await db();
     await d.query("delete from rate_limits where window_start < extract(epoch from now()) - 86400");

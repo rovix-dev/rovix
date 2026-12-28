@@ -66,14 +66,17 @@ async function migrate(d: Db) {
 async function setAside(d: Db) {
   const { protocol } = env();
   if (protocol?.toLowerCase() !== RELEASE.current.toLowerCase()) return;
-  const old = `cursor:${RELEASE.replaced.toLowerCase()}`, seen = async (q: Query) => (await q('select 1 from chain_state where key = $1', [old])).length > 0;
+  for (const [i, was] of RELEASE.replaced.entries()) await putAway(d, was, `rovix_v${i + 1}`);
+}
+async function putAway(d: Db, was: string, to: string) {
+  const old = `cursor:${was.toLowerCase()}`, seen = async (q: Query) => (await q('select 1 from chain_state where key = $1', [old])).length > 0;
   if (!(await seen(d.query).catch(() => false))) return;
   await d.tx(async (q) => {
     await q('lock table migrations in access exclusive mode');
     if (!(await seen(q))) return;
-    await q('create schema if not exists rovix_v1');
-    for (const { t } of await q("select tablename as t from pg_tables where schemaname = current_schema()")) await q(`alter table "${t}" set schema rovix_v1`);
-    for (const { f } of await q("select p.oid::regprocedure::text as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = current_schema() and p.proname like 'ledger\\_%'")) await q(`alter function ${f} set schema rovix_v1`);
+    await q(`create schema if not exists ${to}`);
+    for (const { t } of await q("select tablename as t from pg_tables where schemaname = current_schema()")) await q(`alter table "${t}" set schema ${to}`);
+    for (const { f } of await q("select p.oid::regprocedure::text as f from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = current_schema() and p.proname like 'ledger\\_%'")) await q(`alter function ${f} set schema ${to}`);
   }).catch(async (e) => { if (await seen(d.query).catch(() => false)) throw e; }); // Another request got there first.
 }
 
@@ -108,5 +111,7 @@ export async function withLease<T>(name: string, seconds: number, fn: () => Prom
     `insert into leases (name, holder, until) values ($1, $2, now() + make_interval(secs => $3))
      on conflict (name) do update set holder = excluded.holder, until = excluded.until where leases.until < now() returning holder`, [name, holder, seconds]);
   if (!got.length) return undefined;
-  try { return await fn(); } finally { await d.query('delete from leases where name = $1 and holder = $2', [name, holder]); }
+  // Kept for as long as the work goes on, so nobody else starts the same thing halfway through.
+  const beat = setInterval(() => void d.query('update leases set until = now() + make_interval(secs => $3) where name = $1 and holder = $2', [name, holder, seconds]).catch(() => {}), (seconds * 1000) / 4); (beat as any).unref?.();
+  try { return await fn(); } finally { clearInterval(beat); await d.query('delete from leases where name = $1 and holder = $2', [name, holder]); }
 }

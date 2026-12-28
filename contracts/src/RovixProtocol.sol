@@ -15,12 +15,17 @@ import {RovixStocks} from "./RovixStocks.sol";
 /// @notice Opens accounts and points at the other contracts. One address to configure.
 ///
 ///         What the admin can do: name settlement operators, set the fee up to 1.5%,
-///         pause payments, and manage collected fees in RovixRevenue.
+///         pause payments, and manage collected fees in RovixRevenue. A new operator only
+///         starts after two days in the open, because an operator can charge agents for AI
+///         use, up to the daily limit each owner sets. Removing one works at once.
 ///         What the admin cannot do: move, freeze or withdraw anyone's funds, change
 ///         an agent's limits, raise the fee above 1.5%, or block a withdrawal.
 contract RovixProtocol is Ownable2Step, IRovixProtocol {
     uint16 public constant MAX_FEE_BPS = 150;
-    uint256 public constant version = 2;
+    uint256 public constant version = 3;
+    /// @notice How long a new operator is announced before it can start, and how long it then has to.
+    uint256 public constant OPERATOR_DELAY = 2 days;
+    uint256 public constant OPERATOR_WINDOW = 14 days;
 
     address public immutable usdc;
     address public immutable accountImplementation;
@@ -33,15 +38,19 @@ contract RovixProtocol is Ownable2Step, IRovixProtocol {
     uint16 public standardFeeBps = MAX_FEE_BPS;
     bool public paused;
 
+    /// @notice When an announced operator may start. Zero if it is not waiting.
+    mapping(address operator => uint256) public operatorReadyAt;
     mapping(address => bool) public isAccount;
     mapping(address owner => address[]) private _opened;
 
     event AccountCreated(address indexed owner, address indexed account);
     event StandardFeeSet(uint16 bps);
     event PausedSet(bool paused);
+    event OperatorAnnounced(address indexed operator, uint256 readyAt);
 
     error ZeroAddress();
     error FeeTooHigh();
+    error NotReady();
 
     constructor(address usdc_, address admin, address operator, Stock[] memory list) Ownable(admin) {
         if (usdc_.code.length == 0) revert ZeroAddress();
@@ -76,9 +85,24 @@ contract RovixProtocol is Ownable2Step, IRovixProtocol {
         return Clones.predictDeterministicAddress(accountImplementation, _salt(owner_, _opened[owner_].length));
     }
 
-    function setOperator(address operator, bool allowed) external onlyOwner {
+    /// @notice Announce an operator. Anyone watching has two days to react before it can start.
+    function announceOperator(address operator) external onlyOwner {
         if (operator == address(0)) revert ZeroAddress();
-        RovixSettlement(settlement).setOperator(operator, allowed);
+        operatorReadyAt[operator] = block.timestamp + OPERATOR_DELAY;
+        emit OperatorAnnounced(operator, block.timestamp + OPERATOR_DELAY);
+    }
+
+    function startOperator(address operator) external onlyOwner {
+        uint256 at = operatorReadyAt[operator];
+        if (at == 0 || block.timestamp < at || block.timestamp > at + OPERATOR_WINDOW) revert NotReady();
+        delete operatorReadyAt[operator];
+        RovixSettlement(settlement).setOperator(operator, true);
+    }
+
+    /// @notice Stop an operator, or withdraw an announcement. At once.
+    function removeOperator(address operator) external onlyOwner {
+        delete operatorReadyAt[operator];
+        RovixSettlement(settlement).setOperator(operator, false);
     }
 
     function setStandardFee(uint16 bps) external onlyOwner {

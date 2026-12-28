@@ -215,4 +215,15 @@ export const MIGRATIONS: string[] = [
   -- A seller is paid at an address that is provably theirs: the wallet they sign in with, or their own account.
   update providers p set payout = d.wallet from developers d where d.id = p.developer_id and p.payout <> d.wallet and not exists (select 1 from accounts a where a.address = p.payout and a.developer_id = d.id);
   `,
+  /* 8 */ `
+  -- An agent's own daily limit for AI, kept by its contract too.
+  alter table agents add column models_daily bigint not null default 0;
+  -- Whether a payment's signature has ever been sent to Base, where anyone could use it until its deadline.
+  alter table payments add column sent boolean not null default false;
+  -- Where the owner was when they last opened the site: stocks are not offered everywhere.
+  alter table developers add column stocks boolean not null default true;
+  -- Things that need a person, and the ones someone has been told about.
+  create table problems (code text primary key, detail text not null default '', since timestamptz not null default now(), seen_at timestamptz not null default now(), times int not null default 1);
+  create table told (code text primary key, at timestamptz not null default now());
+  `,
 ];

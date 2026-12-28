@@ -6,7 +6,7 @@ import { parseUsd } from '@/lib/money';
 import { linkCode } from '../../packages/sdk/src/protocol';
 import { keep, same, type Fresh } from './connect-agent';
 import { LEAST, SendHere, useFunds } from './funds';
-import { LimitFields, START, limitError, parsePayees, type LimitForm } from './limits';
+import { LimitFields, START, limitError, onChain, parsePayees, type LimitForm } from './limits';
 import { call, useAction, useRovix, type Agent } from './state';
 import { Busy, Dialog, Field, Fold, Money, usd } from './ui';
 
@@ -24,7 +24,7 @@ export function NewAgent({ asked, onClose }: { asked?: { address: Address; name:
     // The setup opens from the Agents page once the agent exists, even if this form is gone by then.
     if (await run('go', async () => {
       if (!has) keep(fresh);
-      await pay(amount!, { functionName: 'createAgent', args: [fresh.signer, { perPayment: parseUsd(f.per)!, daily: parseUsd(f.day)!, monthly: parseUsd(f.month)!, approvedPayeesOnly: f.only, models: f.models }, amount!, f.only ? parsePayees(f.payees).ok : []] }, asked ? 'connect it' : 'create it');
+      await pay(amount!, { functionName: 'createAgent', args: [fresh.signer, onChain(f), amount!, f.only ? parsePayees(f.payees).ok : []] }, asked ? 'connect it' : 'create it');
       if (has) { await settle(fresh); await refresh(); }
     }, asked ? `${name.trim()} is connected` : `${name.trim()} is added`)) onClose();
   };

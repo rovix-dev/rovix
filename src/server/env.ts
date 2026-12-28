@@ -40,7 +40,7 @@ const addr = (name: string): Address | null => {
   return v;
 };
 
-const current = (chain: number, a: Address | null) => (a && chain === RELEASE.chain && a.toLowerCase() === RELEASE.replaced.toLowerCase() ? RELEASE.current : a);
+const current = (chain: number, a: Address | null) => (a && chain === RELEASE.chain && RELEASE.replaced.some((x) => x.toLowerCase() === a.toLowerCase()) ? RELEASE.current : a);
 
 function provider(): Env['models'] {
   const key = process.env.ROVIX_MODELS_KEY?.trim(), url = (process.env.ROVIX_MODELS_URL?.trim() || FEATHERLESS).replace(/\/+$/, '');

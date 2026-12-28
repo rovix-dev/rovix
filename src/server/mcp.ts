@@ -17,7 +17,7 @@ const none = { type: 'object', properties: {}, additionalProperties: false };
 const TOOLS = [
   { name: 'wallet_dashboard', title: 'Wallet dashboard', description: "The owner's Rovix account: money in it, each agent's money, limits and spending today, and the latest activity. Start here.", inputSchema: none, annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'activity', title: 'Recent activity', description: 'Payments and AI calls, newest first. Narrow it to one agent by name.', inputSchema: { type: 'object', properties: { agent: { type: 'string', description: "The agent's name" }, limit: { type: 'integer', minimum: 1, maximum: 50, default: 20 } }, additionalProperties: false }, annotations: { readOnlyHint: true, openWorldHint: false } },
-  { name: 'pause_agent', title: 'Pause an agent', description: 'Stop one agent from spending, right away. Only the owner can let it spend again, in the Rovix console.', inputSchema: { type: 'object', properties: { agent: { type: 'string', description: "The agent's name" } }, required: ['agent'], additionalProperties: false }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
+  { name: 'pause_agent', title: 'Pause an agent', description: 'Make Rovix refuse everything one agent asks for, right away. Only the owner can let it spend again, in the Rovix console.', inputSchema: { type: 'object', properties: { agent: { type: 'string', description: "The agent's name" } }, required: ['agent'], additionalProperties: false }, annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
 ];
 const cents = (v: bigint | string) => formatUsd((BigInt(v) / 10_000n) * 10_000n), NAMES: Record<string, string> = { active: 'active', held: 'paused', suspended: 'locked', disabled: 'closed' };
 
@@ -41,7 +41,7 @@ async function run(dev: Row, name: string, a: any): Promise<{ text: string; data
   if (name === 'pause_agent') {
     const g = find(a?.agent); if (g.status === 'suspended') return { text: `${g.name} is already locked.` };
     await d.query('update agents set held = true where id = $1', [g.id]); await audit(d.query, dev.id, 'connected app', 'agent_held', { agent: g.id });
-    return { text: `${g.name} is paused and cannot spend. Resume it in the Rovix console.` };
+    return { text: `${g.name} is paused, and Rovix refuses everything it asks for. Resume it in the Rovix console. If its key may have been stolen, lock it there too: that is the step Base itself enforces.` };
   }
   throw new ApiError(400, 'unknown_tool', 'There is no tool with that name.');
 }

@@ -29,7 +29,7 @@ const signIn = async (who: typeof owner) => {
 const own = async (fn: string, args: unknown[]) => { const r = await c.write(owner, account, A, fn, args); const s = await call('POST', '/account/sync', { session, body: { txHash: r.transactionHash } }); expect(s.status).toBe(200); return s.body; };
 const usdc = (a: Address) => c.read<bigint>(d.usdc, TestUSDC.abi, 'balanceOf', [a]);
 const overview = async () => (await call('GET', '/account', { session })).body;
-const limits = (a: number, b: number, m: number, only = false, models = false) => ({ perPayment: usd(a), daily: usd(b), monthly: usd(m), approvedPayeesOnly: only, models });
+const limits = (a: number, b: number, m: number, only = false, models = false) => ({ perPayment: usd(a), daily: usd(b), monthly: usd(m), approvedPayeesOnly: only, modelsDaily: models ? usd(b) : 0n });
 const reconciled = async () => { await (await db()).query('delete from rate_limits'); const r = await call('POST', '/account/sync', { session, body: {} }); await (await db()).query('update accounts set reconciled_at = null'); const s = await call('POST', '/account/sync', { session, body: {} }); void r; return s.body.reconciled; };
 const code = async (p: Promise<unknown>) => { try { await p; return 'ok'; } catch (e: any) { return e.code ?? e.message; } };
 
@@ -355,7 +355,7 @@ describe('an agent that makes its own key', () => {
     const signer = new URL(first.detail.link).searchParams.get('connect') as Address; expect(first.message).toContain(linkCode(signer));
     expect((await connect(opts).catch((e) => e)).detail.link).toBe(first.detail.link); // the same key, not a new one each time
     expect(statSync(file).mode & 0o777).toBe(0o600);
-    await c.write(owner, account, A, 'createAgent', [signer, { perPayment: usd(1), daily: usd(2), monthly: usd(3), approvedPayeesOnly: false, models: false }, 0n, []]); await (await db()).query('delete from rate_limits'); await call('POST', '/account/sync', { session, body: {} });
+    await c.write(owner, account, A, 'createAgent', [signer, { perPayment: usd(1), daily: usd(2), monthly: usd(3), approvedPayeesOnly: false, modelsDaily: 0n }, 0n, []]); await (await db()).query('delete from rate_limits'); await call('POST', '/account/sync', { session, body: {} });
     const linked = await connect(opts); expect(linked.account.toLowerCase()).toBe(account.toLowerCase()); expect((await linked.status()).limits.perPayment).toBe(usd(1).toString());
     expect(JSON.parse(readFileSync(file, 'utf8')).agentId).toBe(linked.agentId);
     const raw = (headers: Record<string, string>) => handle(new Request(`${origin}/api/v1/agent/link`, { headers }));

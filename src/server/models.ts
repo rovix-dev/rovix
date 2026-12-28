@@ -11,6 +11,7 @@ import { earnedFor, earningsLeft } from './earn';
 import { chargeModels, policyState, sendEarnings } from './payments';
 import { issueCallReceipt } from './receipts';
 import { audit, rateLimit, sha256 } from './auth';
+import { raise, settle as solved } from './watch';
 
 /**
  * One key for over 200 open models, paid from the same balance and inside the same limits as every
@@ -95,12 +96,14 @@ async function feeFor(q: Query, account: string) {
  * between. So what an account may owe at once starts small and grows with what it has paid, and
  * money that was taken back counts four times. Past that, the charge comes before the next call.
  */
-const MOST_TRUST = 25_000_000n, NEW_ACCOUNTS_MAY_OWE = 3_000_000n, AT_ONCE = 8;
+const MOST_TRUST = 25_000_000n, NEW_ACCOUNTS_MAY_OWE = 3_000_000n, AT_ONCE = 8, CROWDED = 16, AT_ONCE_WHEN_CROWDED = 2, CAREFUL = 20_000n;
 const PAID = "(x.settled_tx is not null or exists (select 1 from payments p where p.id = x.charge_id and p.status = 'settled'))";
+/** Many new accounts that owe and have never paid look the same as one person making them to use a little each. Then all new ones start at two cents and earn the rest as they pay, which takes seconds. */
+async function manyUnpaid(q: Query) { const [n] = await q(`select coalesce(sum(greatest(x.held, x.price)), 0)::text as owed from ai_calls x where x.created_at > now() - interval '1 day' and x.status <> 'failed' and not ${PAID} and not exists (select 1 from ai_calls y join payments p on p.id = y.charge_id where y.account = x.account and p.status = 'settled')`); return BigInt(n.owed) > NEW_ACCOUNTS_MAY_OWE; }
 async function standing(q: Query, account: string) {
   const [r] = await q(`select count(*) filter (where x.status = 'open' and x.created_at > now() - interval '6 minutes')::int as open, coalesce(sum(x.price) filter (where x.status = 'done' and ${PAID}), 0)::text as paid,
     coalesce(sum(case x.status when 'open' then x.held when 'written_off' then x.price * 4 else x.price end) filter (where not ${PAID}), 0)::text as owed, coalesce(sum(x.price) filter (where x.status = 'done' and not ${PAID}), 0)::text as due from ai_calls x where x.account = $1`, [account]);
-  const paid = BigInt(r.paid), start = env().models!.trust, trust = start + paid / 8n; return { open: r.open as number, paid, owed: BigInt(r.owed), due: BigInt(r.due), trust: trust < MOST_TRUST ? trust : start > MOST_TRUST ? start : MOST_TRUST };
+  const paid = BigInt(r.paid), start = env().models!.trust, normal = start + paid / 8n, trust = paid < 1_000_000n && (await manyUnpaid(q)) && CAREFUL + paid < normal ? CAREFUL + paid : normal; return { open: r.open as number, paid, owed: BigInt(r.owed), due: BigInt(r.due), trust: trust < MOST_TRUST ? trust : start > MOST_TRUST ? start : MOST_TRUST };
 }
 const chargeNow = async (account: string) => { await chargeModels(false, account); await sendEarnings(false, account); };
 /** After a call: anything near the most this account may owe is charged at once, so the next call does not have to wait for it. */
@@ -124,7 +127,7 @@ async function open(agentId: string, asked: string, body: any, busy: string[] = 
     const least = (...v: bigint[]) => v.reduce((x, y) => (x < y ? x : y)), left = (x: bigint, y: bigint) => (x > y ? x - y : 0n);
     const wanted = (body.max_completion_tokens ?? body.max_tokens ?? 0) as number, cost = (out: number) => charge(costOf(model, ask.inputTokens, out), bps);
     const size = (money: bigint) => {
-      const room = least(money, credit, state.perPayment, left(state.daily, state.spentToday), left(state.monthly, state.spentThisMonth));
+      const room = least(money, credit, left(agent.models_daily, state.aiToday), state.perPayment, left(state.daily, state.spentToday), left(state.monthly, state.spentThisMonth));
       let max = Math.min(wanted || 16_384, model.maxOutput, Math.max(1, model.context - ask.inputTokens)), cut = false;
       // Long answers are cut to what the agent can still afford, rather than refused.
       if (cost(max) > room && model.output > 0) { const spare = Number(room) / 1e6 / (1 + bps / 10_000) - ask.inputTokens * model.input; max = Math.floor(spare / model.output); cut = true; }
@@ -137,10 +140,11 @@ async function open(agentId: string, asked: string, body: any, busy: string[] = 
     const { max, amount } = useLent ? lent! : own;
     const decision = evaluate({ ...state, ...(useLent ? { allocated: spare, reserved: 0n } : {}), approvedPayeesOnly: false }, { category: 'models', amount, fee: 0n });
     if (!decision.ok) throw new ApiError(decision.check === 'funds' ? 402 : 403, decision.code, decision.message, { check: decision.check });
-    if (s.open >= AT_ONCE) throw new ApiError(429, 'too_many_at_once', `Up to ${AT_ONCE} AI calls can run at once for one account. Wait for one to finish.`);
+    if (state.aiToday + amount > agent.models_daily) throw new ApiError(403, 'over_ai_budget', 'This would go over what the owner lets this agent spend on AI in a day.', { check: 'daily' });
+    // The service gives us so many places at once. When they are nearly gone, everyone gets fewer, so nobody gets none.
+    const [{ n: everywhere }] = await q("select count(*)::int as n from ai_calls where status = 'open' and created_at > now() - interval '6 minutes'"), places = everywhere >= CROWDED ? AT_ONCE_WHEN_CROWDED : AT_ONCE;
+    if (s.open >= places) throw new ApiError(429, 'too_many_at_once', places < AT_ONCE ? `It is busy right now, so ${places} AI calls can run at once for one account. Wait for one to finish.` : `Up to ${AT_ONCE} AI calls can run at once for one account. Wait for one to finish.`);
     if (amount > credit) throw new ApiError(402, 'charge_first', 'The AI this account has already used has to be charged first, and that did not go through. Check that its agents still have money set aside, then try again.');
-    // Nobody new is told apart from many new accounts made to use a little each and never pay.
-    if (!s.paid) { const [n] = await q(`select coalesce(sum(greatest(x.held, x.price)), 0)::text as owed from ai_calls x where x.created_at > now() - interval '1 day' and x.status <> 'failed' and not ${PAID} and not exists (select 1 from ai_calls y join payments p on p.id = y.charge_id where y.account = x.account and p.status = 'settled')`); if (BigInt(n.owed) + amount > (NEW_ACCOUNTS_MAY_OWE > s.trust ? NEW_ACCOUNTS_MAY_OWE : s.trust)) throw new ApiError(503, 'busy_with_new_accounts', 'A lot of new accounts are starting right now. Try again in a while.'); }
     const id = newId('cal');
     await q('insert into ai_calls (id, account, agent_id, asked, model, held, source) values ($1,$2,$3,$4,$5,$6,$7)', [id, agent.account, agent.id, asked, model.id, amount, useLent ? 'earnings' : 'agent']);
     if (!useLent) await post(q, { type: 'ai_hold', account: agent.account, agentId: agent.id, paymentId: id, moves: [[L.agent(agent.id), L.held(agent.id), amount]] });
@@ -156,7 +160,7 @@ export async function finish(id: string, usage: { input: number; output: number;
     const lent = c.source === 'earnings', stillHeld = lent ? c.held : await balance(q, L.held(c.agent_id)), hold = c.held < stillHeld ? c.held : stillHeld, full = usage ? charge(usage.usd, usage.bps) : 0n;
     // What was held is a guess. If it was low, the rest comes from what the agent still has, and never from beyond its limits.
     let spare = 0n;
-    if (!lent && full > hold) { const s = await policyState(q, agent, 'account', ''); spare = [s.allocated, s.perPayment - hold, s.daily - s.spentToday, s.monthly - s.spentThisMonth].reduce((x, y) => (x < y ? x : y)); if (spare < 0n) spare = 0n; }
+    if (!lent && full > hold) { const s = await policyState(q, agent, 'account', ''); spare = [s.allocated, s.perPayment - hold, agent.models_daily - s.aiToday, s.daily - s.spentToday, s.monthly - s.spentThisMonth].reduce((x, y) => (x < y ? x : y)); if (spare < 0n) spare = 0n; }
     const price = full < hold + spare ? full : hold + spare, fromHold = price < hold ? price : hold;
     await q('update ai_calls set status = $2, input_tokens = $3, output_tokens = $4, price = $5, fee = $6, held = 0, finished_at = now() where id = $1', [id, usage ? 'done' : 'failed', usage?.input ?? 0, usage?.output ?? 0, price, usage && price > micro(usage.usd) ? price - micro(usage.usd) : 0n]);
     if (!lent) await post(q, { type: 'ai_usage', account: c.account, agentId: c.agent_id, paymentId: id, memo: c.model, moves: [[L.held(c.agent_id), L.ai(c.agent_id), fromHold], [L.agent(c.agent_id), L.ai(c.agent_id), price - fromHold], [L.held(c.agent_id), L.agent(c.agent_id), hold - fromHold]] });
@@ -171,6 +175,8 @@ const LONGEST = 285_000;
 /** Streams that are still to be settled, so the host can be asked to wait for them. */
 export const unsettled = new WeakMap<Response, Promise<void>>();
 
+/** Whether the service last refused our key or our credit there. Starts as true, so a fresh server clears an old note. */
+let troubled = true;
 const counted = (o: Open, u: any, streamed: number) => {
   const input = Number(u?.prompt_tokens) || (u ? 0 : o.inputTokens), output = Number(u?.completion_tokens) || (u ? 0 : Math.ceil(streamed)), told = Number(u?.cost);
   return { input, output, usd: Number.isFinite(told) && told > 0 ? told : costOf(o.model, input, output), bps: o.bps };
@@ -199,9 +205,10 @@ export async function chat(agent: Row, body: any): Promise<Response> {
       answer = await fetch(`${m.url}/chat/completions`, { method: 'POST', signal: stop.signal, headers: { authorization: `Bearer ${m.key}`, 'content-type': 'application/json' },
         body: JSON.stringify({ ...rest, model: o.model.id, max_tokens: o.maxTokens, user: sha256(agent.id).slice(0, 32), ...(body.stream ? { stream_options: { include_usage: true } } : {}), ...(m.url === FEATHERLESS ? {} : { usage: { include: true } }) }) });
     } catch (e) { console.error('model service:', (e as Error).message); }
-    if (answer?.ok && answer.body) { up = answer; break; }
+    if (answer?.ok && answer.body) { up = answer; if (troubled) { troubled = false; await solved((await db()).query, 'ai_key').catch(() => {}); } break; }
     await finish(o.id, null); if (stop.signal.aborted) throw new ApiError(504, 'took_too_long', 'The model took too long. You were not charged. Ask for a shorter answer, or stream it.');
     const status = answer?.status ?? 502, said = await answer?.json().catch(() => null), full = status === 429 || status === 503, theirs = status >= 500 || [401, 402, 403].includes(status);
+    if ([401, 402, 403].includes(status)) { troubled = true; await raise((await db()).query, 'ai_key', `It answered ${status}.`); }
     if (theirs || full) console.error('model service answered', status, 'for', o.model.id, JSON.stringify(said)?.slice(0, 300));
     // Busy or down is about one model. rovix/auto was asked for any, so it takes the next one.
     if (asked === AUTO && (full || status >= 500) && busy.push(o.model.id) < 3 && Date.now() - began < 200_000) continue;

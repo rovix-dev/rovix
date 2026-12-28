@@ -1,10 +1,21 @@
 {
   "name": "@rovix/mcp",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "MCP server that lets an agent check its Rovix budget and pay for services within it.",
   "type": "module",
-  "bin": { "rovix-mcp": "./dist/index.js" },
-  "files": ["dist", "README.md"],
-  "engines": { "node": ">=20" },
-  "dependencies": { "@modelcontextprotocol/sdk": "^1.32.0", "viem": "^2.58.0", "zod": "^4.6.0" }
+  "bin": {
+    "rovix-mcp": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "viem": "^2.58.0",
+    "zod": "^4.6.0"
+  }
 }

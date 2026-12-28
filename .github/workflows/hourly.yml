@@ -1,6 +1,7 @@
 name: Hourly record
-# Looking at the public record is enough: the server then seals the receipts of the last hour,
-# if there are any. No secret is involved, and looking more often changes nothing.
+# Looking at the public record is enough: the server then does whatever is due, such as sealing
+# the receipts of the last hour. Then it is asked how it is. If anything needs a person this
+# fails, and GitHub writes to the owner of the repository. No secret is involved.
 on:
   schedule: [{ cron: '4 * * * *' }]
   workflow_dispatch:
@@ -10,3 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: curl --fail --silent --show-error --max-time 60 --retry 3 --retry-delay 10 https://www.rovix.sbs/api/v1/record
+      - run: |
+          sleep 45
+          curl --fail --silent --show-error --max-time 60 --retry 3 --retry-delay 10 https://www.rovix.sbs/api/v1/health > health.json
+          jq '{ok, problems, modelKey, models}' health.json
+          jq -e '.ok and (.problems | length == 0)' health.json > /dev/null || { echo "::error::Rovix needs a look: $(jq -r '.problems // ["it did not say why"] | join(", ")' health.json). Open www.rovix.sbs/app/admin with the admin wallet."; exit 1; }

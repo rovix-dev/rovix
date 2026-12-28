@@ -7,7 +7,7 @@ import { RovixAccountAbi } from '@contracts/abi';
 import { formatCents, formatUsd, parseUsd } from '@/lib/money';
 import type { Category } from '@/lib/policy';
 import { call, useAction, useRovix, type Agent } from './state';
-import { LimitFields, limitError, parsePayees, type LimitForm } from './limits';
+import { LimitFields, START, limitError, onChain, parsePayees, type LimitForm } from './limits';
 import { ConnectAgent, keep, type Fresh } from './connect-agent';
 import { GiveMoney } from './funds';
 import { MakePublic } from './identity';
@@ -17,7 +17,7 @@ import { StockBudget, stockWorth, useStocks } from './stocks';
 import { Addr, Busy, Copy, Dialog, Empty, Field, Fold, Gauge, Money, Tag, stateOf, usd } from './ui';
 
 const plain = (v: string) => formatUsd(v, { symbol: false }).replace(/,/g, '').replace(/\.00$/, '');
-const formOf = (a: Agent): LimitForm => ({ per: plain(a.limits.perPayment), day: plain(a.limits.daily), month: plain(a.limits.monthly), only: a.limits.approvedPayeesOnly, payees: a.payees.join('\n'), categories: a.categories as Category[] | null, models: a.limits.models });
+const formOf = (a: Agent): LimitForm => ({ per: plain(a.limits.perPayment), day: plain(a.limits.daily), month: plain(a.limits.monthly), only: a.limits.approvedPayeesOnly, payees: a.payees.join('\n'), categories: a.categories as Category[] | null, models: a.limits.models, ai: a.limits.models ? plain(a.limits.modelsDaily) : START.ai });
 
 export function AgentPage({ id }: { id: string }) {
   const { data, tx, refresh, health } = useRovix(), stocks = useStocks(), a = data!.agents.find((x) => x.id === id), { busy, error, run } = useAction();
@@ -31,7 +31,7 @@ export function AgentPage({ id }: { id: string }) {
   const dirty = JSON.stringify(f) !== JSON.stringify(start), bad = dirty ? limitError(f) || (f.categories?.length === 0 ? 'Choose at least one type of service, or allow all of them.' : '') : '';
   const save = () => run('Confirm in your wallet', async () => {
     const enc = (functionName: any, args: any) => encodeFunctionData({ abi: RovixAccountAbi, functionName, args }), calls: Hex[] = [];
-    if (f.per !== start.per || f.day !== start.day || f.month !== start.month || f.only !== start.only || f.models !== start.models) calls.push(enc('setLimits', [idn, { perPayment: parseUsd(f.per)!, daily: parseUsd(f.day)!, monthly: parseUsd(f.month)!, approvedPayeesOnly: f.only, models: f.models }]));
+    if (f.per !== start.per || f.day !== start.day || f.month !== start.month || f.only !== start.only || f.models !== start.models || f.ai !== start.ai) calls.push(enc('setLimits', [idn, onChain(f)]));
     const want = parsePayees(f.payees).ok, add = want.filter((x) => !a.payees.includes(x)), gone = a.payees.filter((x) => !want.includes(x));
     if (add.length) calls.push(enc('setPayees', [idn, add, true])); if (gone.length) calls.push(enc('setPayees', [idn, gone, false]));
     if (JSON.stringify(f.categories) !== JSON.stringify(start.categories)) await call('PATCH', `/agents/${a.id}`, { categories: f.categories });
@@ -104,7 +104,7 @@ function KeyDialog({ a, onClose }: { a: Agent; onClose(): void }) {
     const f: Fresh = { signer: getAddress(signer), key, name: a.name, purpose: a.purpose, categories: a.categories as Category[] | null }; if (!own) keep(f);
     if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'changeSigner', args: [BigInt(a.number), getAddress(signer)] }), 'The old setup no longer works')) { if (own) onClose(); else setFresh(f); }
   };
-  return <Dialog title={`New setup for ${a.name}`} onClose={onClose}><p>The old one stops working as soon as you confirm. Its money and limits stay the same.</p>{a.credits !== '0' && <p style={{ marginTop: 10 }}>Its {usd(a.credits)} in credits stay tied to the old setup. If that has leaked, take them back under Credits first.</p>}
+  return <Dialog title={`New setup for ${a.name}`} onClose={onClose}><p>The old one stops working as soon as you confirm, and so does its key for AI models. Its money and limits stay the same.</p>{a.credits !== '0' && <p style={{ marginTop: 10 }}>Its {usd(a.credits)} in credits stay tied to the old setup. If that has leaked, take them back under Credits first.</p>}
     <Fold title="My agent has its own key"><Field label="Its address" error={own && !isAddress(own, { strict: false }) ? 'That is not an address.' : undefined}>{(p) => <input {...p} className="m" spellCheck={false} value={own} onChange={(e) => setOwn(e.target.value.trim())} placeholder="0x..." />}</Field></Fold>
     {error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button type="button" className="btn blue" disabled={!!busy || !isAddress(signer, { strict: false })} onClick={() => void go()}><Busy on={busy} busy="Confirm in your wallet">Make a new setup</Busy></button></div></Dialog>;
 }

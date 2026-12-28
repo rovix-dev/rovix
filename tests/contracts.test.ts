@@ -15,7 +15,7 @@ beforeAll(async () => { c = await startChain(); d = await deployProtocol(c); sna
 afterAll(() => c?.stop());
 beforeEach(async () => { await c.test.revert({ id: snap }); snap = await c.test.snapshot(); });
 
-const limits = (perPayment = 50, daily = 100, monthly = 300, approvedPayeesOnly = false, models = false) => ({ perPayment: usd(perPayment), daily: usd(daily), monthly: usd(monthly), approvedPayeesOnly, models });
+const limits = (perPayment = 50, daily = 100, monthly = 300, approvedPayeesOnly = false, models = false) => ({ perPayment: usd(perPayment), daily: usd(daily), monthly: usd(monthly), approvedPayeesOnly, modelsDaily: models ? usd(daily) : 0n });
 const bal = (a: Address) => c.read<bigint>(d.usdc, TestUSDC.abi, 'balanceOf', [a]);
 const agentOf = (acct: Address, id: bigint) => c.read(acct, A, 'getAgent', [id]);
 const now = async () => (await c.pub.getBlock()).timestamp;
@@ -406,12 +406,26 @@ describe('charging for AI models', () => {
   it('only goes to Rovix revenue, only if the owner allows it, inside the same limits', async () => {
     const { acct } = await setup(limits(5, 8, 300), usd(100));
     expect(await outcome(charge(acct, usd(1)))).toBe('ModelsNotAllowed');
-    await c.write(owner, acct, A, 'setLimits', [1n, limits(5, 8, 300, true, true)]);
+    await c.write(owner, acct, A, 'setLimits', [1n, { ...limits(5, 8, 300, true), modelsDaily: usd(50) }]);
     expect(await outcome(charge(acct, usd(4), { nonce: 77n }))).toBe('charged'); expect(await bal(d.revenue)).toBe(usd(4)); expect((await agentOf(acct, 1n) as any).allocation).toBe(usd(96));
     expect(await outcome(charge(acct, usd(1), { nonce: 77n }))).toBe('NonceAlreadyUsed');
     expect(await outcome(charge(acct, usd(5.01)))).toBe('OverPerPaymentLimit'); expect(await outcome(charge(acct, usd(4.5)))).toBe('OverDailyLimit');
     await c.write(owner, acct, A, 'setAllocation', [1n, usd(1)]); expect(await outcome(charge(acct, usd(2)))).toBe('OverAllocation');
     await c.write(owner, acct, A, 'suspendAgent', [1n]); expect(await outcome(charge(acct, usd(0.5)))).toBe('AgentNotActive');
+  });
+
+  it('keeps to a daily limit of its own, whatever else the agent may spend', async () => {
+    const { acct } = await setup({ ...limits(50, 100, 300), modelsDaily: usd(3) }, usd(200)); expect(await outcome(charge(acct, usd(2)))).toBe('charged'); expect(await outcome(charge(acct, usd(1.01)))).toBe('OverModelsLimit'); expect(await outcome(charge(acct, usd(1)))).toBe('charged'); expect(await outcome(charge(acct, 1n))).toBe('OverModelsLimit');
+    await c.test.increaseTime({ seconds: 86_400 }); await c.test.mine({ blocks: 1 }); expect(await outcome(charge(acct, usd(3)))).toBe('charged'); expect(await agentOf(acct, 1n)).toMatchObject({ modelsToday: usd(3), spentToday: usd(3), spentThisMonth: usd(6) });
+  });
+
+  it('a new operator waits two days in the open, and removing one works at once', async () => {
+    const { acct } = await setup(limits(50, 100, 300, false, true), usd(200)), who = user(12), admin = (fn: string, args: unknown[], by: any = d.admin) => c.write(by, d.protocol, P, fn, args);
+    for (const by of [stranger, d.operator]) expect(await revertName(admin('announceOperator', [who.address], by))).toBe('OwnableUnauthorizedAccount'); expect(await revertName(admin('startOperator', [who.address]))).toBe('NotReady');
+    await admin('announceOperator', [who.address]); expect(await revertName(admin('startOperator', [who.address]))).toBe('NotReady'); expect(await revertName(charge(acct, usd(1), { from: who }))).toBe('NotOperator');
+    await c.test.increaseTime({ seconds: 2 * 86_400 - 30 }); await c.test.mine({ blocks: 1 }); expect(await revertName(admin('startOperator', [who.address]))).toBe('NotReady'); await c.test.increaseTime({ seconds: 60 }); await c.test.mine({ blocks: 1 }); await admin('startOperator', [who.address]); expect(await outcome(charge(acct, usd(1), { from: who }))).toBe('charged'); expect(await revertName(admin('startOperator', [who.address]))).toBe('NotReady');
+    await admin('removeOperator', [who.address]); expect(await revertName(charge(acct, usd(1), { from: who }))).toBe('NotOperator'); await admin('announceOperator', [who.address]); await admin('removeOperator', [who.address]); await c.test.increaseTime({ seconds: 3 * 86_400 }); await c.test.mine({ blocks: 1 }); expect(await revertName(admin('startOperator', [who.address]))).toBe('NotReady');
+    await admin('announceOperator', [who.address]); await c.test.increaseTime({ seconds: 17 * 86_400 }); await c.test.mine({ blocks: 1 }); expect(await revertName(admin('startOperator', [who.address]))).toBe('NotReady'); // Announced long ago is not announced.
   });
 
   it('cannot be called by anyone but the operator through the settlement contract', async () => {

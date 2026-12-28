@@ -244,7 +244,8 @@ contract RovixDesk is ReentrancyGuardTransient {
     /// @notice Sell everything held here and take out the USDC. All of it happens or none of it.
     ///         Anything worth less than a cent is sent out as it is: a speck cannot be sold at a
     ///         fair price, and one sent here by a stranger must not be able to block this.
-    function sellAllAndWithdraw(address to) external onlyOwner nonReentrant {
+    /// @param leastUsdc The least USDC to accept for all of it, cash included.
+    function sellAllAndWithdraw(address to, uint256 leastUsdc) external onlyOwner nonReentrant {
         _roll();
         address[] memory held = _held;
         for (uint256 i; i < held.length; ++i) {
@@ -255,6 +256,7 @@ contract RovixDesk is ReentrancyGuardTransient {
         }
         address usdc = address(home.usdc());
         uint256 cash = IERC20(usdc).balanceOf(address(this));
+        if (cash < leastUsdc) revert PriceTooFar();
         if (cash != 0) _withdraw(usdc, cash, to);
     }
 

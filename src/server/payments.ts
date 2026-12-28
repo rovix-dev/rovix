@@ -1,4 +1,4 @@
-import { decodeErrorResult, encodeFunctionData, getAddress, hashTypedData, isAddress, keccak256, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
+import { decodeErrorResult, encodeFunctionData, getAddress, hashTypedData, isAddress, keccak256, parseTransaction, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
 import { RovixAccountAbi, RovixDeskAbi, RovixEarnAbi, RovixReserveAbi, RovixSettlementAbi } from '@contracts/abi';
 import { merkleTree, paymentTypedData, receiptLeaf, refFor, stockPaymentTypedData, voucherTypedData } from '@rovix/sdk';
 import { DAY, MONTH, evaluate, windowStart, type PolicyState } from '@/lib/policy';
@@ -42,11 +42,11 @@ export async function resolveTarget(q: Query, input: { requestId?: string; payee
 }
 
 /** Load everything the rules look at. `agent` must already be locked when money will move. */
-export async function policyState(q: Query, agent: Row, rail: Rail, payee: string, stockWorth = 0n): Promise<PolicyState> {
+export async function policyState(q: Query, agent: Row, rail: Rail, payee: string, stockWorth = 0n): Promise<PolicyState & { aiToday: bigint }> {
   const now = Math.floor(Date.now() / 1000), day = windowStart(now, DAY), month = windowStart(now, MONTH);
   const [acct] = await q('select frozen, hold from accounts where address = $1', [agent.account]);
   const [spent] = await q(
-    `select coalesce(sum(amount + fee) filter (where created_at >= to_timestamp($2)), 0)::text as today, coalesce(sum(amount + fee), 0)::text as month, (select ${AI_WAITING} from agents a where a.id = $1)::text as ai, (select ${aiFromEarnings('to_timestamp($2)')} from agents a where a.id = $1)::text as earned_today, (select ${aiFromEarnings('to_timestamp($3)')} from agents a where a.id = $1)::text as earned_month
+    `select coalesce(sum(amount + fee) filter (where created_at >= to_timestamp($2)), 0)::text as today, coalesce(sum(amount + fee), 0)::text as month, (select ${AI_WAITING} from agents a where a.id = $1)::text as ai, (select ${aiFromEarnings('to_timestamp($2)')} from agents a where a.id = $1)::text as earned_today, (select ${aiFromEarnings('to_timestamp($3)')} from agents a where a.id = $1)::text as earned_month, coalesce(sum(amount) filter (where rail = 'models' and created_at >= to_timestamp($2)), 0)::text as charged_today
      from payments where agent_id = $1 and status <> 'failed' and created_at >= to_timestamp($3)`, [agent.id, day, month]);
   const [ok] = await q('select 1 from agent_payees where agent_id = $1 and address = $2', [agent.id, payee]);
   let allocated: bigint, reserved: bigint;
@@ -63,6 +63,7 @@ export async function policyState(q: Query, agent: Row, rail: Rail, payee: strin
     status: agent.held && agent.status === 'active' ? 'suspended' : agent.status, frozen: acct.frozen, hold: acct.hold, signatureValid: true, allocated, reserved,
     perPayment: agent.per_payment, daily: agent.daily, monthly: agent.monthly, spentToday: BigInt(spent.today) + BigInt(spent.ai) + BigInt(spent.earned_today), spentThisMonth: BigInt(spent.month) + BigInt(spent.ai) + BigInt(spent.earned_month),
     approvedPayeesOnly: agent.approved_only, payeeApproved: !!ok, categories: agent.categories,
+    aiToday: BigInt(spent.charged_today) + BigInt(spent.ai) + BigInt(spent.earned_today),
   };
 }
 
@@ -135,7 +136,10 @@ export async function authorize(agentId: string, input: PayInput): Promise<{ pay
     // A repeat of a payment we already have returns that payment, whatever has changed since.
     const [same] = input.idempotencyKey || signsNonce
       ? await q('select * from payments where agent_id = $1 and ((idempotency_key is not null and idempotency_key = $2) or (nonce is not null and nonce = $3))', [agent.id, input.idempotencyKey ?? null, signsNonce ? (input.nonce ?? null) : null]) : [];
-    if (same) {
+    // One that failed can be tried again under the same name, once the first can no longer settle by some other way.
+    const over = same?.status === 'failed' && same.idempotency_key !== null && same.idempotency_key === input.idempotencyKey && (!same.sent || (same.deadline !== null && Number(same.deadline) < Date.now() / 1000));
+    if (over) await q('update payments set idempotency_key = null where id = $1', [same.id]);
+    if (same && !over) {
       const matches = same.rail === input.rail && (input.requestId ? same.request_id === input.requestId : same.payee === input.payee?.toLowerCase() && same.amount.toString() === input.amount);
       if (!matches) throw new ApiError(409, 'idempotency_conflict', 'That idempotency key or nonce was already used for a different payment.');
       return { payment: same, repeated: true };
@@ -227,7 +231,7 @@ export async function settlePending(): Promise<void> {
       }
       if (!items.length) { if (unsure) return; continue; }
       await send('payments', RovixSettlementAbi, 'settle', [items.map((i) => i.item)], 200_000n + items.reduce((g, i) => g + (i.p.stock ? 1_000_000n : 330_000n), 0n), { payments: items.map((i) => i.p.id) },
-        async (q) => { await q("update payments set status = 'submitted' where id = any($1) and status = 'authorized'", [items.map((i) => i.p.id)]); });
+        async (q) => { await q("update payments set status = 'submitted', sent = true where id = any($1) and status = 'authorized'", [items.map((i) => i.p.id)]); });
       await finishSent();
     }
   });
@@ -236,7 +240,7 @@ export async function settlePending(): Promise<void> {
 const REASONS: Record<string, string> = {
   NonceAlreadyUsed: 'This payment was already settled or cancelled.', PaymentExpired: 'The payment was not settled before its deadline.', BadSignature: "The signature does not match the agent's key on chain.",
   AgentNotActive: 'The agent is suspended on chain.', AccountFrozen: 'The owner has frozen this account.', ProtocolPaused: 'Payments are paused.', PayeeNotApproved: 'The owner has not approved this payee.',
-  OverPerPaymentLimit: 'This is over the per-payment limit on chain.', OverDailyLimit: 'This is over the daily budget on chain.', OverMonthlyLimit: 'This is over the 30-day budget on chain.', OverAllocation: 'The agent does not have enough money set aside on chain.', OverStockBudget: 'The agent may not sell that much of this stock.', StalePrice: 'There is no recent price for this stock, so it was not sold.', PriceTooFar: 'The stock could not be sold close enough to its price.', StockSoldShort: 'The stock sale did not raise enough.', NotListed: 'Rovix cannot sell this stock.', ModelsNotAllowed: 'The owner has not let this agent use AI models.', FeeTooHigh: 'The fee is above what the agent agreed to.',
+  OverModelsLimit: 'This is over the daily AI limit on chain.', OverPerPaymentLimit: 'This is over the per-payment limit on chain.', OverDailyLimit: 'This is over the daily budget on chain.', OverMonthlyLimit: 'This is over the 30-day budget on chain.', OverAllocation: 'The agent does not have enough money set aside on chain.', OverStockBudget: 'The agent may not sell that much of this stock.', StalePrice: 'There is no recent price for this stock, so it was not sold.', PriceTooFar: 'The stock could not be sold close enough to its price.', StockSoldShort: 'The stock sale did not raise enough.', NotListed: 'Rovix cannot sell this stock.', ModelsNotAllowed: 'The owner has not let this agent use AI models.', FeeTooHigh: 'The fee is above what the agent agreed to.',
 };
 const snake = (s: string) => s.replace(/(?<!^)([A-Z])/g, '_$1').toLowerCase();
 
@@ -286,6 +290,12 @@ async function broadcast(raw: Hex) {
   }
 }
 
+/** Whether the place in the queue this one was signed for has been used by another. Asked before looking for its receipt once more, so it cannot have slipped in between. */
+async function outrun(t: Row): Promise<boolean> {
+  const { nonce } = parseTransaction(t.raw as Hex), used = await pub().getTransactionCount({ address: operator().address, blockTag: 'latest' }).catch(() => 0); if (nonce === undefined || used <= nonce) return false;
+  await pause(env().network.id === 31337 ? 60 : 3_000); return pub().getTransactionReceipt({ hash: t.hash }).then(() => false, (e) => e?.name === 'TransactionReceiptNotFoundError');
+}
+
 /** Follow up on every transaction we sent, including ones from a run that crashed. */
 async function finishSent() {
   const d = await db();
@@ -295,6 +305,13 @@ async function finishSent() {
     for (let i = 0, tries = t.age > 45 ? 2 : 80; i < tries && !r; i++) {
       r = await pub().getTransactionReceipt({ hash: t.hash }).catch(() => null);
       if (!r) await pause(env().network.id === 31337 ? 60 : 350);
+    }
+    if (!r && (await outrun(t))) {
+      // Another transaction took its place in the queue, so it can never go through. What was in it goes again now, not in an hour.
+      console.error('replaced in the queue, sending its work again:', t.kind, t.hash); await d.query("update settlement_txs set status = 'dropped' where hash = $1", [t.hash]);
+      if (t.kind === 'payments') { await d.query("update payments set status = 'authorized' where id = any($1) and status = 'submitted' and rail <> 'models'", [t.payload.payments]); for (const { id } of await d.query("select id from payments where id = any($1) and status = 'submitted' and rail = 'models'", [t.payload.payments])) await fail(id, 'charge_again', 'Sent again.'); }
+      if (t.kind === 'earn') await releaseCharge(d.query, t.payload.refs); if (t.kind === 'trade') await d.tx((q) => recordTrade(q, t.payload.fill, null)); if (t.kind === 'statement') await d.query('update statements set sent_at = null where id = $1', [t.payload.statement]);
+      continue;
     }
     if (!r) {
       await broadcast(t.raw);
@@ -379,7 +396,7 @@ export async function chargeModels(everything = false, only?: string): Promise<n
         const calls = await q("select id, price from ai_calls where agent_id = $1 and source = 'agent' and charge_id is null and status = 'done' and price > 0 order by created_at, id limit 5000", [g.id]);
         // The owner took this money back before it could be charged. That is their right, and our loss.
         if (!have) { await q("update ai_calls set status = 'written_off' where id = any($1)", [calls.map((x) => x.id)]); return null; }
-        const most = have < g.per_payment ? have : g.per_payment, taken: string[] = []; let amount = 0n;
+        const most = [have, g.per_payment, g.models_daily].reduce((x: bigint, y: bigint) => (x < y ? x : y)), taken: string[] = []; let amount = 0n;
         for (const x of calls) { if (amount + x.price > most) break; amount += x.price; taken.push(x.id); }
         if (!amount) return null;
         const nonce = randomNonce(), data = encodeFunctionData({ abi: RovixAccountAbi, functionName: 'chargeModels', args: [g.chain_id_num, amount, BigInt(nonce)] });

@@ -5,7 +5,7 @@ import { decodeErrorResult, encodeFunctionData, numberToHex, parseAbi, toHex, ty
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { RovixEarnAbi as E } from '../contracts/abi';
 import { EARN, NETWORKS, RELEASE, STOCKS } from '../src/lib/network';
-import { FACTORY, earnRelease } from '../src/server/release';
+import { FACTORY, earnRelease, release } from '../src/server/release';
 
 const USDC = NETWORKS[8453].usdc!, erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)', 'function approve(address,uint256) returns (bool)']);
 const URLS = process.argv[2] ? [process.argv[2]] : ['https://mainnet.base.org', 'https://base-rpc.publicnode.com', 'https://base.drpc.org'], owner = privateKeyToAccount(generatePrivateKey()).address, r = earnRelease(RELEASE.current, EARN.vault), usd = (n: number) => BigInt(Math.round(n * 1e6));
@@ -20,6 +20,7 @@ let out: any[] | undefined;
 for (const url of URLS) try {
   const ask = async (method: string, params: unknown[]) => { const j: any = await (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json(); if (!j.result) throw new Error(JSON.stringify(j.error).slice(0, 300)); return j.result; };
   if ((await ask('eth_getCode', [r.address, 'latest'])) !== '0x' && now[0].name === 'deploy') now.shift(); // Already live, so the real one is used.
+  else if (now[0].name === 'deploy' && (await ask('eth_getCode', [RELEASE.current, 'latest'])) === '0x') now.unshift({ name: 'the protocol first', from: RELEASE.operator, to: FACTORY, data: release(USDC, RELEASE.admin, RELEASE.operator).data, gas: numberToHex(16_000_000) });
   const head = await ask('eth_getBlockByNumber', ['latest', false]), time = Number(head.timestamp);
   out = await ask('eth_simulateV1', [{ blockStateCalls: [{ blockOverrides: { time: numberToHex(time + 2) }, stateOverrides: state, calls: bare(now) }, { blockOverrides: { time: numberToHex(time + 30 * 86_400) }, calls: bare(later) }], validation: false }, 'latest']); console.log('through', new URL(url).host); break;
 } catch (e) { console.log('  could not use', url, (e as Error).message); }

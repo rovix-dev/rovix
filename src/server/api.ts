@@ -8,11 +8,12 @@ import { NotDeployed, getContracts, lower, operator, protocolAddress, pub, recei
 import { NotReady, WrongDatabase, db, newId, type Row } from './db';
 import { env, missingSetup } from './env';
 import { ApiError, notFound } from './errors';
+import { adminView, isAdmin, problems, settle } from './watch';
 import { fromHere, originOf, ownOrigin } from './origin';
 import { feeBpsFor } from './fees';
 import { L, balance, post } from './ledger';
 import { callView, createAgentKey, modelKeyWorks, modelsReady } from './models';
-import { requireOffered, stocksOffered, stocksOverview } from './stocks';
+import { ownerMayUseStocks, requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
 import { link, publicAgent, registration, statement } from './identity';
@@ -78,6 +79,7 @@ const health = async () => {
         out.receiptSigner = receiptSigner().address;
         if (!events || Date.now() - events.at > 60_000) events = { at: Date.now(), ok: await eventsReadable(), connection: await ownConnection() };
         out.events = events.ok; out.connection = events.connection;
+        out.problems = (await problems()).map((p) => p.code);
         out.ok = missing.length === 0 && allowed && gas > 0n && !paused && events.ok;
       }
     } catch (e) { out.ok = false; out.chainError = 'The network could not be reached.'; console.error('health:', (e as Error).message); }
@@ -137,8 +139,10 @@ on('GET', '/session', 'public', async (c) => {
   const missing = missingSetup(), { network, protocol } = env(), base = { missing, protocol, models: !!env().models, modelFeeBps: env().models?.feeBps ?? null, stocks: stocksOffered(c.req.headers.get('x-vercel-ip-country')), registry: env().registries?.identity ?? null, earn: env().earn?.address ?? null, trade: env().trade?.address ?? null, contracts: { usdc: network.usdc ?? (protocol ? (await getContracts()).usdc : null) }, me: null, account: null };
   if (missing.length) return base;
   const dev = await sessionDeveloper(cookie(c.req)); if (!dev) return base;
+  // Remembered for when their agent asks from a server somewhere else.
+  const where = c.req.headers.get('x-vercel-ip-country'); if (where && dev.stocks !== stocksOffered(where)) await (await db()).query('update developers set stocks = $2 where id = $1', [dev.id, stocksOffered(where)]);
   const who = await me(dev);
-  return { ...base, me: who, account: who.account ? await account(dev) : null };
+  return { ...base, admin: await isAdmin(dev.wallet).catch(() => false), me: who, account: who.account ? await account(dev) : null };
 });
 
 // ------------------------------------------------------------------ account
@@ -251,9 +255,10 @@ on('GET', '/payments/export', 'read', async (c) => {
 });
 
 const target = { rail: z.enum(['account', 'credits', 'stock']).default('account'), stock: z.string().max(42).optional(), requestId: z.string().max(40).optional(), payee: address.optional(), amount: amount.optional(), ref: bytes32.optional() };
-on('POST', '/quotes', 'agent', async (c) => quote(c.agent!, read(c, z.object(target))));
+on('POST', '/quotes', 'agent', async (c) => { const b = read(c, z.object(target)); if (b.rail === 'stock') await ownerMayUseStocks(c.agent!.account); return quote(c.agent!, b); });
 on('POST', '/payments', 'agent', async (c) => {
   const b = read(c, z.object({ ...target, maxFee: z.string().regex(/^\d{1,18}$/).optional(), maxIn: z.string().regex(/^\d{1,40}$/).optional(), nonce: z.string().regex(/^\d{1,78}$/).optional(), deadline: z.number().int().optional(), voucher: z.object({ amount, fee: z.string().regex(/^\d{1,18}$/) }).optional(), signature: hex, idempotencyKey: z.string().min(1).max(100).optional(), wait: z.boolean().default(true) }));
+  if (b.rail === 'stock') await ownerMayUseStocks(c.agent!.account);
   const { payment, repeated } = await authorize(c.agent!.id, b as any);
   if (b.wait && ['authorized', 'submitted'].includes(payment.status)) await waitForPayment(payment.id, 20_000);
   return { payment: await onePayment(payment.id), repeated };
@@ -509,6 +514,9 @@ on('DELETE', '/api-keys/:id', 'session', async (c) => {
   await audit(d.query, c.dev!.id, c.dev!.wallet, 'api_key_revoked', { id: k.id });
   return { ok: true };
 });
+/** For the wallet that runs Rovix. Everything it changes is a transaction it signs itself; this only shows. */
+on('GET', '/admin', 'session', (c) => adminView(c.dev!));
+on('DELETE', '/admin/problems/:code', 'session', async (c) => { if (!(await isAdmin(c.dev!.wallet))) throw new ApiError(403, 'not_admin', 'This page is for the wallet that runs Rovix.'); const q = (await db()).query; for (const { code } of await q('select code from problems')) if (code.split(':')[0] === c.params[0]) await settle(q, code); return { ok: true }; });
 on('GET', '/audit', 'session', async (c) => ({ events: await (await db()).query('select action, detail, created_at as "createdAt" from audit_log where developer_id = $1 order by id desc limit 50', [c.dev!.id]) }));
 on('POST', '/sessions/end-all', 'session', async (c) => { await (await db()).query('delete from sessions where developer_id = $1', [c.dev!.id]); c.cookies.push(`${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`); return { ok: true }; });
 on('GET', '/assets', 'public', async () => ({ assets: STOCKS.map(({ symbol, name, token, pool, feed }) => ({ symbol, name, address: token, pool, feed })), active: env().network.id === 8453 && !!env().protocol }));

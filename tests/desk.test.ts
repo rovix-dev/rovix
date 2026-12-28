@@ -57,7 +57,7 @@ describe('RovixDesk', () => {
   });
 
   it('stops buying at the month\u2019s loss limit, still sells, and money moving in or out does not trip or lift it', async () => {
-    await own('sellAllAndWithdraw', [owner.address]); desk = await open(1000, false, lim({ daily: usd(3000) })); await usdc('approve', [desk, maxUint256], owner); await go({ amount: usd(500) }); await price(125); let s = await state(); expect(s.equity < usd(920) && s.equity > usd(900)).toBe(true); await go({ amount: usd(1) });
+    await own('sellAllAndWithdraw', [owner.address, 0n]); desk = await open(1000, false, lim({ daily: usd(3000) })); await usdc('approve', [desk, maxUint256], owner); await go({ amount: usd(500) }); await price(125); let s = await state(); expect(s.equity < usd(920) && s.equity > usd(900)).toBe(true); await go({ amount: usd(1) });
     await own('withdraw', [d.usdc, usd(300), owner.address]); await go({ amount: usd(1) }); await own('deposit', [usd(300)]); await go({ amount: usd(1) }); // Still short of 10%, though the desk shrank and grew.
     await price(100); expect(await revertName(go({ amount: usd(1) }))).toBe('LossStop'); await own('withdraw', [d.usdc, usd(100), owner.address]); expect(await revertName(go({ amount: usd(1) }))).toBe('LossStop'); await own('deposit', [usd(100)]); expect(await revertName(go({ amount: usd(1) }))).toBe('LossStop');
     await go({ buy: false, amount: UNIT }); await wait(31 * 86_400); await price(100); await go({ amount: usd(1) }); s = await state(); expect(s.monthStart).toBeLessThan(usd(900)); await price(150);
@@ -66,19 +66,19 @@ describe('RovixDesk', () => {
   it('lets the owner out whatever else is wrong', async () => {
     await c.write(d.admin, d.protocol, RovixProtocolAbi, 'setPaused', [true]); expect(await revertName(go())).toBe('Paused'); expect(await revertName(open())).toBe('TradingPaused'); await own('sell', [d.stock, UNIT / 10n, 0n]); await own('withdraw', [d.usdc, usd(10), user(8).address]); expect(await bal(user(8).address)).toBe(usd(10)); await c.write(d.admin, d.protocol, RovixProtocolAbi, 'setPaused', [false]);
     await own('setFrozen', [true]); expect(await revertName(go())).toBe('DeskFrozen'); await own('sell', [d.stock, UNIT / 10n, 0n]); await own('setFrozen', [false]);
-    for (const [fn, args] of [['withdraw', [d.usdc, 1n, user(3).address]], ['withdrawAll', [user(3).address]], ['sell', [d.stock, 1n, 0n]], ['sellAllAndWithdraw', [user(3).address]], ['setLimits', [lim()]], ['setSigner', [user(3).address]], ['setPlans', [true]], ['setFrozen', [true]], ['deposit', [1n]]] as const) for (const w of [user(3), d.operator, d.admin]) expect(await revertName(c.write(w, desk, D, fn, args as any))).toBe('NotOwner');
+    for (const [fn, args] of [['withdraw', [d.usdc, 1n, user(3).address]], ['withdrawAll', [user(3).address]], ['sell', [d.stock, 1n, 0n]], ['sellAllAndWithdraw', [user(3).address, 0n]], ['setLimits', [lim()]], ['setSigner', [user(3).address]], ['setPlans', [true]], ['setFrozen', [true]], ['deposit', [1n]]] as const) for (const w of [user(3), d.operator, d.admin]) expect(await revertName(c.write(w, desk, D, fn, args as any))).toBe('NotOwner');
     // The feed has broken completely. Tokens still come out as they are.
     await c.write(d.admin, d.feed, TestFeed.abi, 'set', [0n, 0n]); const s = await state(), had = await bal(owner.address); await own('withdrawAll', [owner.address]); expect((await bal(owner.address)) - had).toBe(s.cash); expect(await bal(owner.address, d.stock)).toBe(s.holdings[0].units); const e = await state(); expect(e.holdings).toHaveLength(0); expect(e.equity).toBe(0n); await price(150);
   });
 
   it('runs a plan without the agent only while the owner allows it, inside the same limits', async () => {
     const x = await open(1000, true), plan = async (o = {}) => c.write(d.operator, x, D, 'trade', [(await make(o, agent, x)).t, '0x']); await plan(); expect(await revertName(plan({ amount: usd(501) }))).toBe('OverTradeLimit'); await c.write(owner, x, D, 'setPlans', [false]); expect(await revertName(plan())).toBe('BadSignature');
-    await c.write(owner, x, D, 'setSigner', [user(4).address]); expect(await revertName(go({}, x))).toBe('BadSignature'); await c.write(owner, x, D, 'sellAllAndWithdraw', [owner.address]); expect(await bal(x)).toBe(0n);
+    await c.write(owner, x, D, 'setSigner', [user(4).address]); expect(await revertName(go({}, x))).toBe('BadSignature'); await c.write(owner, x, D, 'sellAllAndWithdraw', [owner.address, 0n]); expect(await bal(x)).toBe(0n);
   });
 
   it('closes even when a stranger leaves a speck of a token behind', async () => {
     await price(150); const x = await open(200), to = user(11).address; await go({ amount: usd(100) }, x); const h = (await state(x)).holdings[0]; await c.write(d.admin, d.stock, TestStock.abi, 'mint', [x, 2n]); await go({ buy: false, amount: h.units }, x);
-    expect((await state(x)).holdings).toHaveLength(1); await own('sellAllAndWithdraw', [to], x); expect((await state(x)).equity).toBe(0n); expect((await bal(to)) > usd(199.8)).toBe(true); expect(await bal(to, d.stock)).toBe(2n);
+    expect((await state(x)).holdings).toHaveLength(1); expect(await revertName(own('sellAllAndWithdraw', [to, usd(200)], x))).toBe('PriceTooFar'); await own('sellAllAndWithdraw', [to, 0n], x); expect((await state(x)).equity).toBe(0n); expect((await bal(to)) > usd(199.8)).toBe(true); expect(await bal(to, d.stock)).toBe(2n);
   });
 
   it('the admin can raise the cap and nothing else', async () => { expect(await revertName(c.write(owner, home, T, 'setMostPerDesk', [1n]))).toBe('NotAdmin'); await c.write(d.admin, home, T, 'setMostPerDesk', [usd(9000)]); expect(await c.read(home, T, 'mostPerDesk')).toBe(usd(9000)); await open(8000); });

@@ -19,6 +19,9 @@ const NOT_OFFERED = new Set(['US', 'PR', 'GU', 'VI', 'AS', 'MP', 'UM']);
 export const stocksOffered = (country: string | null) => !NOT_OFFERED.has((country ?? '').toUpperCase());
 export function requireOffered(country: string | null) { if (!stocksOffered(country)) throw new ApiError(451, 'stocks_not_offered', 'Tokenized stocks are not offered to people in the United States.'); }
 
+/** An agent asks from wherever its server is, so what counts is where its owner last opened the site from. */
+export async function ownerMayUseStocks(account: string) { const [r] = await (await db()).query('select d.stocks from accounts a join developers d on d.id = a.developer_id where a.address = $1', [account]); if (r && !r.stocks) throw new ApiError(451, 'stocks_not_offered', 'Tokenized stocks are not offered where the owner of this account is.'); }
+
 let listed: { at: number; stocks: { token: Address; symbol: string; name: string }[] } | undefined;
 /** The stocks these contracts can sell. Names for the local test chain come from the token itself. */
 async function listing() {

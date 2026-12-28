@@ -6,6 +6,7 @@ import { ApiError, notFound } from './errors';
 import { lower, pub } from './chain';
 import { deskState, desksOnChain, fromEight, listed, listedAs, mostPerDesk, openedBy, recordOwnerSale, type DeskState, type SignedTrade } from './desks';
 import { sendTrades } from './payments';
+import { ownerMayUseStocks } from './stocks';
 
 /**
  * Trading desks. Each belongs to one agent and keeps to the limits its owner set. A practice
@@ -154,6 +155,8 @@ async function deskFor(agent: Row, a: Ask) {
   if (r.plan !== 'agent') throw new ApiError(409, 'desk_has_plan', 'This desk follows a plan its owner chose, so the agent does not trade on it.');
   if (r.frozen) throw new ApiError(403, 'desk_frozen', 'The owner has frozen this desk.');
   if (r.real && !r.stocks && m.kind === 'stock') throw new ApiError(451, 'stocks_not_offered', 'Tokenized stocks are not offered where this desk was opened.');
+  // Selling is always allowed, so nobody is left holding something they may not trade.
+  if (r.real && m.kind === 'stock' && a.side === 'buy') await ownerMayUseStocks(agent.account);
   return { r, m };
 }
 /** Works out the exact trade to sign: what goes in, and the least that may come out. Half a percent under what the pool offers now, so nobody can take more than that from it on the way. */
@@ -224,7 +227,7 @@ async function runReal(id: string, closes: bigint[]): Promise<boolean> {
   const d = await db(), [r] = await d.query("update trade_desks t set last_run = current_date from agents a where t.id = $1 and a.id = t.agent_id and not a.held and a.status = 'active' and (last_run is null or last_run < current_date) returning t.*", [id]); if (!r) return false;
   const s = await deskState(r.address), costs = new Map((await d.query('select market, cost from trade_holdings where desk_id = $1', [id])).map((h) => [h.market, h.cost as bigint])), now = dayOf(Date.now()); if (s.frozen) return false;
   const b: Book = { start: s.putIn, cash: s.cash, tradedToday: s.tradedToday, day: now, month: now.slice(0, 7), monthStart: s.monthStart, holdings: new Map(s.holdings.map((h) => [h.market.symbol, { units: h.units, cost: costs.get(h.market.symbol) ?? h.worth }])) };
-  const o = decide(r.plan, r.market, closes, b, s.limits); if (!o) return false; if (o.side === 'buy' && s.equity * 10_000n <= s.monthStart * BigInt(10_000 - s.limits.monthlyLossBps)) return false;
+  const o = decide(r.plan, r.market, closes, b, s.limits); if (!o) return false; if (o.side === 'buy' && marketOf(r.market)!.kind === 'stock' && !(await ownerMayUseStocks(r.account).then(() => true, () => false))) return false; if (o.side === 'buy' && s.equity * 10_000n <= s.monthStart * BigInt(10_000 - s.limits.monthlyLossBps)) return false;
   return (await placeReal(r, r.market, await draft(o, r.market, s), '0x', 'plan')).status === 'done';
 }
 /** What every desk is worth today, for its chart. With real money it is what was made or lost, so adding money does not look like winning. */
@@ -243,10 +246,12 @@ async function realView(r: Row, full: boolean) {
   const s = await deskState(r.address), made = s.equity + s.takenOut - s.putIn, costs = new Map((await (await db()).query('select market, units, cost from trade_holdings where desk_id = $1', [r.id])).map((h) => [h.market, h as { units: bigint; cost: bigint }]));
   // Some may have been sold or taken out without this page. What is left cost its share.
   const paid = (m: string, units: bigint) => { const c = costs.get(m); return !c || units > c.units ? null : (c.cost * units) / c.units; };
+  // The least to accept for all of it: half a percent under what the pool pays now, after its fee. Selling for less than that means someone got in between.
+  const now = full ? await quotes() : null, least = (h: { market: { symbol: string }; units: bigint; worth: bigint }) => { const p = now?.get(h.market.symbol); return p && h.worth >= 10_000n ? (worth(h.units, (p.pool * (1_000_000n - BigInt(p.feePpm))) / 1_000_000n) * 995n) / 1000n : 0n; };
   const base = { id: r.id, practice: false, agentId: r.agent_id, name: r.agent_name, address: getAddress(r.address), plan: r.plan, planName: PLANS[r.plan as Plan].name, market: r.market, start: s.putIn, cash: s.cash, value: s.equity, made, returnBps: s.putIn ? Number((made * 10_000n) / s.putIn) : 0, frozen: r.frozen || s.frozen, frozenOnBase: s.frozen, stopped: s.equity * 10_000n <= s.monthStart * BigInt(10_000 - s.limits.monthlyLossBps) && s.monthStart > 0n, public: r.public, tradedToday: s.tradedToday, limits: s.limits, stocks: r.stocks,
     // A new setup gives the agent a new key, and the desk only knows the old one.
     wrongKey: r.plan === 'agent' && lower(s.signer) !== r.agent_signer, signer: getAddress(r.agent_signer), createdAt: r.created_at };
-  return full ? { ...base, holdings: s.holdings.map((h) => ({ market: h.market.symbol, token: h.market.token, raw: h.raw, units: h.units, cost: paid(h.market.symbol, h.units), value: h.worth })), ...(await history50(r.id)) } : base;
+  return full ? { ...base, holdings: s.holdings.map((h) => ({ market: h.market.symbol, token: h.market.token, raw: h.raw, units: h.units, cost: paid(h.market.symbol, h.units), value: h.worth, least: least(h) })), ...(await history50(r.id)) } : base;
 }
 async function view(r: Row, full: boolean) {
   if (r.real) return realView(r, full);

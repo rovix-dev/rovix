@@ -21,7 +21,7 @@ export const NETWORKS: Record<number, Network> = {
  * The contracts this version of the site runs on. A site still configured with the ones they
  * replaced moves over by itself: the address is known in advance, and the server deploys to it.
  */
-export const RELEASE = { chain: 8453, replaced: '0xbD27c333ab5fa5509f7fA9a68C38c4E46ddb00C2' as Address, current: '0xa0a431Dc48886e923152C44f8adba3eB5de3a894' as Address, admin: '0xBaCd5BCE1683BB6c0EF3771621f826f137c0487f' as Address, operator: '0x90c4761f5B05EE8D3563740fFe3d3e5FED5335dE' as Address };
+export const RELEASE = { chain: 8453, replaced: ['0xbD27c333ab5fa5509f7fA9a68C38c4E46ddb00C2', '0xa0a431Dc48886e923152C44f8adba3eB5de3a894'] as Address[], current: '0x5D313E57709266687825115a531aA379051CE622' as Address, admin: '0xBaCd5BCE1683BB6c0EF3771621f826f137c0487f' as Address, operator: '0x90c4761f5B05EE8D3563740fFe3d3e5FED5335dE' as Address };
 
 export function networkFor(id: string | undefined): Network {
   const n = NETWORKS[Number(id || 8453)];
@@ -34,13 +34,13 @@ export function networkFor(id: string | undefined): Network {
  * 2026. It held $262 million, takes no fee, and needs seven days' notice for a riskier change.
  * RovixEarn stands between it and us, at an address known in advance like the other contracts.
  */
-export const EARN = { chain: 8453, open: true, vault: '0xeE8F4eC5672F09119b96Ab6fB59C27E1b7e44b61' as Address, address: '0x440a5416B1EC8dE2d15Ed9aB029C2a5C571cF63f' as Address };
+export const EARN = { chain: 8453, open: true, vault: '0xeE8F4eC5672F09119b96Ab6fB59C27E1b7e44b61' as Address, address: '0x2DEadc85ba4619051782ee4a78BD8c8e82770D83' as Address };
 
 /**
  * Desks that trade real money. There is no cap on what one desk can be given. The admin can set
  * one on chain, which only ever limits money going in.
  */
-export const TRADE = { chain: 8453, open: true, address: '0x640aB29C840C9bd74178B00BC8f417AE22CF4F53' as Address, mostPerDesk: 2n ** 256n - 1n };
+export const TRADE = { chain: 8453, open: true, address: '0xc3Da1cDE0c1e70E487d94bB325e9Bb65d233df36' as Address, mostPerDesk: 2n ** 256n - 1n };
 
 /** The ERC-8004 registries, at the addresses their authors publish. A local chain gets stand-ins. */
 export const REGISTRIES: Record<number, { identity: Address; reputation: Address } | undefined> = {

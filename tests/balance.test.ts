@@ -22,7 +22,7 @@ const api: typeof fetch = async (input, init) => handle(new Request(input as any
 const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => { const res = await handle(new Request(`${origin}/api/v1${path}`, { method, body: body === undefined ? undefined : JSON.stringify(body), headers: { host: 'rovix.test', cookie: `rovix_session=${session}`, ...headers } })); return { status: res.status, body: (await res.json().catch(() => null)) as any, res }; };
 const own = async (fn: string, args: unknown[]) => { const r = await c.write(owner, account, A, fn, args); expect((await call('POST', '/account/sync', { txHash: r.transactionHash })).status).toBe(200); };
 const ai = (body: any, k = key) => openai(new Request(`${origin}/v1/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${k}` }, body: JSON.stringify({ messages: [{ role: 'user', content: 'Hi there' }], ...body }) }));
-const limits = (a: number, b: number, m: number, models = true) => ({ perPayment: usd(a), daily: usd(b), monthly: usd(m), approvedPayeesOnly: false, models });
+const limits = (a: number, b: number, m: number, models = true) => ({ perPayment: usd(a), daily: usd(b), monthly: usd(m), approvedPayeesOnly: false, modelsDaily: models ? usd(b) : 0n });
 const me = async () => (await call('GET', '/agents')).body.agents[0];
 const honest = async () => { await (await db()).query('update accounts set reconciled_at = null'); await (await db()).query('delete from rate_limits'); return (await call('POST', '/account/sync', {})).body.reconciled; };
 const bal = (a: Address) => c.read<bigint>(d.usdc, TestUSDC.abi, 'balanceOf', [a]), shares = (a: Address) => c.read<bigint>(d.stock, TestStock.abi, 'balanceOf', [a]);

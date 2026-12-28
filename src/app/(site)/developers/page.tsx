@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Code } from '@/components/code';
 import { MODELS_ON } from '@/content/live';
-import { SITE } from '@/content/site';
+import { SITE, packed } from '@/content/site';
 
 export const metadata: Metadata = { title: 'Developers', description: 'One key for open AI models, an SDK for payments, and three lines to charge agents.' };
 
@@ -26,7 +26,7 @@ await ai.chat.completions.create({
       </section>
       <section className="sec split" aria-labelledby="buy">
         <div className="prose"><h2 id="buy" className="d d2">Let an agent buy</h2><p className="lede" style={{ marginTop: 20 }}>Swap <code>fetch</code> for <code>agent.fetch</code>. It pays when a service asks, up to your limit.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/sdk">SDK guide</Link></p></div>
-        <div><Code label="Install">{`npm install ${SITE}/sdk/rovix-sdk.tgz`}</Code><Code label="Agent code">{`import { connect } from '@rovix/sdk/node'
+        <div><Code label="Install">{`npm install ${SITE}${packed('sdk')}`}</Code><Code label="Agent code">{`import { connect } from '@rovix/sdk/node'
 
 const agent = await connect() // gives you a link to approve, once
 
@@ -54,7 +54,7 @@ export const GET = rovix.protect(async (req, receipt) => {
   "mcpServers": {
     "rovix": {
       "command": "npx",
-      "args": ["-y", "${SITE}/sdk/rovix-mcp.tgz"]
+      "args": ["-y", "${SITE}${packed('mcp')}"]
     }
   }
 }`}</Code>

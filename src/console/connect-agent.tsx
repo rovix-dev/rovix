@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Address, Hex } from 'viem';
 import type { Category } from '@/lib/policy';
+import { packed } from '@/content/site';
 import { call, useAction, useRovix, type Agent } from './state';
 import { aiSetup } from './models';
 import { Busy, Copy, Dialog } from './ui';
@@ -9,7 +10,7 @@ import { Busy, Copy, Dialog } from './ui';
 const origin = () => (typeof location === 'undefined' ? '' : location.origin);
 const envOf = (account: string, id: string, key: string) => ({ ROVIX_ACCOUNT: account, ROVIX_AGENT_ID: id, ROVIX_AGENT_KEY: key, ROVIX_API_URL: origin() });
 const asCode = (e: Record<string, string>) => Object.entries(e).map(([k, v]) => `${k}=${v}`).join('\n');
-const asApp = (env: Record<string, string>) => JSON.stringify({ mcpServers: { rovix: { command: 'npx', args: ['-y', `${origin()}/sdk/rovix-mcp.tgz`], env } } }, null, 2);
+const asApp = (env: Record<string, string>) => JSON.stringify({ mcpServers: { rovix: { command: 'npx', args: ['-y', `${origin()}${packed('mcp')}`], env } } }, null, 2);
 
 /**
  * A key just made for an agent. A phone can drop this page while its owner confirms in

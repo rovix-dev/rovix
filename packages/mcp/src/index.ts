@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { RovixError, type Rovix } from '@rovix/sdk';
 import { connect } from '@rovix/sdk/node';
 
+declare const ROVIX_VERSION: string;
 let client: Rovix | undefined;
 /** Connects by itself once the owner has approved this agent. Until then, every tool answers with the link to approve. */
 const rovix = async () => (client ??= await connect({ wait: false }));
@@ -16,7 +17,7 @@ const run = async (fn: () => Promise<string>) => {
 };
 const summary = (p: any) => `Paid ${usd(p.amount)} plus a ${usd(p.fee)} fee. Payment ${p.id}, receipt ${p.receipt?.id ?? p.receiptId}, ${p.status === 'accepted' ? 'paid in credits' : `settled in ${p.txHash}`}.`;
 
-const server = new McpServer({ name: 'rovix', version: '0.2.0' });
+const server = new McpServer({ name: 'rovix', version: ROVIX_VERSION });
 
 server.registerTool('rovix_connect', { title: 'Connect to Rovix', description: "Connect this agent to its owner's Rovix account. Returns a link for the owner to open and approve, or confirms that it is already connected. Show the owner the link and the code exactly as given.", inputSchema: {}, annotations: { readOnlyHint: true } }, () => run(async () => {
   const s = await (await rovix()).status();

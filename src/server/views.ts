@@ -35,7 +35,7 @@ export async function agentViews(account: string, id?: string) {
     const r = rel.find((x) => x.signer === a.signer);
     return {
       id: a.id, number: a.chain_id_num, name: a.name, purpose: a.purpose, signer: getAddress(a.signer), status: a.held && a.status === 'active' ? 'held' : a.status,
-      limits: { perPayment: a.per_payment, daily: a.daily, monthly: a.monthly, approvedPayeesOnly: a.approved_only, models: a.models }, categories: a.categories, payees: a.payees.map((x: string) => getAddress(x)),
+      limits: { perPayment: a.per_payment, daily: a.daily, monthly: a.monthly, approvedPayeesOnly: a.approved_only, models: a.models, modelsDaily: a.models_daily }, categories: a.categories, payees: a.payees.map((x: string) => getAddress(x)),
       allocated: b.get(L.agent(a.id))! + b.get(L.held(a.id))! + b.get(L.ai(a.id))!, available: b.get(L.agent(a.id))!, reserved: b.get(L.held(a.id))! + b.get(L.ai(a.id))!, aiCalls: a.calls, lastCallAt: a.last_call, aiKey: a.key_hint, credits: b.get(L.agentCredits(account, a.signer))!,
       creditRelease: r ? { amount: r.amount, releaseAt: r.release_at } : null,
       spentToday: BigInt(a.today), spentThisMonth: BigInt(a.month), spentTotal: BigInt(a.total), payments: a.payments, lastPaymentAt: a.last_payment, identity: a.identity, createdAt: a.created_at,
