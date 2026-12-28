@@ -523,15 +523,25 @@ on('GET', '/assets', 'public', async () => ({ assets: STOCKS.map(({ symbol, name
 
 // ------------------------------------------------------------------ dispatch
 
+/**
+ * Anyone may read what is public from their own web page, errors included. Only reading, and never
+ * who is signed in or an agent's own answers. A browser never sends cookies along with this.
+ */
+const OPEN = { 'access-control-allow-origin': '*' };
+/** What a browser asks before some requests from another site. */
+function preflight(open: boolean) { return new Response(null, { status: 204, headers: open ? { ...OPEN, 'access-control-allow-methods': 'GET, OPTIONS', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' } : {} }); }
+
 const cookie = (req: Request) => req.headers.get('cookie')?.split(/;\s*/).find((x) => x.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
 
 export async function handle(req: Request): Promise<Response> {
-  const u = new URL(req.url);
+  const u = new URL(req.url); let open = false;
   try {
     let parts: string[]; try { parts = u.pathname.replace(/^\/api\/v1\/?/, '').split('/').filter(Boolean).map(decodeURIComponent); } catch { throw new ApiError(404, 'unknown_endpoint', 'There is no endpoint at this path.'); }
     const hits = routes.filter((r) => r.parts.length === parts.length && r.parts.every((p, i) => p.startsWith(':') || p === parts[i]));
     // Exact paths win over ones with a parameter.
-    const r = hits.filter((x) => x.method === req.method).sort((a, b) => a.parts.filter((p) => p[0] === ':').length - b.parts.filter((p) => p[0] === ':').length)[0];
+    const asked = req.method === 'OPTIONS' ? 'GET' : req.method, r = hits.filter((x) => x.method === asked).sort((a, b) => a.parts.filter((p) => p[0] === ':').length - b.parts.filter((p) => p[0] === ':').length)[0];
+    open = asked === 'GET' && !['session', 'agent'].includes(parts[0]) && (r ? r.auth === 'public' : !hits.length);
+    if (req.method === 'OPTIONS') return preflight(open);
     if (!r) throw hits.length ? new ApiError(405, 'method_not_allowed', `Use ${hits.map((h) => h.method).join(' or ')} here.`) : new ApiError(404, 'unknown_endpoint', 'There is no endpoint at this path.');
     const c: Ctx = { req, url: u, params: parts.filter((_, i) => r.parts[i].startsWith(':')), body: req.method === 'GET' ? '' : await limited(req), ip: req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? 'local', origin: ['auth', 'allow'].includes(parts[0]) ? ownOrigin(req) : originOf(req), cookies: [] };
 
@@ -553,16 +563,16 @@ export async function handle(req: Request): Promise<Response> {
     const out = await r.run(c);
     const res = out instanceof Response ? out : json(out, req.method === 'POST' && ['payment-requests', 'api-keys'].includes(parts[0]) ? 201 : 200);
     for (const k of c.cookies) res.headers.append('set-cookie', k);
-    // Anyone may read what is public from their own web page. A browser never sends cookies along with this.
-    if (r.auth === 'public' && req.method === 'GET' && !['session', 'agent'].includes(parts[0])) res.headers.set('access-control-allow-origin', '*');
+    if (open) res.headers.set('access-control-allow-origin', '*');
     return res;
   } catch (e) {
-    if (e instanceof ApiError) return json({ error: { code: e.code, message: e.message, ...e.detail } }, e.status, e.status === 429 ? { 'retry-after': String(e.detail?.retryAfter ?? 60) } : {});
-    if (e instanceof NotReady || e instanceof NotDeployed) return json({ error: { code: 'not_set_up', message: 'This Rovix deployment is not connected yet.', missing: missingSetup() } }, 503);
-    if (e instanceof WrongDatabase) return json({ error: { code: 'wrong_database', message: e.message } }, 503);
+    const seen: Record<string, string> = open ? OPEN : {};
+    if (e instanceof ApiError) return json({ error: { code: e.code, message: e.message, ...e.detail } }, e.status, e.status === 429 ? { ...seen, 'retry-after': String(e.detail?.retryAfter ?? 60) } : seen);
+    if (e instanceof NotReady || e instanceof NotDeployed) return json({ error: { code: 'not_set_up', message: 'This Rovix deployment is not connected yet.', missing: missingSetup() } }, 503, seen);
+    if (e instanceof WrongDatabase) return json({ error: { code: 'wrong_database', message: e.message } }, 503, seen);
     const id = newId('err', 8);
     console.error(id, req.method, u.pathname, e);
-    return json({ error: { code: 'internal_error', message: `Something went wrong on our side. Quote ${id} if it keeps happening.` } }, 500);
+    return json({ error: { code: 'internal_error', message: `Something went wrong on our side. Quote ${id} if it keeps happening.` } }, 500, seen);
   }
 }
 export async function limited(req: Request, most = 64_000) {

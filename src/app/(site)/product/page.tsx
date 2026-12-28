@@ -39,7 +39,7 @@ export default function Product() {
           <h2 className="d d2">Pay with credits</h2>
           <svg viewBox="0 0 600 128" role="img" aria-label="One thousand payments, one transaction"><path d={strokes} stroke="currentColor" strokeWidth="1.5" /></svg>
           <p className="lede">Many tiny payments, settled in one transaction.</p>
-          <dl className="m"><dt>Good for</dt><dd>Fractions of a cent</dd><dt>Limits kept by</dt><dd>Rovix, up to the credits you give</dd><dt>Backing</dt><dd>One USDC held for every credit</dd></dl>
+          <dl className="m"><dt>Good for</dt><dd>Fractions of a cent</dd><dt>Limits kept by</dt><dd>Rovix, up to the credits you give</dd><dt>Backing</dt><dd>One USDC held for every credit</dd><dt>Fee</dt><dd>1.5% at most, and 2% to turn credits back into USDC</dd></dl>
         </div>
       </section>
       <section className="sec ink split" aria-labelledby="who">

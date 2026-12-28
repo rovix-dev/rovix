@@ -345,6 +345,15 @@ describe('from a web page', () => {
     expect((await hit('/assets')).headers.get('access-control-allow-origin')).toBe('*');
     expect((await hit('/me')).headers.get('access-control-allow-origin')).toBeNull(); expect((await hit('/me')).status).toBe(401);
   });
+  it('says so when another site may read, and stays silent when it may not', async () => {
+    const ask = (method: string, path: string) => handle(new Request(`${origin}/api/v1${path}`, { method, headers: { origin: 'https://elsewhere.example' } })), seen = (r: Response) => r.headers.get('access-control-allow-origin');
+    for (const path of ['/transparency', '/assets', '/receipts/rct_none']) { const r = await ask('OPTIONS', path); expect(r.status).toBe(204); expect(seen(r)).toBe('*'); expect(r.headers.get('access-control-allow-methods')).toBe('GET, OPTIONS'); expect(r.headers.get('access-control-allow-credentials')).toBeNull(); }
+    // An error on a public address can be read too, so nobody mistakes it for a blocked request.
+    for (const path of ['/receipts/rct_none', '/nothing-here']) { const r = await ask('GET', path); expect(r.status).toBe(404); expect(seen(r)).toBe('*'); }
+    // Everything about a person, an agent or a key stays closed, as does every way to change something.
+    for (const path of ['/me', '/session', '/agent', '/agent/link', '/agent/payments', '/payments', '/api-keys', '/admin', '/auth/start', '/quotes', '/account/sync', '/sessions/end-all']) expect(seen(await ask('OPTIONS', path)), path).toBeNull();
+    for (const [method, path] of [['GET', '/me'], ['GET', '/agent/link'], ['GET', '/admin'], ['POST', '/auth/start'], ['POST', '/assets'], ['DELETE', '/assets'], ['POST', '/nothing-here']]) expect(seen(await ask(method, path)), `${method} ${path}`).toBeNull();
+  });
 });
 
 describe('an agent that makes its own key', () => {
@@ -360,7 +369,8 @@ describe('an agent that makes its own key', () => {
     expect(JSON.parse(readFileSync(file, 'utf8')).agentId).toBe(linked.agentId);
     const raw = (headers: Record<string, string>) => handle(new Request(`${origin}/api/v1/agent/link`, { headers }));
     const ts = String(Math.floor(Date.now() / 1000)), forged = await user(9).signMessage({ message: `anything` });
-    expect((await raw({ 'x-rovix-signer': signer, 'x-rovix-timestamp': ts, 'x-rovix-signature': forged })).status).toBe(401); expect((await raw({ 'x-rovix-signer': signer })).status).toBe(400);
+    expect((await raw({ 'x-rovix-signer': signer, 'x-rovix-timestamp': ts, 'x-rovix-signature': forged })).status).toBe(401); expect((await raw({ 'x-rovix-signer': signer, 'x-rovix-timestamp': 'soon', 'x-rovix-signature': forged })).status).toBe(400);
+    for (const h of [{}, { 'x-rovix-signer': signer }] as Record<string, string>[]) { const r = await raw(h); expect(r.status).toBe(401); expect((await r.json()).error.code).toBe('signature_required'); }
   });
 });
 

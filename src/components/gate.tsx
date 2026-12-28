@@ -111,7 +111,9 @@ export function Gate() {
     const d = evaluate(state, { amount, fee });
     if (d.ok) { s.money -= total; s.spent += total; }
     s.coins.push({ r: Math.max(radius(b.price), 0.02), ok: d.ok, t: 0, total });
-    s.n++; setLast({ ok: d.ok, why: d.ok ? `${b.name} paid` : WHY[d.code] ?? d.message });
+    // Limits cover the fee too, so a price equal to the limit is just over it. Say so, or it looks like a mistake.
+    const byFee = !d.ok && d.code === 'over_payment_limit' && b.price <= s.per;
+    s.n++; setLast({ ok: d.ok, why: d.ok ? `${b.name} paid` : byFee ? 'Over your limit with the fee' : WHY[d.code] ?? d.message });
     wake();
   }, [wake]);
 
@@ -136,7 +138,7 @@ export function Gate() {
           <div>{BUYS.map((b) => <button key={b.id} type="button" onClick={() => buy(b)}><span>{b.name}</span><span className="m">${b.price.toFixed(2)}</span></button>)}</div>
         </fieldset>
         <fieldset className="gate-set"><legend>Limit for one payment</legend>
-          <label><span className="sr">Limit for one payment</span><input type="range" min={1} max={24} value={per} aria-valuetext={formatUsd(micro(per))} onChange={(e) => setPer(+e.target.value)} /></label><output className="d">${per}</output>
+          <label><span className="sr">Limit for one payment</span><input type="range" min={1} max={24} value={per} aria-valuetext={formatUsd(micro(per))} onChange={(e) => { setPer(+e.target.value); setLast(null); }} /></label><output className="d">${per}</output>
         </fieldset>
         <p className={`gate-read d${last && !last.ok ? ' no' : ''}`} aria-live="polite">{last?.why}</p>
       </div>

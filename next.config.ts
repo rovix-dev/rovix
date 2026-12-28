@@ -1,9 +1,11 @@
 import type { NextConfig } from 'next';
 
 const dev = process.env.NODE_ENV !== 'production';
+/** Only a copy that runs against a chain on the same machine has any reason to talk to it. */
+const local = dev || process.env.NEXT_PUBLIC_ROVIX_CHAIN === '31337';
 const csp = [
   "default-src 'self'", `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}`, "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob: https:", "font-src 'self' https://fonts.reown.com",
-  "connect-src 'self' https: wss: http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*", "frame-src 'self' https://keys.coinbase.com https://verify.walletconnect.com https://verify.walletconnect.org", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'", "object-src 'none'",
+  `connect-src 'self' https: wss:${local ? ' http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*' : ''}`, "frame-src 'self' https://keys.coinbase.com https://verify.walletconnect.com https://verify.walletconnect.org", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'", "object-src 'none'",
 ].join('; ');
 
 export default {

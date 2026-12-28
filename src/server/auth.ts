@@ -80,7 +80,8 @@ export async function signedAgent(h: Headers, method: string, path: string, body
 
 /** The agent whose key signed this, for one that has not been told its account yet. */
 export async function linkedAgent(h: Headers, path: string): Promise<Row> {
-  const signer = h.get('x-rovix-signer') ?? '', ts = h.get('x-rovix-timestamp') ?? '', sig = h.get('x-rovix-signature') ?? '';
+  const signer = h.get('x-rovix-signer'), ts = h.get('x-rovix-timestamp'), sig = h.get('x-rovix-signature');
+  if (!signer || !ts || !sig) throw new ApiError(401, 'signature_required', 'Sign this request with the agent key.');
   if (!isAddress(signer, { strict: false }) || !/^\d{10}$/.test(ts) || !/^0x[0-9a-f]{130}$/i.test(sig)) throw new ApiError(400, 'bad_signature_headers', 'The signature headers are not in the right format.');
   if (Math.abs(Date.now() / 1000 - Number(ts)) > 90) throw new ApiError(401, 'stale_signature', "The request's timestamp is too old. Check the clock on the agent's machine.");
   if (!(await verifyMessage({ address: signer as Address, message: requestMessage('GET', path, '', ts), signature: sig as Hex }).catch(() => false))) throw new ApiError(401, 'bad_signature', 'The signature does not match this key.');

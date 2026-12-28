@@ -18,4 +18,4 @@ async function POST(req: Request) {
   if (res.ok && !missingSetup().length) after(() => runJobsIfDue().catch((e) => console.error('background jobs:', e)));
   return res;
 }
-export { GET, POST, handle as PUT, handle as PATCH, handle as DELETE };
+export { GET, POST, handle as OPTIONS, handle as PUT, handle as PATCH, handle as DELETE };
