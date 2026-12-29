@@ -71,7 +71,7 @@ const health = async () => {
       const earn = env().earn?.address, trade = env().trade?.address; out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue, stocks: c.stocks, earn: earn && ((await pub().getCode({ address: earn })) ?? '0x').length > 2 ? earn : null, trade: trade && ((await pub().getCode({ address: trade })) ?? '0x').length > 2 ? trade : null };
       if (env().operatorKey) {
         const [gas, allowed, paused] = await Promise.all([pub().getBalance({ address: operator().address }), pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'isOperator', args: [operator().address] }), pub().readContract({ address: protocolAddress(), abi: RovixProtocolAbi, functionName: 'paused' })]);
-        out.operator = { address: operator().address, allowed, gas: formatUnits(gas, 18), low: gas < 200_000_000_000_000n };
+        out.operator = { address: operator().address, allowed, low: gas < 200_000_000_000_000n };
         out.paused = paused;
         // Where this runs and how far away its database is. The two should be neighbours.
         const began = performance.now(); await (await db()).query('select 1'); const first = performance.now(); await (await db()).query('select 1');
@@ -534,13 +534,13 @@ function preflight(open: boolean) { return new Response(null, { status: 204, hea
 const cookie = (req: Request) => req.headers.get('cookie')?.split(/;\s*/).find((x) => x.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
 
 export async function handle(req: Request): Promise<Response> {
-  const u = new URL(req.url); let open = false;
+  const u = new URL(req.url); let open = false, read = false;
   try {
     let parts: string[]; try { parts = u.pathname.replace(/^\/api\/v1\/?/, '').split('/').filter(Boolean).map(decodeURIComponent); } catch { throw new ApiError(404, 'unknown_endpoint', 'There is no endpoint at this path.'); }
     const hits = routes.filter((r) => r.parts.length === parts.length && r.parts.every((p, i) => p.startsWith(':') || p === parts[i]));
     // Exact paths win over ones with a parameter.
     const asked = req.method === 'OPTIONS' ? 'GET' : req.method, r = hits.filter((x) => x.method === asked).sort((a, b) => a.parts.filter((p) => p[0] === ':').length - b.parts.filter((p) => p[0] === ':').length)[0];
-    open = asked === 'GET' && !['session', 'agent'].includes(parts[0]) && (r ? r.auth === 'public' : !hits.length);
+    read = req.method === 'GET'; open = asked === 'GET' && !['session', 'agent'].includes(parts[0]) && (r ? r.auth === 'public' : !hits.length);
     if (req.method === 'OPTIONS') return preflight(open);
     if (!r) throw hits.length ? new ApiError(405, 'method_not_allowed', `Use ${hits.map((h) => h.method).join(' or ')} here.`) : new ApiError(404, 'unknown_endpoint', 'There is no endpoint at this path.');
     const c: Ctx = { req, url: u, params: parts.filter((_, i) => r.parts[i].startsWith(':')), body: req.method === 'GET' ? '' : await limited(req), ip: req.headers.get('x-real-ip') ?? req.headers.get('x-forwarded-for')?.split(',')[0].trim() ?? 'local', origin: ['auth', 'allow'].includes(parts[0]) ? ownOrigin(req) : originOf(req), cookies: [] };
@@ -566,7 +566,8 @@ export async function handle(req: Request): Promise<Response> {
     if (open) res.headers.set('access-control-allow-origin', '*');
     return res;
   } catch (e) {
-    const seen: Record<string, string> = open ? OPEN : {};
+    // "Sign in first" says nothing about anyone, so whoever is building against this may read it.
+    const seen: Record<string, string> = open || (read && e instanceof ApiError && e.status === 401) ? OPEN : {};
     if (e instanceof ApiError) return json({ error: { code: e.code, message: e.message, ...e.detail } }, e.status, e.status === 429 ? { ...seen, 'retry-after': String(e.detail?.retryAfter ?? 60) } : seen);
     if (e instanceof NotReady || e instanceof NotDeployed) return json({ error: { code: 'not_set_up', message: 'This Rovix deployment is not connected yet.', missing: missingSetup() } }, 503, seen);
     if (e instanceof WrongDatabase) return json({ error: { code: 'wrong_database', message: e.message } }, 503, seen);

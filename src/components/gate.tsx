@@ -23,7 +23,7 @@ const radius = (dollars: number) => K * Math.sqrt(Math.max(dollars, 0));
 interface Coin { r: number; ok: boolean; t: number; total: number; done?: boolean }
 /** The same words the page uses further down. */
 const WHY: Record<string, string> = { over_payment_limit: 'Over your limit', over_daily_budget: 'Today\u2019s budget is used up', payee_not_approved: 'You did not approve the seller' };
-interface Line { ok: boolean; why: string }
+interface Line { id: string; ok: boolean; why: string }
 
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -113,7 +113,7 @@ export function Gate() {
     s.coins.push({ r: Math.max(radius(b.price), 0.02), ok: d.ok, t: 0, total });
     // Limits cover the fee too, so a price equal to the limit is just over it. Say so, or it looks like a mistake.
     const byFee = !d.ok && d.code === 'over_payment_limit' && b.price <= s.per;
-    s.n++; setLast({ ok: d.ok, why: d.ok ? `${b.name} paid` : byFee ? 'Over your limit with the fee' : WHY[d.code] ?? d.message });
+    s.n++; setLast({ id: b.id, ok: d.ok, why: d.ok ? `${b.name} paid` : byFee ? 'Over your limit with the fee' : WHY[d.code] ?? d.message });
     wake();
   }, [wake]);
 
@@ -135,7 +135,7 @@ export function Gate() {
       </div>
       <div className="gate-desk">
         <fieldset className="gate-buys"><legend>Try it. No real money moves.</legend>
-          <div>{BUYS.map((b) => <button key={b.id} type="button" onClick={() => buy(b)}><span>{b.name}</span><span className="m">${b.price.toFixed(2)}</span></button>)}</div>
+          <div>{BUYS.map((b) => <button key={b.id} type="button" aria-pressed={last?.id === b.id} onClick={() => buy(b)}><span>{b.name}</span><span className="m">${b.price.toFixed(2)}</span></button>)}</div>
         </fieldset>
         <fieldset className="gate-set"><legend>Limit for one payment</legend>
           <label><span className="sr">Limit for one payment</span><input type="range" min={1} max={24} value={per} aria-valuetext={formatUsd(micro(per))} onChange={(e) => { setPer(+e.target.value); setLast(null); }} /></label><output className="d">${per}</output>

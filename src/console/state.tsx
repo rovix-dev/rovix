@@ -4,7 +4,7 @@ import type { Address, Hex } from 'viem';
 import { findWallets, type Provider, type WalletOption } from './wallet';
 
 /** Signing code is large and only needed once someone acts, so it arrives after the page does. */
-const signing = () => import('./signing');
+export const signing = () => import('./signing');
 
 export class CallError extends Error { constructor(public code: string, message: string, public status: number) { super(message); } }
 export async function call<T = any>(method: string, path: string, body?: unknown): Promise<T> {
@@ -83,8 +83,9 @@ export function RovixState({ children }: { children: React.ReactNode }) {
     })();
     return () => stop();
   }, [refresh, show]);
-  // Fetch the rest while nothing else is happening, so the first press does not wait for it.
-  useEffect(() => { if (stage === 'loading' || stage === 'offline' || stage === 'setup') return; const t = setTimeout(() => void signing().catch(() => {}), 400); return () => clearTimeout(t); }, [stage]);
+  // Fetch the rest while nothing else is happening, so the first press does not wait for it. Before anyone has connected, the
+  // list of wallets asks for it instead, once somebody is there.
+  useEffect(() => { if (stage === 'connect' || stage === 'loading' || stage === 'offline' || stage === 'setup') return; const t = setTimeout(() => void signing().catch(() => {}), 400); return () => clearTimeout(t); }, [stage]);
 
   // Deposits and payments happen outside this page, so look again while it is open.
   useEffect(() => { if (stage !== 'ready' && stage !== 'open') return; const t = setInterval(() => { if (document.visibilityState === 'visible') void refresh(true).catch(() => {}); }, 15_000); return () => clearInterval(t); }, [stage, refresh]);

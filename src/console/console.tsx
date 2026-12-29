@@ -6,7 +6,7 @@ import { Mark } from '@/components/mark';
 import { Menu } from '@/components/menu';
 import { Track } from '@/components/track';
 import { Agents, Overview, warmDesk } from './desk';
-import { RovixState, useAction, useRovix } from './state';
+import { RovixState, signing, useAction, useRovix } from './state';
 import { Busy, Dialog, Empty, Skeleton, short } from './ui';
 import { NETWORK, type WalletOption } from './wallet';
 
@@ -72,7 +72,7 @@ function WalletIcon({ id }: { id: string }) {
 function WalletList({ busy, pick }: { busy: string | null; pick(w: WalletOption): void }) {
   const { wallets } = useRovix();
   if (!wallets.length) return <p className="lede">No wallet found. On a phone, open this page in your wallet app.</p>;
-  return <ul className="wallets">{wallets.map((w) => <li key={w.id}><button type="button" disabled={!!busy} onClick={() => pick(w)}>{w.icon ? <img src={w.icon} alt="" width={44} height={44} /> : <WalletIcon id={w.id} />}<span className="wallet-name">{w.name}<small>{busy === w.id ? (w.id === 'walletconnect' ? 'Opening' : 'Check your wallet') : w.hint}</small></span></button></li>)}</ul>;
+  return <ul className="wallets">{wallets.map((w) => <li key={w.id}><button type="button" disabled={!!busy} onPointerDown={() => void w.warm?.().catch(() => {})} onClick={() => pick(w)}>{w.icon ? <img src={w.icon} alt="" width={44} height={44} /> : <WalletIcon id={w.id} />}<span className="wallet-name">{w.name}<small>{busy === w.id ? (w.id === 'walletconnect' ? 'Opening' : 'Check your wallet') : w.hint}</small></span></button></li>)}</ul>;
 }
 
 /** Appears only when something needs a signature and no wallet is here. What was being done carries on afterwards. */
@@ -85,8 +85,9 @@ function AskWallet() {
 /** Everything before the desk: not set up, connect, sign in, open an account. */
 function Gatehouse() {
   const { stage, wallets, wallet, connect, signIn, signOut, tx, health, refresh } = useRovix(), { busy, error, run } = useAction();
-  // Fetched while people read, so the window opens on the first tap instead of seconds later.
-  useEffect(() => { if (stage !== 'connect') return; if ((navigator as any).connection?.saveData) return; const t = setTimeout(() => wallets.forEach((w) => void w.warm?.().catch(() => {})), 1200); return () => clearTimeout(t); }, [stage, wallets]);
+  // Half a megabyte of wallet code, so it waits for a sign that someone is here: a touch, a scroll, the mouse or a key. It is
+  // then on its way before they have chosen. Pressing a wallet fetches that one first.
+  useEffect(() => { if (stage !== 'connect') return; if ((navigator as any).connection?.saveData) return; const signs = ['pointerdown', 'pointermove', 'keydown', 'scroll'], stop = () => signs.forEach((s) => removeEventListener(s, start)), start = () => { stop(); void signing().catch(() => {}); wallets.forEach((w) => void w.warm?.().catch(() => {})); }; signs.forEach((s) => addEventListener(s, start, { passive: true })); return stop; }, [stage, wallets]);
   const openAccount = () => run('Confirm in your wallet', async () => {
     const [{ chainReader }, { RovixProtocolAbi }] = await Promise.all([import('./signing'), import('@contracts/abi')]);
     // A wallet that already opened one must never pay to open another because this page was slow to notice.

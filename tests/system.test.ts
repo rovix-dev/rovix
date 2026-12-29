@@ -103,7 +103,7 @@ describe('paying from the account', () => {
     expect(p.status).toBe('settled'); expect(p.amount).toBe(usd(0.05).toString()); expect(p.fee).toBe('750');
     expect(await usdc(payout)).toBe(usd(0.05)); expect(await usdc(d.revenue)).toBe(750n);
     const health = (await call('GET', '/health')).body;
-    expect(health.ok).toBe(true);
+    expect(health.ok).toBe(true); expect(health.operator).toMatchObject({ allowed: true, low: false }); expect(health.operator).not.toHaveProperty('gas');
     expect(await verifyReceipt(p.receipt, health.receiptSigner)).toBe(true);
     expect(await verifyReceipt({ ...p.receipt, amount: '1' }, health.receiptSigner)).toBe(false);
     expect(await verifyReceipt(p.receipt, owner.address)).toBe(false);
@@ -343,7 +343,7 @@ describe('from a web page', () => {
     const out = await hit('/session'); expect(out.status).toBe(200); expect((await out.json()).me).toBeNull(); expect(out.headers.get('access-control-allow-origin')).toBeNull();
     const inside = await call('GET', '/session', { session }); expect(inside.body.me.account.address.toLowerCase()).toBe(account.toLowerCase());
     expect((await hit('/assets')).headers.get('access-control-allow-origin')).toBe('*');
-    expect((await hit('/me')).headers.get('access-control-allow-origin')).toBeNull(); expect((await hit('/me')).status).toBe(401);
+    expect((await hit('/me')).status).toBe(401);
   });
   it('says so when another site may read, and stays silent when it may not', async () => {
     const ask = (method: string, path: string) => handle(new Request(`${origin}/api/v1${path}`, { method, headers: { origin: 'https://elsewhere.example' } })), seen = (r: Response) => r.headers.get('access-control-allow-origin');
@@ -352,7 +352,9 @@ describe('from a web page', () => {
     for (const path of ['/receipts/rct_none', '/nothing-here']) { const r = await ask('GET', path); expect(r.status).toBe(404); expect(seen(r)).toBe('*'); }
     // Everything about a person, an agent or a key stays closed, as does every way to change something.
     for (const path of ['/me', '/session', '/agent', '/agent/link', '/agent/payments', '/payments', '/api-keys', '/admin', '/auth/start', '/quotes', '/account/sync', '/sessions/end-all']) expect(seen(await ask('OPTIONS', path)), path).toBeNull();
-    for (const [method, path] of [['GET', '/me'], ['GET', '/agent/link'], ['GET', '/admin'], ['POST', '/auth/start'], ['POST', '/assets'], ['DELETE', '/assets'], ['POST', '/nothing-here']]) expect(seen(await ask(method, path)), `${method} ${path}`).toBeNull();
+    for (const [method, path] of [['POST', '/auth/start'], ['POST', '/assets'], ['DELETE', '/assets'], ['POST', '/nothing-here'], ['POST', '/api-keys'], ['DELETE', '/admin/problems/x'], ['POST', '/account/sync'], ['GET', '/session']]) expect(seen(await ask(method, path)), `${method} ${path}`).toBeNull();
+    // Being told to sign in is readable, and holds nothing else. An agent's own answers still are not.
+    for (const path of ['/me', '/admin', '/agent/link', '/agent', '/payments']) { const r = await ask('GET', path); expect(r.status, path).toBe(401); expect(seen(r), path).toBe('*'); expect(r.headers.get('access-control-allow-credentials')).toBeNull(); expect(Object.keys((await r.json()).error).sort(), path).toEqual(['code', 'message']); }
   });
 });
 

@@ -1,4 +1,8 @@
 /* Rovix. Plaster, ink, one blue for money, one orange for "no". */
+/* Arial, resized to take up the same room as each font until that font arrives. */
+@font-face { font-family: rovix-display; src: local("Arial"); ascent-override: 66.64%; descent-override: 20.12%; line-gap-override: 0%; size-adjust: 119.3%; }
+@font-face { font-family: rovix-body; src: local("Arial"); ascent-override: 92.54%; descent-override: 24.43%; line-gap-override: 0%; size-adjust: 105.53%; }
+@font-face { font-family: rovix-mono; src: local("Arial"); ascent-override: 76.05%; descent-override: 15.21%; line-gap-override: 0%; size-adjust: 131.49%; }
 :root {
   --plaster: #dcdbd4; --plaster-2: #d0cfc7; --paper: #eceae4; --ink: #0d0f13; --ink-2: #1a1d23; --concrete: #aaa99f; --dim: #56574f;
   --blue: #0052ff; --blue-deep: #003cbb; --orange: #d65a32; --orange-ink: #a43c18;
