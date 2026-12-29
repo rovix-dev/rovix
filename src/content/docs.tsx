@@ -57,7 +57,7 @@ npm run dev:local`}</Code></> },
     <p>Limits include the fee. An agent with a $10 limit can never cost you more than $10 in one payment.</p>
     <h2>Credits are different</h2><p>Credit payments do not touch the chain one by one, so the contract cannot check a daily limit on them. For credits, Rovix enforces every limit, and the contract enforces one: the total credits you gave that agent. Give an agent only as many as you could stand to lose.</p>
     <h2>Budgets and refusals</h2><p>A refused payment moves nothing and does not count towards a budget. The agent gets a code such as <code>over_daily_budget</code> and a sentence explaining it.</p></> },
-  { slug: 'models', group: 'Pay', title: 'AI models', about: 'One key for over 200 open models, paid from the same balance.', body: <>
+  { slug: 'models', group: 'Pay', title: 'AI models', about: 'One key for over 100 open models, paid from the same balance.', body: <>
     {!MODELS_ON && <p><b>Not open yet.</b> Everything here is built and tested. It opens once our model provider is connected.</p>}
     <p>Each agent can have a key that works in any tool made for OpenAI. The key spends that agent&rsquo;s money, inside its limits, and can do nothing else.</p>
     <Code label="Setup">{`OPENAI_BASE_URL=${SITE}/v1

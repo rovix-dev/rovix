@@ -14,7 +14,7 @@ import { audit, rateLimit, sha256 } from './auth';
 import { raise, settle as solved } from './watch';
 
 /**
- * One key for over 200 open models, paid from the same balance and inside the same limits as every
+ * One key for over 100 open models, paid from the same balance and inside the same limits as every
  * other payment. The cost of a call is held before it is made and settled to what it really
  * was afterwards. Prompts and answers pass through and are never stored.
  */
