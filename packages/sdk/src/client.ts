@@ -157,19 +157,25 @@ export class Rovix {
     const network = `eip155:${await this.chain()}`;
 
     const ours = accepts.find((a) => a.scheme === 'rovix' && a.network === network && a.extra?.requestId);
-    let accepted: any, payload: any;
+    let accepted: any, payload: any, drew = false;
     if (ours) {
       const paid = await this.pay({ requestId: String(ours.extra.requestId) }, { rail: opts.rail, maxTotal: opts.maxTotal });
       accepted = ours; payload = { receiptId: paid.receipt.id, receipt: paid.receipt };
     } else {
-      const exact = accepts.find((a) => a.scheme === 'exact' && a.network === network && (a.extra?.assetTransferMethod ?? 'eip3009') === 'eip3009');
+      // A service can list several tokens. Take the one in USDC when there is one.
+      const works = accepts.filter((a) => a.scheme === 'exact' && a.network === network && (a.extra?.assetTransferMethod ?? 'eip3009') === 'eip3009'), usdc = String((await this.config()).contracts.usdc).toLowerCase();
+      const exact = works.find((a) => String(a.asset).toLowerCase() === usdc) ?? works[0];
       if (!exact) throw new RovixError('unsupported_payment', `This service does not offer a way to pay that works on ${network}.`, 402, { accepts });
       if (!opts.allowExact) throw new RovixError('exact_not_enabled', "This service takes standard x402 payments. Pass allowExact: true to pay it from the agent's own key.", 402);
-      ({ accepted, payload } = await this.payExact(exact, opts.maxTotal));
+      ({ accepted, payload, drew } = await this.payExact(exact, opts.maxTotal));
     }
     const headers = new Headers(init.headers);
-    headers.set('payment-signature', encode({ x402Version: 2, resource: need.resource, accepted, payload }));
-    return this.http(input, { ...init, headers });
+    headers.set('payment-signature', encode({ x402Version: 2, resource: need.resource, accepted, payload, ...(need.extensions ? { extensions: need.extensions } : {}) }));
+    let answer = await this.http(input, { ...init, headers });
+    // Money drawn a moment ago may not have reached the service's view of Base yet. Asking again
+    // sends the same signed payment, which USDC accepts only once, so this can never pay twice.
+    for (const wait of drew ? [1000, 2000, 4000] : []) { if (answer.status !== 402) break; await sleep(wait); answer = await this.http(input, { ...init, headers }); }
+    return answer;
   }
 
   /**
@@ -188,14 +194,14 @@ export class Rovix {
     const { ownBalance, minimumPayment } = await this.status(), short = value - BigInt(ownBalance), min = BigInt(minimumPayment);
     if (short > 0n) await this.pay({ payee: this.signer.address, amount: short > min ? short : min }, { rail: await this.fromAccountOrStock({ payee: this.signer.address, amount: short > min ? short : min }) });
     const now = Math.floor(Date.now() / 1000), nonce = `0x${randomNonce().toString(16).padStart(64, '0')}` as Hex;
-    const authorization = { from: this.signer.address, to: getAddress(exact.payTo), value: value.toString(), validAfter: String(now - 60), validBefore: String(now + Math.min(Number(exact.maxTimeoutSeconds) || 60, 600)), nonce };
+    const authorization = { from: this.signer.address, to: getAddress(exact.payTo), value: value.toString(), validAfter: String(now - 600), validBefore: String(now + Math.min(Number(exact.maxTimeoutSeconds) || 60, 600)), nonce };
     const signature = await this.signer.signTypedData({
       domain: { name: exact.extra?.name, version: exact.extra?.version, chainId: await this.chain(), verifyingContract: c.contracts.usdc },
       types: { TransferWithAuthorization: [{ name: 'from', type: 'address' }, { name: 'to', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'validAfter', type: 'uint256' }, { name: 'validBefore', type: 'uint256' }, { name: 'nonce', type: 'bytes32' }] },
       primaryType: 'TransferWithAuthorization',
       message: { from: authorization.from, to: authorization.to, value, validAfter: BigInt(authorization.validAfter), validBefore: BigInt(authorization.validBefore), nonce },
     });
-    return { accepted: exact, payload: { signature, authorization } };
+    return { accepted: exact, payload: { signature, authorization }, drew: short > 0n };
   }
 
   private async pickRail(target: PayTarget): Promise<Rail> {

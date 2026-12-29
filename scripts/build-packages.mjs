@@ -12,7 +12,7 @@ const version = JSON.parse(readFileSync('packages/sdk/package.json', 'utf8')).ve
 if (JSON.parse(readFileSync('packages/mcp/package.json', 'utf8')).version !== version) throw new Error('The SDK and the MCP server share one version number.');
 for (const p of ['sdk', 'mcp']) { for (const f of readdirSync(`packages/${p}/src`).sort()) print.update(f).update(readFileSync(`packages/${p}/src/${f}`)); print.update(readFileSync(`packages/${p}/package.json`)).update(readFileSync(`packages/${p}/README.md`)); }
 const now = print.digest('hex');
-if (!known[version]) { if (process.env.CI || process.env.VERCEL) throw new Error(`Version ${version} is not in packages/released.json. Run npm run packages and commit it.`); known[version] = now; writeFileSync('packages/released.json', JSON.stringify(known, null, 2) + '\n'); }
+if (!known[version]) { if (process.env.CI || process.env.VERCEL) throw new Error(`Version ${version} is not in packages/released.json. Run npm run packages:build and commit it.`); known[version] = now; writeFileSync('packages/released.json', JSON.stringify(known, null, 2) + '\n'); }
 else if (known[version] !== now) throw new Error(`The packages changed after version ${version} was released. Give both package.json files a new version.`);
 
 for (const p of ['sdk', 'mcp']) rmSync(`packages/${p}/dist`, { recursive: true, force: true });
@@ -23,6 +23,8 @@ execFileSync('node', ['node_modules/typescript/bin/tsc', '-p', 'packages/sdk'], 
 await build({ entryPoints: ['packages/mcp/src/index.ts'], outfile: 'packages/mcp/dist/index.js', bundle: true, format: 'esm', platform: 'node', target: 'node20', banner: { js: '#!/usr/bin/env node' }, define, alias: { '@rovix/sdk/node': './packages/sdk/src/node.ts', '@rovix/sdk': './packages/sdk/src/index.ts' }, external: ['viem', 'viem/*', 'zod', '@modelcontextprotocol/*'] });
 chmodSync('packages/mcp/dist/index.js', 0o755);
 rmSync('public/sdk', { recursive: true, force: true }); mkdirSync('public/sdk', { recursive: true });
+// Earlier versions stay where they were, byte for byte. Save the live files in packages/archive before giving a new number.
+for (const v of Object.keys(known)) if (v !== version) for (const p of ['sdk', 'mcp']) copyFileSync(`packages/archive/rovix-${p}-${v}.tgz`, `public/sdk/rovix-${p}-${v}.tgz`);
 for (const p of ['sdk', 'mcp']) {
   const [{ filename }] = JSON.parse(execFileSync('npm', ['pack', '--json', '--pack-destination', '../../public/sdk'], { cwd: `packages/${p}` }));
   // The link without a number always has the newest, for trying it out.

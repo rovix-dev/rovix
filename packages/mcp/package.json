@@ -1,6 +1,6 @@
 {
   "name": "@rovix/mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "MCP server that lets an agent check its Rovix budget and pay for services within it.",
   "type": "module",
   "bin": {

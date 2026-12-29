@@ -281,13 +281,14 @@ describe('selling to agents', () => {
   });
 
   it('pays a standard x402 service that has never heard of Rovix', async () => {
-    const shop = user(11).address; let price = 250_000n;
+    const shop = user(11).address; let price = 250_000n, behind = 0; const sent: any[] = [];
     const x402: typeof fetch = async (i, init) => {
       const req = new Request(i as any, init); if (!req.url.startsWith('http://x402')) return handle(req);
-      const need = { x402Version: 2, resource: { url: req.url }, accepts: [{ scheme: 'exact', network: 'eip155:31337', amount: price.toString(), asset: d.usdc, payTo: shop, maxTimeoutSeconds: 60, extra: { name: 'USDC', version: '2' } }] };
+      const need = { x402Version: 2, resource: { url: req.url }, extensions: { bazaar: { info: { input: { type: 'http', method: 'GET' } } } }, accepts: [{ scheme: 'exact', network: 'eip155:31337', amount: '1', asset: shop, payTo: shop, maxTimeoutSeconds: 60, extra: { name: 'Other', version: '1' } }, { scheme: 'exact', network: 'eip155:31337', amount: price.toString(), asset: d.usdc, payTo: shop, maxTimeoutSeconds: 60, extra: { name: 'USDC', version: '2' } }] };
       const h = req.headers.get('payment-signature');
       if (!h) return new Response('{}', { status: 402, headers: { 'payment-required': btoa(JSON.stringify(need)) } });
-      const { payload: { authorization: z, signature } } = JSON.parse(atob(h));
+      const said = JSON.parse(atob(h)), { payload: { authorization: z, signature } } = said; sent.push(said);
+      if (behind-- > 0) return new Response('{}', { status: 402, headers: { 'payment-required': btoa(JSON.stringify({ ...need, error: 'insufficient_funds' })) } });
       await c.write(user(12), d.usdc, TestUSDC.abi, 'transferWithAuthorization', [z.from, z.to, BigInt(z.value), BigInt(z.validAfter), BigInt(z.validBefore), z.nonce, signature]);
       return Response.json({ ok: true });
     };
@@ -295,10 +296,15 @@ describe('selling to agents', () => {
     expect(await code(a.fetch('http://x402.test/data'))).toBe('exact_not_enabled');
     expect((await a.fetch('http://x402.test/data', {}, { allowExact: true })).status).toBe(200);
     expect(await usdc(shop)).toBe(usd(0.25)); expect(await usdc(agentAddr)).toBe(0n);
+    expect(sent[0].extensions.bazaar.info.input.method).toBe('GET'); expect(sent[0].accepted.asset).toBe(d.usdc);
     // Under the minimum: draw once, then spend what is left without another draw.
     price = 10_000n; const drawn = async () => BigInt((await agent.status()).payments);
     const before = await drawn(); for (let i = 0; i < 5; i++) expect((await a.fetch('http://x402.test/data', {}, { allowExact: true })).status).toBe(200);
     expect(await drawn()).toBe(before + 1n); expect(await usdc(agentAddr)).toBe(0n); expect(await usdc(shop)).toBe(usd(0.3));
+    // A service that has not seen the draw yet is asked again with the same signed payment.
+    price = 60_000n; behind = 1; sent.length = 0;
+    expect((await a.fetch('http://x402.test/data', {}, { allowExact: true })).status).toBe(200);
+    expect(sent).toHaveLength(2); expect(sent[0]).toEqual(sent[1]); expect(await usdc(shop)).toBe(usd(0.36));
   });
 
   it('confirms an on-chain refund and refuses to count it twice', async () => {

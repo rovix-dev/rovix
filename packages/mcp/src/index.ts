@@ -40,7 +40,9 @@ server.registerTool('rovix_fetch', { title: 'Call a paid service', description: 
   ({ url, method, body, content_type, max_usd }) => run(async () => {
     const r = await (await rovix()).fetch(url, { method, body, headers: body ? { 'content-type': content_type } : {} }, { maxTotal: units(max_usd), allowExact: true });
     const text = await r.text();
-    return `Status ${r.status}\n\n${text.length > 40_000 ? `${text.slice(0, 40_000)}\n[cut at 40,000 characters]` : text}`;
+    // A service that still says 402 gives its reason in a header, often with an empty body.
+    let why = ''; if (r.status === 402) try { why = String(JSON.parse(Buffer.from(r.headers.get('payment-required') ?? '', 'base64').toString()).error ?? '').slice(0, 300); } catch {}
+    return `Status ${r.status}${why ? `: ${why}` : ''}\n\n${text.length > 40_000 ? `${text.slice(0, 40_000)}\n[cut at 40,000 characters]` : text}`;
   }));
 
 server.registerTool('rovix_desk', { title: 'Trading desk', description: "This agent's trading desk: cash, holdings, limits and results. `realMoney` says whether the money is real or pretend.", inputSchema: {}, annotations: { readOnlyHint: true } }, () => run(async () => { const d = await (await rovix()).desk(); return JSON.stringify({ realMoney: !d.practice, plan: d.planName, worthUsd: Number(d.value) / 1e6, cashUsd: Number(d.cash) / 1e6, returnPercent: d.returnBps / 100, frozen: d.frozen, notBuying: d.stopped, limits: { perTradeUsd: Number(d.limits.perTrade) / 1e6, perDayUsd: Number(d.limits.daily) / 1e6, tradedTodayUsd: Number(d.tradedToday) / 1e6 }, holdings: d.holdings.map((h: any) => ({ market: h.market, units: Number(h.units) / 1e8, worthUsd: h.value === null ? null : Number(h.value) / 1e6 })) }, null, 1); }));
