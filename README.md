@@ -6,7 +6,7 @@ The account layer for AI agents on Base: the money they spend, and the record th
 
 ## Token
 
-$ROVIX is on Base at [`0x3F0cFcc1A9BC963279F9EdF23EBDfe9aE024cCCC`](https://basescan.org/token/0x3F0cFcc1A9BC963279F9EdF23EBDfe9aE024cCCC). Anything at another address is not ours. Fee discounts are not switched on yet.
+$ROVIX is on Base at [`0x3F0cFcc1A9BC963279F9EdF23EBDfe9aE024cCCC`](https://basescan.org/token/0x3F0cFcc1A9BC963279F9EdF23EBDfe9aE024cCCC). Anything at another address is not ours. Holding it lowers the fees on payments and AI models. The levels are in `src/lib/token.ts`.
 
 ## Try it on your machine
 

@@ -1,5 +1,6 @@
 import { deployEarn, deployTrade } from './chain';
 import { db } from './db';
+import { recordHoldings } from './fees';
 import { closeLost } from './models';
 import { chargeModels, collectCredits, sealReceipts, sendEarnings, sendStatements, sendTrades, settlePending } from './payments';
 import { reconcileAccount, reconcileReserve } from './reconcile';
@@ -19,6 +20,7 @@ export async function runJobs() {
   await step('sync', async () => { const r = await sync(60), d = await db(); if (r.behind > 3000n) await raise(d.query, 'behind'); else await settle(d.query, 'behind'); return { behind: r.behind.toString() }; });
   await step('settle', async () => { await settlePending(); return 'done'; });
   await step('collect', () => collectCredits());
+  await step('holders', () => recordHoldings());
   await step('models', async () => { await closeLost(); return chargeModels(); });
   await step('earnings', async () => { await deployEarn(); return sendEarnings(); });
   await step('receipts', () => sealReceipts());

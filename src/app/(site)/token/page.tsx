@@ -2,19 +2,21 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Code } from '@/components/code';
 import { Transparency } from '@/components/transparency';
-import { ROVIX } from '@/content/site';
+import { ROVIX, STANDARD, TIERS, aiFee } from '@/lib/token';
 
-export const metadata: Metadata = { title: 'Token', description: '$ROVIX is live on Base. See its official address, how it will lower the fees on AI models and payments, and what happens to the fees Rovix collects.' };
+const percent = (bps: number) => `${(bps / 100).toFixed(2)}%`;
+
+export const metadata: Metadata = { title: 'Token', description: '$ROVIX is live on Base. See its official address, how it lowers the fees on AI models and payments, and what happens to the fees Rovix collects.' };
 
 export default function Token() {
   return (
     <>
-      <header className="page-top"><h1 className="d d1">Run your agents for less</h1><p className="lede">The more $ROVIX you hold, the less you will pay in fees on AI models and payments. It is live on Base. The discounts are not switched on yet.</p>
+      <header className="page-top"><h1 className="d d1">Run your agents for less</h1><p className="lede">The more $ROVIX you hold, the less you pay in fees on AI models and payments.</p>
         <div style={{ maxWidth: 620, minWidth: 0 }}><Code label="The address of $ROVIX on Base">{ROVIX.address}</Code>
           <p style={{ margin: '14px 0 18px' }}>This is the only $ROVIX. Anything at another address is not ours.</p>
           <p style={{ display: 'flex', flexWrap: 'wrap', gap: '10px 28px' }}><a className="link" href={`https://basescan.org/token/${ROVIX.address}`} target="_blank" rel="noreferrer">See it on BaseScan</a><a className="link" href={`https://www.clanker.world/clanker/${ROVIX.address}`} target="_blank" rel="noreferrer">See it on Clanker</a></p></div></header>
-      <section className="sec paper split" aria-labelledby="tiers"><div><h2 id="tiers" className="d d2">Hold it, pay less</h2><p className="lede" style={{ marginTop: 18 }}>A lower fee on AI models, payments and stock settlement. We use your lowest balance from the last 24 hours.</p></div>
-        <div className="scroll" tabIndex={0}><table className="rows"><thead><tr><th scope="col">Tier</th><th scope="col">Holding needed</th><th scope="col" className="num">Payment fee</th><th scope="col" className="num">AI fee</th></tr></thead><tbody>{[['Standard', 'None', '1.50%', '8.00%'], ['Tier 1', 'To be set', '1.00%', '5.33%'], ['Tier 2', 'To be set', '0.50%', '2.67%'], ['Tier 3', 'To be set', '0.00%', '0.00%']].map((r) => <tr key={r[0]}><th scope="row">{r[0]}</th><td>{r[1]}</td><td className="num">{r[2]}</td><td className="num">{r[3]}</td></tr>)}</tbody></table></div>
+      <section className="sec paper split" aria-labelledby="tiers"><div><h2 id="tiers" className="d d2">Hold it, pay less</h2><p className="lede" style={{ marginTop: 18 }}>A lower fee on AI models, payments and stock settlement. Hold it in the wallet that owns your account. It starts a day after you first hold enough.</p></div>
+        <div className="scroll" tabIndex={0}><table className="rows"><thead><tr><th scope="col">Tier</th><th scope="col">Holding needed</th><th scope="col" className="num">Payment fee</th><th scope="col" className="num">AI fee</th></tr></thead><tbody>{[['Standard', 'None', percent(STANDARD.bps), percent(STANDARD.aiBps)], ...TIERS.map((t) => [t.name, t.tokens.toLocaleString('en-US'), percent(t.bps), percent(aiFee(STANDARD.aiBps, t.bps))])].map((r) => <tr key={r[0]}><th scope="row">{r[0]}</th><td>{r[1]}</td><td className="num">{r[2]}</td><td className="num">{r[3]}</td></tr>)}</tbody></table></div>
       </section>
       <section className="sec split" aria-labelledby="facts"><h2 id="facts" className="d d2">The token itself</h2>
         <table className="rows"><tbody>{[['Name', 'Rovix, ROVIX'], ['Network', 'Base'], ['Supply', '1,000,000,000'], ['Tax', '2% when you buy, 2% when you sell'], ['Launched', '29 December 2026, on Clanker']].map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}</tbody></table></section>

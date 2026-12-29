@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { getAddress, isAddress } from 'viem';
 import { RovixAccountAbi } from '@contracts/abi';
+import { STANDARD } from '@/lib/token';
 import { call, useAction, useLoad, useRovix } from './state';
 import { AppsRow } from './apps';
 import { Addr, Busy, Copy, Dialog, Field, Skeleton, usd, when } from './ui';
@@ -19,7 +20,8 @@ export function Settings() {
         <AppsRow />
         <tr><th scope="row">Selling</th><td>Charge other people&rsquo;s agents for a service you run.</td><td><Link className="btn small quiet" href="/app/selling">Open</Link></td></tr>
         {health.admin && <tr><th scope="row">Running Rovix</th><td>Pause payments, server keys and earnings.</td><td><Link className="btn small quiet" href="/app/admin">Open</Link></td></tr>}
-        <tr><th scope="row">Fee</th><td>{(data!.feeBps / 100).toFixed(2)}% of each payment{health.modelFeeBps !== null && `, and ${health.modelFeeBps / 100}% on top of AI model prices`}</td><td /></tr>
+        <tr><th scope="row">Fee</th><td>{(data!.feeBps / 100).toFixed(2)}% of each payment{data!.modelFeeBps !== null && `, and ${data!.modelFeeBps / 100}% on top of AI model prices`}</td><td /></tr>
+        {data!.holding && <tr><th scope="row">$ROVIX</th><td>{data!.holding.next ? `Your fee drops to ${(data!.holding.next.bps / 100).toFixed(2)}% around ${when(data!.holding.next.at)}, if you still hold enough.` : data!.feeBps < STANDARD.bps ? `The ${data!.holding.held.toLocaleString('en-US')} you hold lower your fees.` : 'Hold it in this wallet for a day and your fees go down.'}</td><td><Link className="btn small quiet" href="/token">Levels</Link></td></tr>}
       </tbody></table>
       <details className="fold" style={{ marginTop: 56 }} onToggle={(e) => setMore((e.target as HTMLDetailsElement).open || more)}><summary>Advanced</summary><div>{more && <Advanced />}</div></details>
     </>

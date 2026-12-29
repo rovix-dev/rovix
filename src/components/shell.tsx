@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Mark } from './mark';
 import { Menu } from './menu';
-import { ROVIX } from '@/content/site';
+import { ROVIX } from '@/lib/token';
 import { Track } from './track';
 
 const STOPS = [['/product', 'Product'], ['/developers', 'Developers'], ['/analytics', 'Record'], ['/token', 'Token'], ['/docs', 'Docs']] as const;

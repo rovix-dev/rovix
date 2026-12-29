@@ -1,3 +1,4 @@
+import { ROVIX, TIERS } from '@/lib/token';
 import { isAddress, isHex, type Address, type Hex } from 'viem';
 import { FEATHERLESS } from '@/lib/featherless';
 import { EARN, TRADE, REGISTRIES, RELEASE, networkFor, type Network } from '@/lib/network';
@@ -55,9 +56,10 @@ let cached: Env | undefined;
 export function env(): Env {
   if (cached) return cached;
   const network = networkFor(process.env.NEXT_PUBLIC_ROVIX_CHAIN);
-  const token = addr('ROVIX_TOKEN_ADDRESS');
+  // On Base these come from src/lib/token.ts, which the site shows. Setting them here replaces that, and "off" stops all discounts.
+  const ours = network.id === ROVIX.chain, asked = process.env.ROVIX_FEE_TIERS?.trim() || (ours ? TIERS.map((t) => `${t.tokens}:${t.bps}`).join() : ''), token = addr('ROVIX_TOKEN_ADDRESS') ?? (ours ? ROVIX.address : null);
   // "1000:100,10000:50" means 1,000 tokens for a 1.00% fee, 10,000 for 0.50%.
-  const tiers = (process.env.ROVIX_FEE_TIERS ?? '').split(',').filter(Boolean).map((t) => {
+  const tiers = (asked === 'off' ? '' : asked).split(',').filter(Boolean).map((t) => {
     const m = /^(\d+):(\d+)$/.exec(t.trim());
     if (!m || Number(m[2]) > 150) throw new Error('ROVIX_FEE_TIERS must look like 1000:100,10000:50,100000:0');
     return { min: BigInt(m[1]), bps: Number(m[2]) };

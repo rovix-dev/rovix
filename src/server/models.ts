@@ -5,6 +5,7 @@ import { choose, costOf, fits, read, type ModelInfo } from '@/lib/router';
 import { db, newId, type Query, type Row } from './db';
 import { env } from './env';
 import { ApiError } from './errors';
+import { aiFee } from '@/lib/token';
 import { feeBpsFor, standardFeeBps } from './fees';
 import { L, balance, post } from './ledger';
 import { earnedFor, earningsLeft } from './earn';
@@ -88,7 +89,7 @@ export const charge = (usd: number, bps: number) => micro(usd * (1 + bps / 10_00
 
 async function feeFor(q: Query, account: string) {
   const [{ owner }] = await q('select owner from accounts where address = $1', [account]), [mine, all] = await Promise.all([feeBpsFor(q, owner), standardFeeBps()]);
-  return all ? Math.round((env().models!.feeBps * mine) / all) : env().models!.feeBps;
+  return aiFee(env().models!.feeBps, mine, all);
 }
 
 /**

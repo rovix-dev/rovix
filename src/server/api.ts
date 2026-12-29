@@ -10,7 +10,8 @@ import { env, missingSetup } from './env';
 import { ApiError, notFound } from './errors';
 import { adminView, isAdmin, problems, settle } from './watch';
 import { fromHere, originOf, ownOrigin } from './origin';
-import { feeBpsFor } from './fees';
+import { aiFee } from '@/lib/token';
+import { holdingOf, standardFeeBps } from './fees';
 import { L, balance, post } from './ledger';
 import { callView, createAgentKey, modelKeyWorks, modelsReady, settleUsed } from './models';
 import { ownerMayUseStocks, requireOffered, stocksOffered, stocksOverview } from './stocks';
@@ -148,8 +149,8 @@ on('GET', '/session', 'public', async (c) => {
 // ------------------------------------------------------------------ account
 
 const account = async (dev: Row) => {
-  const a = await accountOf(dev), d = await db(), [feeBps, view] = await Promise.all([feeBpsFor(d.query, a.owner), overview(a.address)]);
-  return { account: accountView(a), feeBps, ...view };
+  const a = await accountOf(dev), d = await db(), [standard, holding, view] = await Promise.all([standardFeeBps(), holdingOf(d.query, a.owner), overview(a.address)]), feeBps = holding?.bps ?? standard;
+  return { account: accountView(a), feeBps, modelFeeBps: env().models ? aiFee(env().models!.feeBps, feeBps, standard) : null, holding, ...view };
 };
 on('GET', '/account', 'read', (c) => account(c.dev!));
 

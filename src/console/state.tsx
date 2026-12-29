@@ -20,7 +20,7 @@ export interface Agent {
   categories: string[] | null; payees: Address[]; allocated: string; available: string; reserved: string; credits: string; creditRelease: { amount: string; releaseAt: string } | null;
   spentToday: string; spentThisMonth: string; spentTotal: string; payments: number; lastPaymentAt: string | null; identity: string | null;
 }
-export interface Account { account: { address: Address; owner: Address; frozen: boolean; hold: string | null; reconciledAt: string | null }; feeBps: number; totals: Record<'funded' | 'withdrawn' | 'spent' | 'volume' | 'fees' | 'inAccount' | 'free' | 'withAgents' | 'reserved' | 'creditsFree' | 'creditsWithAgents', string> & { pending: number; activeAgents: number }; agents: Agent[] }
+export interface Account { account: { address: Address; owner: Address; frozen: boolean; hold: string | null; reconciledAt: string | null }; feeBps: number; modelFeeBps: number | null; holding: { bps: number; held: number; next: { bps: number; at: string } | null } | null; totals: Record<'funded' | 'withdrawn' | 'spent' | 'volume' | 'fees' | 'inAccount' | 'free' | 'withAgents' | 'reserved' | 'creditsFree' | 'creditsWithAgents', string> & { pending: number; activeAgents: number }; agents: Agent[] }
 type Stage = 'loading' | 'setup' | 'offline' | 'connect' | 'signin' | 'open' | 'ready';
 interface Boot { missing: { name: string; what: string }[]; protocol: Address | null; models: boolean; modelFeeBps: number | null; stocks: boolean; registry: Address | null; earn: Address | null; trade: Address | null; admin?: boolean; contracts: { usdc: Address | null }; me: Me | null; account: Account | null }
 interface Me { wallet: Address; account: { address: Address } | null; provider: any }

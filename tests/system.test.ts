@@ -477,7 +477,7 @@ describe('keeping it honest', () => {
   });
 
   it('gives holders a lower fee only for tokens held a full day', async () => {
-    const { TestToken } = await import('../contracts/abi/test'), { feeBpsFor } = await import('@/server/fees');
+    const { TestToken } = await import('../contracts/abi/test'), { feeBpsFor, holdingOf, recordHoldings } = await import('@/server/fees');
     const token = await c.deploy(d.admin, TestToken.abi, TestToken.bytecode, ['T', 'T']), wallet = user(14).address.toLowerCase(), q = (await db()).query;
     Object.assign(process.env, { ROVIX_TOKEN_ADDRESS: token, ROVIX_FEE_TIERS: '1000:100,10000:50,100000:0' }); resetEnv();
     const snap = (hours: number, whole: number) => q("insert into token_snapshots (wallet, taken_at, balance) values ($1, now() - make_interval(hours => $2), $3)", [wallet, hours, (BigInt(whole) * 10n ** 18n).toString()]);
@@ -487,6 +487,11 @@ describe('keeping it honest', () => {
     await snap(25, 20_000); expect(await feeBpsFor(q, wallet)).toBe(50);
     await snap(12, 1_500); expect(await feeBpsFor(q, wallet)).toBe(100); // Dipped during the day.
     await snap(6, 0); expect(await feeBpsFor(q, wallet)).toBe(150);
+    // It says when the lower fee starts: a day after the first look since the balance was too low.
+    const h = (await holdingOf(q, wallet))!; expect(h).toMatchObject({ bps: 150, held: 20_000, next: { bps: 50 } }); expect(Math.abs(h.next!.at.getTime() - Date.now() - 24 * 3600_000)).toBeLessThan(120_000);
+    // Everyone with an account is looked at every hour, whether or not they come by, and not more often.
+    const owners = (await q('select owner from accounts')).map((r) => r.owner as string); await q('delete from token_snapshots'); expect(await recordHoldings()).toBe(owners.length); expect(await recordHoldings()).toBe(0);
+    await q("update token_snapshots set taken_at = now() - interval '1 hour'"); expect(await recordHoldings()).toBe(owners.length); expect((await q('select count(*)::int as n from token_snapshots'))[0].n).toBe(owners.length * 2);
     delete process.env.ROVIX_TOKEN_ADDRESS; delete process.env.ROVIX_FEE_TIERS; resetEnv();
   });
 
