@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Mark } from './mark';
 import { Menu } from './menu';
+import { ROVIX } from '@/content/site';
 import { Track } from './track';
 
 const STOPS = [['/product', 'Product'], ['/developers', 'Developers'], ['/analytics', 'Record'], ['/token', 'Token'], ['/docs', 'Docs']] as const;
@@ -31,7 +32,7 @@ export function Footer() {
         <ul><li><Link href="/docs">Documentation</Link></li><li><Link href="/docs/status">What works today</Link></li><li><Link href="/docs/security">Security</Link></li><li><a href="https://github.com/rovix-dev/rovix">GitHub</a></li></ul>
         <ul><li><Link href="/legal/terms">Terms of Service</Link></li><li><Link href="/legal/privacy">Privacy Policy</Link></li></ul>
       </div>
-      <p className="foot-end m"><span>© {new Date().getFullYear()} Rovix</span></p>
+      <p className="foot-end m"><span>© {new Date().getFullYear()} Rovix</span><Link href="/token">$ROVIX on Base {ROVIX.short}</Link></p>
       <div className="wide" aria-hidden="true">Rovix</div>
     </footer>
   );

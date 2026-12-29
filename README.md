@@ -4,6 +4,10 @@
 
 The account layer for AI agents on Base: the money they spend, and the record they earn. You fund one balance and set the limits. Agents use it for AI models, services and each other, can settle a bill from a tokenized stock you hold, and leave a receipt for everything, sealed on Base every hour.
 
+## Token
+
+$ROVIX is on Base at [`0x3F0cFcc1A9BC963279F9EdF23EBDfe9aE024cCCC`](https://basescan.org/token/0x3F0cFcc1A9BC963279F9EdF23EBDfe9aE024cCCC). Anything at another address is not ours. Fee discounts are not switched on yet.
+
 ## Try it on your machine
 
 Needs Node 22 or later. Starts a local chain, deploys the contracts, creates test USDC and opens the site.

@@ -66,3 +66,5 @@ pre.code { font-family: var(--mono); font-stretch: 75%; font-size: 14px; line-he
 @media (max-width: 899px) and (orientation: portrait) { .gate-say .lede { text-align: center; font-size: clamp(19px, 3vw, 27px); } }
 /* Tables fit the phone instead of sliding off it */
 @media (max-width: 899px) { .scroll .rows th, .scroll .rows td { padding-right: 12px; } .scroll .rows td:last-child { padding-right: 0; } .scroll .rows code, .scroll .rows .m { overflow-wrap: anywhere; } } @media (max-width: 480px) { .scroll .rows { font-size: 15.5px; } .scroll .rows th, .scroll .rows td { padding-right: 9px; } }
+/* A contract address is never cut short. */
+.page-top .code { white-space: pre-wrap; overflow-wrap: anywhere; }
