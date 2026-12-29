@@ -19,10 +19,11 @@ export const SCORES: Record<string, number> = {
 const plain = (id: string) => RAW.test(id) && !/^Qwen\/Qwen(3|[4-9])/.test(id);
 export const offered = (m: any): boolean => typeof m?.id === 'string' && LABS.has(m.id.split('/')[0]) && !m.is_gated && m.available_on_current_plan !== false && Number(m.context_length) >= 8192 && !NOT_CHAT.test(m.id) && !plain(m.id);
 
-/** The most used two thousand, which holds everything above. The key goes along, so what our plan cannot run is marked. */
+/** The most used models first. Pages come back part-filled, with fewer than asked for, so it takes four to hold everything above. The key goes along, so what our plan cannot run is marked. */
 export async function listModels(url: string, key: string): Promise<{ data: any[]; keyWorks: boolean }> {
   const page = async (n: number) => { const r = await fetch(`${url}/models?per_page=1000&page=${n}`, { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000), cache: 'no-store' }); if (!r.ok) throw new Error(`the model list answered ${r.status}`); return (((await r.json()) as any).data ?? []) as any[]; };
-  const all = (await Promise.all([page(1), page(2)])).flat(), seen = new Set<string>();
+  // The first page has nearly all of what people use. A later one that fails only makes the list shorter.
+  const all = (await Promise.all([page(1), ...[2, 3, 4].map((n) => page(n).catch(() => []))])).flat(), seen = new Set<string>();
   return { keyWorks: all.some((m) => 'available_on_current_plan' in m), data: all.filter((m) => offered(m) && !seen.has(m.id) && seen.add(m.id)).map((m) => ({
     id: m.id, name: m.id.split('/')[1], context_length: m.context_length, max_tokens: m.max_completion_tokens, pricing: { prompt: m.pricing?.prompt, completion: m.pricing?.completion },
     architecture: { input_modalities: m.features?.image_input ? ['text', 'image'] : ['text'] }, supported_parameters: [...(m.features?.tool_use ? ['tools'] : []), 'response_format'],

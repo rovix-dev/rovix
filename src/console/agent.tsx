@@ -9,7 +9,7 @@ import type { Category } from '@/lib/policy';
 import { call, useAction, useRovix, type Agent } from './state';
 import { LimitFields, START, limitError, onChain, parsePayees, type LimitForm } from './limits';
 import { ConnectAgent, keep, type Fresh } from './connect-agent';
-import { GiveMoney } from './funds';
+import { GiveMoney, settleAi } from './funds';
 import { MakePublic } from './identity';
 import { AiKey, CallTable } from './models';
 import { PaymentTable } from './payments';
@@ -81,7 +81,7 @@ export function AgentPage({ id }: { id: string }) {
       {open === 'move' && <MoveDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'name' && <NameDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'key' && <KeyDialog a={a} onClose={() => setOpen(null)} />}
-      {open === 'close' && <Dialog title={`Close ${a.name}?`} onClose={() => setOpen(null)}><p>It stops for good and cannot be reopened. {usd(a.allocated)} returns to your account.{a.credits !== '0' && ` Its ${usd(a.credits)} in credits stay with its key until you take them back under Credits.`}</p>{error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button type="button" className="btn stop" disabled={!!busy} onClick={async () => { if (await status('disableAgent', `${a.name} is closed`)) setOpen(null); }}><Busy on={busy} busy="Confirm in your wallet">Close agent</Busy></button></div></Dialog>}
+      {open === 'close' && <Dialog title={`Close ${a.name}?`} onClose={() => setOpen(null)}><p>It stops for good and cannot be reopened. {usd(a.allocated)} returns to your account.{a.credits !== '0' && ` Its ${usd(a.credits)} in credits stay with its key until you take them back under Credits.`}</p>{error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button type="button" className="btn stop" disabled={!!busy} onClick={async () => { if (await run('Confirm in your wallet', async () => { await settleAi([a]); await tx({ ...acct, functionName: 'disableAgent', args: [idn] }); }, `${a.name} is closed`)) setOpen(null); }}><Busy on={busy} busy="Confirm in your wallet">Close agent</Busy></button></div></Dialog>}
     </>
   );
 }

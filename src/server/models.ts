@@ -109,6 +109,9 @@ const chargeNow = async (account: string) => { await chargeModels(false, account
 /** After a call: anything near the most this account may owe is charged at once, so the next call does not have to wait for it. */
 export async function chargeIfNear(call: string) { const q = (await db()).query, [c] = await q('select account from ai_calls where id = $1', [call]); if (!c) return; const account = c.account as string, s = await standing(q, account); if (s.due * 2n >= s.trust) await chargeNow(account); }
 
+/** Before an owner takes money back: what is already used is charged first, if it is worth the network fee. Their money never waits for this. */
+export async function settleUsed(account: string) { const q = (await db()).query; if ((await standing(q, account)).due >= 10_000n) await chargeNow(account).catch((e) => console.error('charging before a withdrawal:', e.message)); }
+
 interface Open { id: string; model: ModelInfo; bps: number; maxTokens: number; held: bigint; inputTokens: number }
 
 /** Checks every rule and holds the most this call could cost, all with the agent locked. */
@@ -152,21 +155,35 @@ async function open(agentId: string, asked: string, body: any, busy: string[] = 
   });
 }
 
-/** Settle a call to what it really cost. `usage` is null when it never ran, and then it is free. */
-export async function finish(id: string, usage: { input: number; output: number; usd: number; bps: number } | null) {
-  await (await db()).tx(async (q) => {
-    const [c] = await q("select * from ai_calls where id = $1 and status = 'open' for update", [id]); if (!c) return;
+/** An answer with nothing in it is on us while it costs next to nothing. More than this many a day is no accident. */
+const EMPTY_IS_FREE = 1_000n, EMPTY_A_DAY = 20;
+/** Settle a call to what it really cost. `usage` is null when it never ran, and then it is free. `empty` means it ran and said nothing. Tells whether an empty one was free. */
+export async function finish(id: string, usage: { input: number; output: number; usd: number; bps: number } | null, empty = false): Promise<boolean> {
+  return (await db()).tx(async (q) => {
+    const [c] = await q("select * from ai_calls where id = $1 and status = 'open' for update", [id]); if (!c) return false;
+    const free = !!usage && empty && charge(usage.usd, usage.bps) <= EMPTY_IS_FREE && (await q("select count(*)::int as n from ai_calls where account = $1 and status = 'failed' and output_tokens > 0 and created_at > now() - interval '1 day'", [c.account]))[0].n < EMPTY_A_DAY;
     const [agent] = await q('select * from agents where id = $1 for update', [c.agent_id]);
-    const lent = c.source === 'earnings', stillHeld = lent ? c.held : await balance(q, L.held(c.agent_id)), hold = c.held < stillHeld ? c.held : stillHeld, full = usage ? charge(usage.usd, usage.bps) : 0n;
+    const lent = c.source === 'earnings', stillHeld = lent ? c.held : await balance(q, L.held(c.agent_id)), hold = c.held < stillHeld ? c.held : stillHeld, full = usage && !free ? charge(usage.usd, usage.bps) : 0n;
     // What was held is a guess. If it was low, the rest comes from what the agent still has, and never from beyond its limits.
     let spare = 0n;
     if (!lent && full > hold) { const s = await policyState(q, agent, 'account', ''); spare = [s.allocated, s.perPayment - hold, agent.models_daily - s.aiToday, s.daily - s.spentToday, s.monthly - s.spentThisMonth].reduce((x, y) => (x < y ? x : y)); if (spare < 0n) spare = 0n; }
     const price = full < hold + spare ? full : hold + spare, fromHold = price < hold ? price : hold;
-    await q('update ai_calls set status = $2, input_tokens = $3, output_tokens = $4, price = $5, fee = $6, held = 0, finished_at = now() where id = $1', [id, usage ? 'done' : 'failed', usage?.input ?? 0, usage?.output ?? 0, price, usage && price > micro(usage.usd) ? price - micro(usage.usd) : 0n]);
+    await q('update ai_calls set status = $2, input_tokens = $3, output_tokens = $4, price = $5, fee = $6, held = 0, finished_at = now() where id = $1', [id, usage && !free ? 'done' : 'failed', usage?.input ?? 0, usage?.output ?? 0, price, usage && !free && price > micro(usage.usd) ? price - micro(usage.usd) : 0n]);
     if (!lent) await post(q, { type: 'ai_usage', account: c.account, agentId: c.agent_id, paymentId: id, memo: c.model, moves: [[L.held(c.agent_id), L.ai(c.agent_id), fromHold], [L.agent(c.agent_id), L.ai(c.agent_id), price - fromHold], [L.held(c.agent_id), L.agent(c.agent_id), hold - fromHold]] });
     if (usage && price > 0n) await issueCallReceipt(q, id);
+    return free;
   });
 }
+
+/**
+ * Many open models think before they answer, and what they think counts as tokens. With little room,
+ * all of it goes on thinking and nothing is said. So a short answer is asked for without it, unless
+ * whoever is asking has said how much to think.
+ */
+const ROOM_TO_THINK = 1_000;
+export const quietly = (url: string, body: any, maxTokens: number) => (url === FEATHERLESS && maxTokens < ROOM_TO_THINK && !['reasoning', 'reasoning_effort', 'chat_template_kwargs'].some((k) => body[k] !== undefined) ? { chat_template_kwargs: { enable_thinking: false } } : {});
+const wordless = (m: any) => !(typeof m?.content === 'string' ? m.content.trim() : m?.content) && !m?.tool_calls?.length && !m?.function_call && !m?.refusal;
+const emptyNote = (free: boolean) => `The model used its tokens thinking and wrote no answer.${free ? ' You were not charged.' : ''} Allow more tokens, or turn thinking off with "chat_template_kwargs": {"enable_thinking": false}.`;
 
 /** What is passed on to the model. Anything else is left out, because we would be the ones paying for what it does. */
 const KNOWN = ['messages', 'stream', 'temperature', 'top_p', 'top_k', 'min_p', 'stop', 'seed', 'tools', 'tool_choice', 'parallel_tool_calls', 'response_format', 'reasoning_effort', 'reasoning', 'chat_template_kwargs', 'frequency_penalty', 'presence_penalty', 'repetition_penalty', 'logit_bias', 'logprobs', 'top_logprobs'];
@@ -203,7 +220,7 @@ export async function chat(agent: Row, body: any): Promise<Response> {
     let answer: Response | undefined;
     try {
       answer = await fetch(`${m.url}/chat/completions`, { method: 'POST', signal: stop.signal, headers: { authorization: `Bearer ${m.key}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ ...rest, model: o.model.id, max_tokens: o.maxTokens, user: sha256(agent.id).slice(0, 32), ...(body.stream ? { stream_options: { include_usage: true } } : {}), ...(m.url === FEATHERLESS ? {} : { usage: { include: true } }) }) });
+        body: JSON.stringify({ ...rest, ...quietly(m.url, body, o.maxTokens), model: o.model.id, max_tokens: o.maxTokens, user: sha256(agent.id).slice(0, 32), ...(body.stream ? { stream_options: { include_usage: true } } : {}), ...(m.url === FEATHERLESS ? {} : { usage: { include: true } }) }) });
     } catch (e) { console.error('model service:', (e as Error).message); }
     if (answer?.ok && answer.body) { up = answer; if (troubled) { troubled = false; await solved((await db()).query, 'ai_key').catch(() => {}); } break; }
     await finish(o.id, null); if (stop.signal.aborted) throw new ApiError(504, 'took_too_long', 'The model took too long. You were not charged. Ask for a shorter answer, or stream it.');
@@ -219,15 +236,15 @@ export async function chat(agent: Row, body: any): Promise<Response> {
   if (!body.stream) {
     const out: any = await up.json().catch(() => null); clearTimeout(late);
     if (!out?.choices) { await finish(o.id, null); throw new ApiError(502, 'models_unavailable', 'The model service sent something that could not be read. You were not charged.'); }
-    await finish(o.id, counted(o, out.usage, JSON.stringify(out.choices).length / 4));
+    const empty = wordless(out.choices[0]?.message), free = await finish(o.id, counted(o, out.usage, JSON.stringify(out.choices).length / 4), empty);
     const [{ price }] = await (await db()).query('select price from ai_calls where id = $1', [o.id]);
-    return Response.json({ ...out, model: o.model.id, usage: { ...out.usage, cost: Number(price) / 1e6, cost_details: undefined } }, { headers });
+    return Response.json({ ...out, model: o.model.id, usage: { ...out.usage, cost: Number(price) / 1e6, cost_details: undefined }, ...(empty ? { rovix: { charged: !free, note: emptyNote(free) } } : {}) }, { headers });
   }
   // Passed on as it arrives. The last piece carries the usage, and the price is settled when it ends, however it ends.
-  let letters = 0, pieces = 0, usage: any = null, rest_ = '', settled: Promise<void> | undefined, done_: () => void; const closed = new Promise<void>((ok) => { done_ = ok; });
+  let letters = 0, pieces = 0, wrote = false, usage: any = null, rest_ = '', settled: Promise<void> | undefined, done_: () => void; const closed = new Promise<void>((ok) => { done_ = ok; });
   // Leaving early is not the model failing: what it read and wrote until then is paid for.
-  const end = (left = false) => (settled ??= finish(o.id, pieces || usage || left ? counted(o, usage, Math.max(letters / 4, pieces)) : null).finally(() => { clearTimeout(late); done_(); })), read_ = new TextDecoder(), reader = up.body!.getReader();
-  const look = (t: string) => { const lines = (rest_ + t).split('\n'); rest_ = lines.pop()!; for (const l of lines) if (l.startsWith('data: ') && l[6] === '{') try { const j = JSON.parse(l.slice(6)); if (j.usage) usage = j.usage; const x = j.choices?.[0]?.delta; if (x) { const n = (x.content?.length ?? 0) + (x.reasoning_content ?? x.reasoning ?? '').length + (x.tool_calls ? JSON.stringify(x.tool_calls).length : 0); letters += n; if (n) pieces++; } } catch {} };
+  const end = (left = false) => (settled ??= finish(o.id, pieces || usage || left ? counted(o, usage, Math.max(letters / 4, pieces)) : null, !left && !wrote).then(() => {}).finally(() => { clearTimeout(late); done_(); })), read_ = new TextDecoder(), reader = up.body!.getReader();
+  const look = (t: string) => { const lines = (rest_ + t).split('\n'); rest_ = lines.pop()!; for (const l of lines) if (l.startsWith('data: ') && l[6] === '{') try { const j = JSON.parse(l.slice(6)); if (j.usage) usage = j.usage; const x = j.choices?.[0]?.delta; if (x) { const n = (x.content?.length ?? 0) + (x.reasoning_content ?? x.reasoning ?? '').length + (x.tool_calls ? JSON.stringify(x.tool_calls).length : 0); letters += n; if (n) pieces++; if (!wordless(x)) wrote = true; } } catch {} };
   const stream = new ReadableStream<Uint8Array>({
     async pull(c) { try { const { done, value } = await reader.read(); if (done) { await end(); c.close(); return; } look(read_.decode(value, { stream: true })); c.enqueue(value); } catch (e) { await end(stop.signal.aborted); c.error(e); } },
     async cancel() { stop.abort(); await end(true); },
@@ -242,7 +259,9 @@ export async function chat(agent: Row, body: any): Promise<Response> {
 export async function closeLost() {
   const rows = await (await db()).query("select id from ai_calls where status = 'open' and created_at < now() - interval '10 minutes' limit 200");
   for (const r of rows) await finish(r.id, null);
+  // Used, then the owner took the money back before it was charged. Nothing is left to charge, so it is closed here and not left waiting.
+  await (await db()).query("update ai_calls c set status = 'written_off' from ledger_accounts l where l.id = 'agent:' || c.agent_id || ':ai' and l.balance = 0 and c.source = 'agent' and c.status = 'done' and c.charge_id is null and c.price > 0");
   return rows.length;
 }
 
-export const callView = (c: Row) => ({ id: c.id, agentId: c.agent_id, agentName: c.agent_name, asked: c.asked, model: c.model, inputTokens: c.input_tokens, outputTokens: c.output_tokens, price: c.price, status: c.status, fromEarnings: c.source === 'earnings', receiptId: c.receipt_id ?? null, createdAt: c.created_at });
+export const callView = (c: Row) => ({ id: c.id, agentId: c.agent_id, agentName: c.agent_name, asked: c.asked, model: c.model, inputTokens: c.input_tokens, outputTokens: c.output_tokens, price: c.price, status: c.status, fromEarnings: c.source === 'earnings', receiptId: c.receipt_id ?? null, collected: c.status !== 'written_off', createdAt: c.created_at });

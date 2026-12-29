@@ -69,7 +69,7 @@ try {
   const addAgent = async (name: string, per: string, day: string, month: string, share: string, first?: boolean) => {
     await page.goto(`${URL_}/app/agents?do=add`);
     await dlg.getByRole('button', { name: 'Create agent' }).click(); await dlg.getByText('Give the agent a name.').waitFor();
-    await dlg.getByLabel('Name').fill(name); await dlg.getByLabel('Money it can use').fill(share); if (first) await look(page, 'c5-add-agent', false);
+    await dlg.getByLabel('Name').fill(name); if (first) { await dlg.getByLabel('Money it can use').fill('2'); await dlg.getByText('Up to $5 a payment and $20 a day').waitFor(); await dlg.getByLabel('Money it can use').fill('100'); await dlg.getByText('Up to $50 a payment and $100 a day').waitFor(); ok('new limits follow the money'); } await dlg.getByLabel('Money it can use').fill(share); if (first) await look(page, 'c5-add-agent', false);
     await dlg.getByText('Change its limits').click(); await dlg.getByLabel('One payment', { exact: true }).fill(per); await dlg.getByLabel('One day', { exact: true }).fill(day); await dlg.getByLabel('30 days', { exact: true }).fill(month); if (first) await look(page, 'c5-limits', false);
     await dlg.getByRole('button', { name: 'Create agent' }).click(); await dlg.getByRole('heading', { name: `${name} is ready` }).waitFor({ timeout: 30_000 });
     // Dropping the page here, as a phone may, must not lose the agent's setup.
@@ -118,6 +118,11 @@ try {
   await page.goto(`${URL_}/app/payments`); await page.locator('.pays button').first().click(); await look(page, 'c11-payment', false); await dlg.getByText('Details').click(); await dlg.getByText('Where the money moved').waitFor(); await dlg.getByRole('link', { name: 'Open receipt' }).click(); await page.getByText('Yes, checked in your browser').waitFor(); await look(page, 'c12-receipt'); ok('receipt verifies in the browser');
   await page.goto(`${URL_}/app/payments`); await page.locator('.pays button').first().waitFor(); await page.getByLabel('Status').selectOption('failed'); await page.getByText('Nothing matches').waitFor(); await page.getByLabel('Status').selectOption(''); await look(page, 'c13-payments');
   await page.goto(`${URL_}/app/money`); await page.getByRole('button', { name: 'Withdraw' }).click(); await dlg.getByLabel('Amount').fill('25'); await dlg.getByRole('button', { name: 'Withdraw $25.00' }).click(); await done('$25.00 withdrawn'); await page.waitForTimeout(5200); await look(page, 'c14-money'); ok('withdrew');
+  { // More than is free: the rest comes back from an agent in the same transaction, with one press.
+    const read = () => page.evaluate(async () => (await (await fetch('/api/v1/account')).json()).totals), t = await read(), want = (Number(t.free) + 2_000_000) / 1e6, label = `$${want.toLocaleString('en-US', { minimumFractionDigits: 2 })}`;
+    await page.goto(`${URL_}/app/money`); await page.getByRole('button', { name: 'Withdraw' }).click(); await dlg.getByLabel('Amount').fill(String(want)); await dlg.getByText(/Includes \$2.00 from .+ You confirm once/).waitFor(); await look(page, 'c14-withdraw', false); await dlg.getByRole('button', { name: `Withdraw ${label}` }).click(); await done(`${label} withdrawn`);
+    const now = await read(); if (now.free !== '0' || BigInt(t.withAgents) - BigInt(now.withAgents) !== 2_000_000n) fail(`withdrawing took the wrong amounts ${JSON.stringify([t, now])}`); ok('withdrew money an agent held, in one step');
+    await page.getByRole('button', { name: 'Add USDC' }).click(); await dlg.getByLabel('Amount').fill(String(want - 2)); await dlg.getByRole('button', { name: /^Add \$/ }).click(); await done(/added/); }
   await page.goto(`${URL_}/app/settings`); await page.getByText('Signed in as').waitFor(); await look(page, 'c15-settings'); await page.getByText('Advanced').click(); await page.getByText('They match.').waitFor({ timeout: 30_000 }); await look(page, 'c15-advanced'); ok('settings stay simple, and the books match');
 
   // Signed in, but no wallet remembered here: it is asked for only when something needs it, and the action carries on.

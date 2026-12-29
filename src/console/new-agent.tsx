@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { getAddress, isAddress, type Address } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { parseUsd } from '@/lib/money';
+import { amountsFor } from '@/lib/start';
 import { linkCode } from '../../packages/sdk/src/protocol';
 import { keep, same, type Fresh } from './connect-agent';
 import { LEAST, SendHere, useFunds } from './funds';
@@ -16,6 +17,8 @@ export function NewAgent({ asked, onClose }: { asked?: { address: Address; name:
   const [name, setName] = useState(asked?.name ?? ''), [purpose, setPurpose] = useState(''), [share, setShare] = useState(''), [own, setOwn] = useState(''), [problem, setProblem] = useState('');
   const [f, setF] = useState<LimitForm>({ ...START, models: !!health.models }), key = useMemo(() => generatePrivateKey(), []);
   const has = asked?.address ?? own, signer = has || privateKeyToAccount(key).address, amount = share ? parseUsd(share) : 0n;
+  // The limits follow the money until someone sets their own.
+  const give = (v: string) => { const was = amountsFor(amount), now = amountsFor(parseUsd(v)); setShare(v); setProblem(''); setF((x) => { const y = { ...x }; for (const k of ['per', 'day', 'month', 'ai'] as const) if (x[k] === was[k]) y[k] = now[k]; return y; }); };
 
   const create = async () => {
     const why = !name.trim() ? 'Give the agent a name.' : amount === null ? 'Enter an amount in dollars.' : max !== undefined && amount > max ? `The most you can give it is ${usd(max)}.` : amount < LEAST ? 'Give it at least $1, so it can pay for something.' : limitError(f) || (f.categories?.length === 0 ? 'Choose at least one type of service, or allow all of them.' : '') || (own && !isAddress(own, { strict: false }) ? 'That is not an address.' : '');
@@ -35,7 +38,7 @@ export function NewAgent({ asked, onClose }: { asked?: { address: Address; name:
       <form onSubmit={(e) => { e.preventDefault(); void create(); }}>
         {asked && <p>Your agent shows the code <b className="m">{linkCode(asked.address)}</b>. Go on only if it matches and you started this yourself.</p>}
         <Field label="Name">{(p) => <input {...p} maxLength={40} value={name} onChange={(e) => { setName(e.target.value); setProblem(''); }} placeholder="Research agent" />}</Field>
-        <Money label="Money it can use" value={share} set={(v) => { setShare(v); setProblem(''); }} max={max} quick={quick} hint={hint(share ? amount : 0n)} />
+        <Money label="Money it can use" value={share} set={give} max={max} quick={quick} hint={hint(share ? amount : 0n)} />
         <p style={{ marginTop: 22 }}>It can never spend more than you give it. Up to <b>{usd(parseUsd(f.per) ?? 0n).replace(/\.00$/, '')}</b> a payment and <b>{usd(parseUsd(f.day) ?? 0n).replace(/\.00$/, '')}</b> a day.</p>
         <Fold title="Change its limits"><LimitFields f={f} set={setF} /><Field label="What it is for" hint="Optional. Only you see this.">{(p) => <input {...p} maxLength={140} value={purpose} onChange={(e) => setPurpose(e.target.value)} />}</Field>
           {!asked && <Field label="Its own address" hint="Only if your agent already has a key. Leave empty and we make one.">{(p) => <input {...p} className="m" spellCheck={false} value={own} onChange={(e) => setOwn(e.target.value.trim())} placeholder="0x..." />}</Field>}</Fold>

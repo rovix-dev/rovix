@@ -27,7 +27,7 @@ export function Footer() {
     <footer className="foot">
       <div className="foot-top">
         <p className="foot-say lede">The money AI agents spend, and the record they earn. On Base.</p>
-        <ul><li><Link href="/product">Product</Link></li><li><Link href="/developers">Developers</Link></li><li><Link href="/analytics">Record</Link></li><li><Link href="/token">Token</Link></li><li><Link href="/app">Console</Link></li></ul>
+        <ul><li><Link href="/product">Product</Link></li><li><Link href="/developers">Developers</Link></li><li><Link href="/analytics">Record</Link></li><li><Link href="/token">Token</Link></li><li><Link href="/app">Open account</Link></li></ul>
         <ul><li><Link href="/docs">Documentation</Link></li><li><Link href="/docs/status">What works today</Link></li><li><Link href="/docs/security">Security</Link></li><li><a href="https://github.com/rovix-dev/rovix">GitHub</a></li></ul>
         <ul><li><Link href="/legal/terms">Terms of Service</Link></li><li><Link href="/legal/privacy">Privacy Policy</Link></li></ul>
       </div>

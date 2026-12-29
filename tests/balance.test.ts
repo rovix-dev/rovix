@@ -11,7 +11,8 @@ import { chargeModels } from '@/server/payments';
 import { closeDb, db } from '@/server/db';
 import { resetEnv } from '@/server/env';
 import { resetChain } from '@/server/chain';
-import { forgetModels } from '@/server/models';
+import { closeLost, forgetModels, quietly } from '@/server/models';
+import { FEATHERLESS } from '@/lib/featherless';
 import { forgetStocks } from '@/server/stocks';
 
 // One balance for everything an agent does: AI models through a stand-in model service, and
@@ -35,6 +36,7 @@ beforeAll(async () => {
       const b = JSON.parse(t); seen.push({ ...b, auth: req.headers.authorization });
       if (answer.busy?.includes(b.model)) { res.statusCode = 503; res.end('{}'); return; }
       if (answer.status) { res.statusCode = answer.status; res.end(JSON.stringify({ error: { message: answer.message ?? 'no' } })); return; }
+      if (answer.quiet) { const usage = { prompt_tokens: answer.in ?? 40, completion_tokens: 5 }, thought = { role: 'assistant', content: answer.says ?? '', reasoning_content: 'Hmm, the user' }; if (b.stream) { res.setHeader('content-type', 'text/event-stream'); res.end(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'Hmm' } }] })}\n\ndata: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`); return; } res.end(JSON.stringify({ choices: [{ index: 0, message: thought, finish_reason: 'length' }], usage })); return; }
       const usage = { prompt_tokens: 1000, completion_tokens: answer.out ?? 500, ...(answer.cost ? { cost: answer.cost } : {}) };
       if (b.stream) { res.setHeader('content-type', 'text/event-stream'); res.write('data: {"choices":[{"delta":{"content":"Hel'); res.write('lo"}}]}\n\n'); if (answer.hang) return; res.end(`data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`); return; }
       res.end(JSON.stringify({ id: 'x', object: 'chat.completion', model: b.model, choices: [{ index: 0, message: { role: 'assistant', content: 'Hello' }, finish_reason: 'stop' }], usage }));
@@ -94,6 +96,25 @@ describe('AI models from the same balance', () => {
     answer = {}; expect(await code(ai({ model: 'nope/none' }))).toBe('model_not_found'); expect((await me()).available).toBe(before.available);
   });
 
+  it('does not charge for an answer with nothing in it, within reason', async () => {
+    const before = await me(), calls = async () => (await call('GET', '/ai/calls')).body.calls.length, had = await calls(); answer = { quiet: true };
+    const r: any = await (await ai({ model: 'cheap/one', max_tokens: 5 })).json(); expect(r.usage.cost).toBe(0); expect(r.rovix).toMatchObject({ charged: false }); expect(r.rovix.note).toContain('You were not charged');
+    const s = await ai({ model: 'cheap/one', max_tokens: 5, stream: true }); await s.text(); await new Promise((ok) => setTimeout(ok, 200));
+    const same = await me(); expect(same.available).toBe(before.available); expect(same.reserved).toBe(before.reserved); expect(same.spentToday).toBe(before.spentToday); expect(await calls()).toBe(had);
+    // An answer, a tool call or a large bill is paid for like any other.
+    answer = { quiet: true, says: 'Yes' }; expect(((await (await ai({ model: 'cheap/one', max_tokens: 5 })).json()) as any).rovix).toBeUndefined(); expect(await calls()).toBe(had + 1);
+    answer = { quiet: true, in: 100_000 }; const big: any = await (await ai({ model: 'cheap/one', max_tokens: 5 })).json(); expect(big.rovix.charged).toBe(true); expect(big.usage.cost).toBeGreaterThan(0.001); expect(await calls()).toBe(had + 2);
+    // Twenty a day, and then they cost what they cost.
+    answer = { quiet: true }; await (await db()).query("insert into ai_calls (id, account, agent_id, asked, model, held, status, output_tokens) select 'cal_quiet' || n, account, agent_id, asked, model, 0, 'failed', 5 from ai_calls, generate_series(1, 18) n where id = (select id from ai_calls limit 1)");
+    expect(((await (await ai({ model: 'cheap/one', max_tokens: 5 })).json()) as any).rovix.charged).toBe(true); await (await db()).query("delete from ai_calls where id like 'cal_quiet%'"); answer = {}; expect(await honest()).toBe(true);
+  });
+
+  it('asks for short answers without the thinking, unless told how much to think', () => {
+    const off = { chat_template_kwargs: { enable_thinking: false } };
+    expect(quietly(FEATHERLESS, {}, 5)).toEqual(off); expect(quietly(FEATHERLESS, {}, 999)).toEqual(off); expect(quietly(FEATHERLESS, {}, 1000)).toEqual({}); expect(quietly('https://other.example', {}, 5)).toEqual({});
+    for (const b of [{ reasoning_effort: 'high' }, { reasoning: { effort: 'low' } }, { chat_template_kwargs: { enable_thinking: true } }]) expect(quietly(FEATHERLESS, b, 5)).toEqual({});
+  });
+
   it('keeps every call inside the limits, however many arrive at once', async () => {
     await own('setLimits', [1n, limits(0.05, 0.1, 100)]);
     const spent = BigInt((await me()).spentToday), r = await Promise.all(Array.from({ length: 12 }, () => code(ai({ model: 'best/three', max_tokens: 700 }))));
@@ -116,7 +137,9 @@ describe('AI models from the same balance', () => {
   it('stops at once when the owner pauses the agent or turns models off, and forgives what was already used', async () => {
     const id = (await me()).id; await call('PATCH', `/agents/${id}`, { held: true }); expect(await code(ai({}))).toBe('agent_suspended'); await call('PATCH', `/agents/${id}`, { held: false });
     await ai({ model: 'good/two' }); await own('setLimits', [1n, limits(5, 20, 100, false)]); expect(await code(ai({}))).toBe('models_not_allowed');
-    expect(await chargeModels(true)).toBe(0); await own('setAllocation', [1n, 0n]); expect(await honest()).toBe(true);
+    expect(await chargeModels(true)).toBe(0); const whole = (await me()).allocated; expect(BigInt((await me()).reserved) > 0n).toBe(true); await own('setAllocation', [1n, 0n]); expect(await honest()).toBe(true);
+    // The history shows all that came back, the part that had been used on AI included, and that use is closed and not left waiting.
+    expect((await call('GET', '/account/money?type=allocation')).body.entries[0].amount).toBe(`-${whole}`); expect((await call('GET', '/ai/calls')).body.calls[0].collected).toBe(true); await closeLost(); expect((await call('GET', '/ai/calls')).body.calls[0].collected).toBe(false);
     await own('setLimits', [1n, limits(5, 20, 100)]); expect(await chargeModels(true)).toBe(0); expect((await me()).reserved).toBe('0');
     await own('setAllocation', [1n, usd(20)]); expect(await code(ai({}))).toBe('ok');
   });

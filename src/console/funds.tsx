@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { parseAbi } from 'viem';
 import { RovixAccountAbi } from '@contracts/abi';
 import { formatUsd, parseUsd } from '@/lib/money';
-import { useAction, useRovix, type Agent } from './state';
+import { call, useAction, useRovix, type Agent } from './state';
 import { chainReader, explain } from './signing';
 import { NETWORK } from './wallet';
 import { Busy, Copy, Dialog, Money, usd } from './ui';
@@ -36,6 +36,9 @@ export function useFunds(had = 0n) {
   return { max, quick: here > 0n ? here : wallet ?? 0n, hint, pay, step };
 }
 
+/** AI is used first and charged a little later. Before money leaves an agent, what is worth charging is charged. It is a courtesy: if it is slow or fails, the money still moves. */
+export const settleAi = (agents: Agent[]) => (agents.some((a) => BigInt(a.reserved) >= 10_000n) ? Promise.race([call('POST', '/ai/settle').catch(() => {}), new Promise((ok) => setTimeout(ok, 15_000))]) : Promise.resolve());
+
 /** Below this an agent could not make a single useful payment. */
 export const LEAST = 1_000_000n;
 
@@ -48,7 +51,7 @@ export function SendHere() {
 export function GiveMoney({ a, onClose }: { a: Agent; onClose(): void }) {
   const had = BigInt(a.allocated), { max, quick, hint, pay, step } = useFunds(had), { busy, error, run } = useAction(), [v, set] = useState(had ? plain(had) : ''), n = parseUsd(v);
   if (max === 0n) return <Dialog title={`Money for ${a.name}`} onClose={onClose}><p>You have no USDC yet. Send some to your account from any wallet or exchange.</p><SendHere /></Dialog>;
-  return <Dialog title={`Money for ${a.name}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('go', () => pay(n!, { functionName: 'setAllocation', args: [BigInt(a.number), n!] }, 'give it'), `${a.name} can use ${usd(n!)}`)) onClose(); }}>
-    <Money label="Money it can use" value={v} set={set} max={max} quick={quick} hint={had && n !== null && n < had ? `${usd(had - n)} goes back to your account. A payment in progress may fail.` : hint(n)} />{error && <p className="err" role="alert">{error}</p>}
+  return <Dialog title={`Money for ${a.name}`} onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('go', async () => { if (n! < had) await settleAi([a]); await pay(n!, { functionName: 'setAllocation', args: [BigInt(a.number), n!] }, 'give it'); }, `${a.name} can use ${usd(n!)}`)) onClose(); }}>
+    <Money label="Money it can use" value={v} set={set} max={max} quick={quick} hint={had && n !== null && n < had ? `${usd(had - n)} goes back to your account. A payment in progress may fail.` : <>{hint(n)}{n !== null && n > BigInt(a.limits.daily) && ` Its limit is ${usd(a.limits.daily)} a day. You can change that on its page.`}</>} />{error && <p className="err" role="alert">{error}</p>}
     <div className="row end-row"><button className="btn blue" disabled={!!busy || n === null || (max !== undefined && n > max) || n === had}><Busy on={busy && step} busy={step}>Give it {n !== null ? usd(n) : 'money'}</Busy></button></div></form></Dialog>;
 }

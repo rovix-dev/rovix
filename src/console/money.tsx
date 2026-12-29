@@ -1,11 +1,11 @@
 'use client';
 import Link from 'next/link';
 import { useState } from 'react';
-import { getAddress, isAddress, type Address } from 'viem';
+import { encodeFunctionData, getAddress, isAddress, type Address } from 'viem';
 import { RovixAccountAbi } from '@contracts/abi';
 import { formatCents, parseUsd } from '@/lib/money';
-import { useAction, useLoad, useRovix } from './state';
-import { erc20, SendHere, useWalletUsdc } from './funds';
+import { call, useAction, useLoad, useRovix, type Account, type Agent } from './state';
+import { erc20, SendHere, settleAi, useWalletUsdc } from './funds';
 import { NETWORK } from './wallet';
 import { EarnSection } from './earn';
 import { StockSection } from './stocks';
@@ -28,8 +28,8 @@ export function MoneyPage() {
   return (
     <>
       <div className="head"><h1 className="d d2">Money</h1>{(t.creditsFree !== '0' || t.creditsWithAgents !== '0') && <Halves at="usdc" />}</div>
-      <dl className="reads"><div><dt>In the account</dt><dd>{formatCents(t.inAccount)}</dd></div><div><dt>Free to withdraw</dt><dd>{formatCents(t.free)}</dd></div></dl>
-      <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setAdd(true)}>Add USDC</button><button type="button" className="btn quiet" onClick={() => setOut(true)} disabled={t.free === '0'}>Withdraw</button></div>
+      <dl className="reads"><div><dt>In the account</dt><dd>{formatCents(t.inAccount)}</dd></div><div><dt>Not with agents</dt><dd>{formatCents(t.free)}</dd></div></dl>
+      <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setAdd(true)}>Add USDC</button><button type="button" className="btn quiet" onClick={() => setOut(true)} disabled={t.free === '0' && t.withAgents === '0'}>Withdraw</button></div>
       <section className="block" aria-labelledby="hist"><h2 id="hist" className="d d3" style={{ marginBottom: 12 }}>History</h2><History types="deposit,withdrawal,allocation" /></section>
       <EarnSection />
       <StockSection />
@@ -48,9 +48,23 @@ function AddMoney({ usdc, account, onClose }: { usdc: Address; account: Address;
     <Money label="Amount" value={v} set={set} max={have} hint={have === undefined ? 'Reading your wallet balance.' : 'Sent from your wallet to your Rovix account.'} />
     {error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button className="btn blue" disabled={!!busy || !n || (have !== undefined && n > have)}><Busy on={busy} busy="Confirm in your wallet">Add {n ? usd(n) : 'USDC'}</Busy></button></div></form></Dialog>;
 }
+/** Which agents give money back so that `need` can leave, the ones with most first. What an agent is paying right now stays with it. */
+export function takeBack(agents: Agent[], need: bigint) {
+  const out: { a: Agent; take: bigint }[] = [];
+  for (const a of [...agents].sort((x, y) => (BigInt(y.available) > BigInt(x.available) ? 1 : -1))) { if (need <= 0n) break; const have = BigInt(a.available), take = have < need ? have : need; if (take > 0n) { out.push({ a, take }); need -= take; } }
+  return out;
+}
 function Withdraw({ onClose }: { onClose(): void }) {
-  const { data, tx } = useRovix(), { busy, error, run } = useAction(), [v, set] = useState(''), [to, setTo] = useState<string>(data!.account.owner), n = parseUsd(v), max = BigInt(data!.totals.free), ok = isAddress(to, { strict: false }), self = ok && to.toLowerCase() === data!.account.address.toLowerCase();
-  return <Dialog title="Withdraw USDC" onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'withdraw', args: [getAddress(to), n!] }), `${usd(n!)} withdrawn`)) onClose(); }}>
-    <Money label="Amount" value={v} set={set} max={max} /><Field label="To" hint={`On ${NETWORK.name}. This cannot be undone.`} error={!ok ? 'That is not an address.' : self ? 'That is this same account.' : undefined}>{(p) => <input {...p} className="m" spellCheck={false} value={to} onChange={(e) => setTo(e.target.value.trim())} />}</Field>
+  const { data, tx } = useRovix(), { busy, error, run } = useAction(), [v, set] = useState(''), [to, setTo] = useState<string>(data!.account.owner), n = parseUsd(v), free = BigInt(data!.totals.free), max = free + BigInt(data!.totals.withAgents), ok = isAddress(to, { strict: false }), self = ok && to.toLowerCase() === data!.account.address.toLowerCase();
+  const from = n && n <= max ? takeBack(data!.agents, n - free) : [], account = { address: data!.account.address, abi: RovixAccountAbi };
+  const send = async () => {
+    if (!from.length) return tx({ ...account, functionName: 'withdraw', args: [getAddress(to), n!] });
+    // Taken back and sent out together, in one transaction, so one press does both or neither. Read again first, because agents spend.
+    await settleAi(from.map((x) => x.a)); const now = await call<Account>('GET', '/account'), back = takeBack(now.agents, n! - BigInt(now.totals.free)), enc = (functionName: any, args: any) => encodeFunctionData({ abi: RovixAccountAbi, functionName, args });
+    if (back.reduce((s, x) => s + x.take, BigInt(now.totals.free)) < n!) throw new Error('Your agents have spent some of this since you opened the page. Check the amount and try again.');
+    return tx({ ...account, functionName: 'multicall', args: [[...back.map((x) => enc('setAllocation', [BigInt(x.a.number), BigInt(x.a.allocated) - x.take])), enc('withdraw', [getAddress(to), n!])]] });
+  };
+  return <Dialog title="Withdraw USDC" onClose={onClose}><form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', send, `${usd(n!)} withdrawn`)) onClose(); }}>
+    <Money label="Amount" value={v} set={set} max={max} hint={from.length ? `Includes ${from.map((x) => `${usd(x.take)} from ${x.a.name}`).join(', ')}. You confirm once.` : undefined} /><Field label="To" hint={`On ${NETWORK.name}. This cannot be undone.`} error={!ok ? 'That is not an address.' : self ? 'That is this same account.' : undefined}>{(p) => <input {...p} className="m" spellCheck={false} value={to} onChange={(e) => setTo(e.target.value.trim())} />}</Field>
     {error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button className="btn blue" disabled={!!busy || !n || n > max || !ok || self}><Busy on={busy} busy="Confirm in your wallet">Withdraw {n ? usd(n) : ''}</Busy></button></div></form></Dialog>;
 }

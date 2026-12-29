@@ -46,7 +46,7 @@ describe('Featherless', () => {
     const real = globalThis.fetch, asked: string[] = [];
     globalThis.fetch = (async (u: any, i: any) => { asked.push(`${u} ${i.headers.authorization}`); return Response.json({ data: String(u).endsWith('page=1') ? [f('Qwen/Qwen4-35B-A3B', { features: { image_input: true }, pricing: { prompt: '0.00000006', completion: '0.00000036' } }), f('zai-org/GLM-5.3-Flash', { features: { tool_use: true }, pricing: { prompt: '0.00000015', completion: '0.0000005' } }), f('someone/copy')] : [f('Qwen/Qwen4-35B-A3B'), f('deepseek-ai/DeepSeek-V4.1-Flash-1214')] }); }) as any;
     try {
-      const l = await listModels('https://x.test/v1', 'k'), m = parseModels(l); expect(l.keyWorks).toBe(true); expect(asked).toHaveLength(2); expect(asked[0]).toContain('Bearer k'); expect(m.map((x) => x.id)).toEqual(['Qwen/Qwen4-35B-A3B', 'zai-org/GLM-5.3-Flash', 'deepseek-ai/DeepSeek-V4.1-Flash-1214']);
+      const l = await listModels('https://x.test/v1', 'k'), m = parseModels(l); expect(l.keyWorks).toBe(true); expect(asked).toHaveLength(4); expect(asked[0]).toContain('Bearer k'); expect(m.map((x) => x.id)).toEqual(['Qwen/Qwen4-35B-A3B', 'zai-org/GLM-5.3-Flash', 'deepseek-ai/DeepSeek-V4.1-Flash-1214']);
       expect(m[0]).toMatchObject({ input: 6e-8, maxOutput: 32768, accepts: ['text', 'image'], supports: ['response_format'], score: 25 }); const go = (c: any, o?: object) => choose(m, ask(c, o))?.id;
       expect(go('Hello')).toBe('Qwen/Qwen4-35B-A3B'); expect(go('Hello', { reasoning_effort: 'high' })).toBe('deepseek-ai/DeepSeek-V4.1-Flash-1214'); expect(go('Go', { tools: [{ type: 'function' }] })).toBe('zai-org/GLM-5.3-Flash');
     } finally { globalThis.fetch = real; }

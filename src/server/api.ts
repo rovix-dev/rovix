@@ -12,7 +12,7 @@ import { adminView, isAdmin, problems, settle } from './watch';
 import { fromHere, originOf, ownOrigin } from './origin';
 import { feeBpsFor } from './fees';
 import { L, balance, post } from './ledger';
-import { callView, createAgentKey, modelKeyWorks, modelsReady } from './models';
+import { callView, createAgentKey, modelKeyWorks, modelsReady, settleUsed } from './models';
 import { ownerMayUseStocks, requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
@@ -182,7 +182,7 @@ on('GET', '/account/money', 'read', async (c) => {
   const rows = await (await db()).query(
     `select e.id, e.type, e.agent_id, g.name as agent_name, e.tx_hash, e.memo, e.created_at, (select sum(amount) from ledger_lines where entry_id = e.id and amount > 0)::text as gross,
       (select sum(amount) from ledger_lines where entry_id = e.id and ledger_account = 'vault:' || e.account)::text as vault, (select -sum(amount) from ledger_lines where entry_id = e.id and ledger_account like 'income:%')::text as fee,
-      (select -sum(amount) from ledger_lines where entry_id = e.id and ledger_account = 'agent:' || e.agent_id)::text as to_agent
+      (select sum(amount) from ledger_lines where entry_id = e.id and ledger_account = 'free:' || e.account)::text as to_agent
      from ledger_entries e left join agents g on g.id = e.agent_id where e.account = $1 and e.type = any($2) order by e.id desc limit 200`, [a.address, kinds.length ? kinds : MONEY_TYPES]);
   return { entries: rows.map((r) => ({ id: r.id, type: r.type, agentId: r.agent_id, agentName: r.agent_name, amount: r.type === 'allocation' ? BigInt(r.to_agent ?? -BigInt(r.gross)) : r.type === 'credit_redemption' ? BigInt(r.vault ?? 0) + BigInt(r.fee ?? 0) : r.type === 'credit_issue' ? -BigInt(r.vault) : BigInt(r.gross), received: r.type === 'credit_redemption' ? BigInt(r.vault ?? 0) : null, fee: r.fee ? BigInt(r.fee) : 0n, counterparty: r.memo, txHash: r.tx_hash, createdAt: r.created_at })) };
 });
@@ -290,6 +290,7 @@ on('POST', '/agent/ai-key', 'agent', async (c) => {
   const k = await (await db()).tx((q) => createAgentKey(q, c.agent!, { id: null, name: c.agent!.signer }));
   return { key: k.secret, baseUrl: `${c.origin}/v1` };
 });
+on('POST', '/ai/settle', 'session', async (c) => { const a = await accountOf(c.dev!); await rateLimit(`settle:${a.address}`, 20, 300); await settleUsed(a.address); return { ok: true }; });
 on('GET', '/ai/calls', 'read', async (c) => {
   const a = await accountOf(c.dev!), s = c.url.searchParams, before = s.get('before');
   const rows = await (await db()).query(`select x.*, g.name as agent_name, r.id as receipt_id from ai_calls x join agents g on g.id = x.agent_id left join receipts r on r.payment_id = x.id
