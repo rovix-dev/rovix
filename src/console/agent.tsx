@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { encodeFunctionData, getAddress, isAddress, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { RovixAccountAbi } from '@contracts/abi';
+import { packed } from '@/content/site';
 import { formatCents, formatUsd, parseUsd } from '@/lib/money';
 import type { Category } from '@/lib/policy';
 import { call, useAction, useRovix, type Agent } from './state';
@@ -61,7 +62,7 @@ export function AgentPage({ id }: { id: string }) {
             <tr><th scope="row">Its money</th><td>{formatCents(a.allocated)}{a.reserved !== '0' && `, ${usd(a.reserved)} of it being paid now`}</td><td><div className="row"><button type="button" className={`btn small ${a.allocated === '0' ? 'blue' : 'quiet'}`} onClick={() => setOpen('share')}>{a.allocated === '0' ? 'Give it money' : 'Change'}</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another</button>}</div></td></tr>
             {health.models && a.limits.models && <tr><th scope="row">AI models</th><td>{a.aiKey ? `Key ending in ${a.aiKey}.` : 'It has no key yet.'}</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('ai')}>{a.aiKey ? 'New key' : 'Make its key'}</button></td></tr>}
             {!!stocks?.holdings.length && <tr><th scope="row">Stocks</th><td>{stockWorth(stocks, a).join(', ') || 'It cannot pay with them yet.'}</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('stock')}>Change</button></td></tr>}
-            {change >= 10_000n && <tr><th scope="row">Change</th><td>{formatCents(change)} in its own wallet, left from paying for calls. The next ones use it first.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('change')}>Get it back</button></td></tr>}
+            {change >= 10_000n && <tr><th scope="row">Left over</th><td>{formatCents(change)} in its own wallet, left from paying for calls. The next ones use it first.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('change')}>Get it back</button></td></tr>}
             <tr><th scope="row">Setup</th><td>To move it to another app, or if its setup may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>New setup</button></td></tr>
             <tr><th scope="row">Pause</th><td>Stops its payments right away.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Resume' : 'Pause'}</button></td></tr>
           </tbody></table>
@@ -80,7 +81,7 @@ export function AgentPage({ id }: { id: string }) {
       {open === 'public' && <MakePublic a={a} onClose={() => setOpen(null)} />}
       {open === 'stock' && <StockBudget a={a} onClose={() => setOpen(null)} />}
       {open === 'share' && <GiveMoney a={a} onClose={() => setOpen(null)} />}
-      {open === 'change' && <Dialog title={`${formatCents(change)} of change`} onClose={() => setOpen(null)}><p>Only {a.name} holds the key to its own wallet, so it has to send this back itself. It costs no gas. Paste this to it:</p><div className="row" style={{ marginTop: 16 }}><code className="m addr">Use rovix_return_change</code><Copy text="Use rovix_return_change" label="Copy" main /></div><p className="hint" style={{ marginTop: 14 }}>If it does not know that tool, copy a new setup for it. In your own code, call agent.returnChange().</p></Dialog>}
+      {open === 'change' && <Dialog title={`Get ${formatCents(change)} back`} onClose={() => setOpen(null)}><p>Only {a.name} holds the key to its own wallet, so it has to send this back itself. It costs no gas. Paste this to it:</p><div className="row" style={{ marginTop: 16 }}><code className="m addr">Use rovix_return_change</code><Copy text="Use rovix_return_change" label="Copy" main /></div><p className="hint" style={{ marginTop: 14, overflowWrap: 'anywhere' }}>If it does not know that tool, its setup has an older link. Replace the link with {`${typeof location === 'undefined' ? '' : location.origin}${packed('mcp')}`} and restart it. Keep the same setup, because a new one has a new wallet.</p></Dialog>}
       {open === 'move' && <MoveDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'name' && <NameDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'key' && <KeyDialog a={a} change={change} onClose={() => setOpen(null)} />}
