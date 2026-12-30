@@ -1,12 +1,13 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-for (const v of ['0.3.0', '0.3.1', '0.4.0', '0.5.0']) {
-  const u = `https://www.rovix.sbs/sdk/rovix-mcp-${v}.tgz`; const h = createHash('sha256').update(Buffer.from(await (await fetch(u)).arrayBuffer())).digest('hex').slice(0, 12);
-  const c = new Client({ name: 't', version: '1' }); await c.connect(new StdioClientTransport({ command: 'npx', args: ['-y', u], env: { PATH: process.env.PATH!, HOME: mkdtempSync('/tmp/h-'), ROVIX_API_URL: '' } }));
-  console.log('OUT mcp', v, h, (await c.listTools()).tools.length, 'tools'); await c.close();
-}
-const d = mkdtempSync('/tmp/s-'); execFileSync('npm', ['init', '-y'], { cwd: d }); execFileSync('npm', ['i', 'https://www.rovix.sbs/sdk/rovix-sdk-0.5.0.tgz'], { cwd: d });
-console.log('OUT sdk', execFileSync('node', ['--input-type=module', '-e', "import('@rovix/sdk').then(m=>console.log(typeof m.Rovix, typeof m.RovixProvider.prototype.tool, typeof m.Rovix.prototype.returnChange))"], { cwd: d }).toString().trim());
+import { createPublicClient, http, parseAbi, encodeFunctionData, keccak256, encodeAbiParameters, toHex, pad, decodeFunctionResult } from 'viem';
+import { base } from 'viem/chains'; import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+const U = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913' as const, OP = '0x90c4761f5B05EE8D3563740fFe3d3e5FED5335dE' as const, k = privateKeyToAccount(generatePrivateKey()), to = privateKeyToAccount(generatePrivateKey()).address;
+const abi = parseAbi(['function transferWithAuthorization(address from, address to, uint256 value, uint256 validAfter, uint256 validBefore, bytes32 nonce, bytes signature)', 'function name() view returns (string)', 'function version() view returns (string)', 'function balanceOf(address) view returns (uint256)']);
+const pub = createPublicClient({ chain: base, transport: http('https://mainnet.base.org', { retryCount: 6, retryDelay: 900 }) });
+const [name, version] = await Promise.all(['name', 'version'].map((f) => pub.readContract({ address: U, abi, functionName: f as any }))) as string[];
+const now = BigInt(Math.floor(Date.now() / 1000)), m = { from: k.address, to, value: 490_000n, validAfter: now - 600n, validBefore: now + 600n, nonce: pad('0x7', { size: 32 }) };
+const types = { TransferWithAuthorization: [{ name: 'from', type: 'address' }, { name: 'to', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'validAfter', type: 'uint256' }, { name: 'validBefore', type: 'uint256' }, { name: 'nonce', type: 'bytes32' }] } as const;
+const signature = await k.signTypedData({ domain: { name, version, chainId: 8453, verifyingContract: U }, types, primaryType: 'TransferWithAuthorization', message: m });
+const slot = keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'uint256' }], [k.address, 9n]));
+const calls = [{ from: OP, to: U, gas: toHex(200000), data: encodeFunctionData({ abi, functionName: 'transferWithAuthorization', args: [m.from, m.to, m.value, m.validAfter, m.validBefore, m.nonce, signature] }) }, { from: OP, to: U, data: encodeFunctionData({ abi, functionName: 'balanceOf', args: [to] }) }];
+const j: any = await (await fetch('https://mainnet.base.org', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_simulateV1', params: [{ blockStateCalls: [{ stateOverrides: { [U]: { stateDiff: { [slot]: toHex(490_000n, { size: 32 }) } }, [OP]: { balance: toHex(10n ** 18n) } }, calls }] }, 'latest'] }) })).json();
+const r = j.result?.[0]?.calls; console.log('OUT', name, version, r ? r[0].status + ' gas ' + Number(r[0].gasUsed) + ' received ' + Number(r[1].returnData) + ' ' + JSON.stringify(r[0].error ?? '') : JSON.stringify(j).slice(0, 300));
