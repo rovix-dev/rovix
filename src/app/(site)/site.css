@@ -48,6 +48,8 @@ input[type=checkbox] { appearance: none; width: 24px; height: 24px; border: 2px 
 /* Inner pages */
 .page-top { padding: clamp(28px, 5vw, 76px) var(--gut) clamp(40px, 5vw, 80px); display: grid; gap: 26px; } .page-top .d1 { max-width: 7.4em; }
 .facts { border-top: 2px solid; } .facts > div { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 12px clamp(24px, 5vw, 90px); padding: clamp(34px, 4vw, 60px) 0; border-bottom: 2px solid; } .facts > div:last-child { border: 0; } .facts > div > div { display: grid; gap: 14px; align-content: start; }
+/* The last column fits a whole transaction hash on one line wherever the screen is wide enough. */
+.receipt { max-width: 820px; table-layout: fixed; } .receipt th { width: 34%; } .receipt td { overflow-wrap: anywhere; } @media (min-width: 860px) { .receipt th { width: 210px; } .receipt td { padding-right: 0; } }
 .rows { width: 100%; border-collapse: collapse; } .rows th, .rows td { text-align: left; padding: 13px 20px 13px 0; border-bottom: 1.5px solid var(--rule); vertical-align: top; font-weight: 400; } .rows th { font-weight: 650; } .rows td.num, .rows th.num { text-align: right; padding-right: 0; padding-left: 16px; font-family: var(--mono); font-stretch: 75%; font-variant-numeric: tabular-nums; }
 .scroll { overflow-x: auto; }
 .split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px clamp(32px, 6vw, 110px); align-items: start; }
