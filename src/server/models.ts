@@ -9,7 +9,8 @@ import { aiFee } from '@/lib/token';
 import { feeBpsFor, standardFeeBps } from './fees';
 import { L, balance, post } from './ledger';
 import { earnedFor, earningsLeft } from './earn';
-import { chargeModels, policyState, sendEarnings } from './payments';
+import { chargeModels, chargeStocks, policyState, sendEarnings } from './payments';
+import { stockForAi } from './shares';
 import { issueCallReceipt } from './receipts';
 import { audit, rateLimit, sha256 } from './auth';
 import { raise, settle as solved } from './watch';
@@ -106,7 +107,7 @@ async function standing(q: Query, account: string) {
     coalesce(sum(case x.status when 'open' then x.held when 'written_off' then x.price * 4 else x.price end) filter (where not ${PAID}), 0)::text as owed, coalesce(sum(x.price) filter (where x.status = 'done' and not ${PAID}), 0)::text as due from ai_calls x where x.account = $1`, [account]);
   const paid = BigInt(r.paid), start = env().models!.trust, normal = start + paid / 8n, trust = paid < 1_000_000n && (await manyUnpaid(q)) && CAREFUL + paid < normal ? CAREFUL + paid : normal; return { open: r.open as number, paid, owed: BigInt(r.owed), due: BigInt(r.due), trust: trust < MOST_TRUST ? trust : start > MOST_TRUST ? start : MOST_TRUST };
 }
-const chargeNow = async (account: string) => { await chargeModels(false, account); await sendEarnings(false, account); };
+const chargeNow = async (account: string) => { await chargeModels(false, account); await sendEarnings(false, account); await chargeStocks(false, account); };
 /** After a call: anything near the most this account may owe is charged at once, so the next call does not have to wait for it. */
 export async function chargeIfNear(call: string) { const q = (await db()).query, [c] = await q('select account from ai_calls where id = $1', [call]); if (!c) return; const account = c.account as string, s = await standing(q, account); if (s.due * 2n >= s.trust) await chargeNow(account); }
 
@@ -122,7 +123,7 @@ async function open(agentId: string, asked: string, body: any, busy: string[] = 
   if (!model) throw asked === AUTO ? new ApiError(400, 'no_model_fits', 'No model on offer can take this request. It may be too long, or need something none of them do.') : new ApiError(404, 'model_not_found', `There is no model called "${asked}". See /v1/models, or use ${AUTO}.`);
   // Asked for by name, tools and JSON are left to the model. If it cannot, it says so and the call is free.
   if (!fits(model, { ...ask, outputTokens: 1, needs: asked === AUTO ? ask.needs : { ...ask.needs, tools: false, json: false } })) throw new ApiError(400, 'model_cannot', `${model.id} cannot take this request. It may be too long for it, or hold images or files it does not handle.`);
-  const [{ account }] = await d.query('select account from agents where id = $1', [agentId]), [bps, earned] = await Promise.all([feeFor(d.query, account), earnedFor(d.query, account)]); // Both read the chain, so they stay outside the lock.
+  const [who] = await d.query('select * from agents where id = $1', [agentId]), account = who.account as string, [bps, earned, stock] = await Promise.all([feeFor(d.query, account), earnedFor(d.query, account), stockForAi(d.query, who)]); // Both read the chain, so they stay outside the lock.
   return d.tx(async (q) => {
     const [agent] = await q('select * from agents where id = $1 for update', [agentId]), state = await policyState(q, agent, 'account', '');
     if (!agent.models) throw new ApiError(403, 'models_not_allowed', 'The owner has not let this agent use AI models.');
@@ -141,8 +142,10 @@ async function open(agentId: string, asked: string, body: any, busy: string[] = 
     // One call at a time per account decides what earnings are left. They pay when they cover the whole answer, or when the agent has nothing else.
     if (earned) await q('select pg_advisory_xact_lock(hashtext($1))', [`earnings:${account}`]);
     const spare = await earningsLeft(q, account, earned), own = size(state.allocated), lent = spare ? size(spare) : null, useLent = !!lent?.enough && (!lent.cut || !own.enough);
-    const { max, amount } = useLent ? lent! : own;
-    const decision = evaluate({ ...state, ...(useLent ? { allocated: spare, reserved: 0n } : {}), approvedPayeesOnly: false }, { category: 'models', amount, fee: 0n });
+    // A stock steps in where the agent's own money falls short, as it does for payments.
+    const sold = !useLent && !own.enough && stock?.left ? size(stock.left) : null, useStock = !!sold?.enough;
+    const { max, amount } = useLent ? lent! : useStock ? sold! : own;
+    const decision = evaluate({ ...state, ...(useLent ? { allocated: spare, reserved: 0n } : useStock ? { allocated: stock!.left, reserved: 0n } : {}), approvedPayeesOnly: false }, { category: 'models', amount, fee: 0n });
     if (!decision.ok) throw new ApiError(decision.check === 'funds' ? 402 : 403, decision.code, decision.message, { check: decision.check });
     if (state.aiToday + amount > agent.models_daily) throw new ApiError(403, 'over_ai_budget', 'This would go over what the owner lets this agent spend on AI in a day.', { check: 'daily' });
     // The service gives us so many places at once. When they are nearly gone, everyone gets fewer, so nobody gets none.
@@ -150,8 +153,8 @@ async function open(agentId: string, asked: string, body: any, busy: string[] = 
     if (s.open >= places) throw new ApiError(429, 'too_many_at_once', places < AT_ONCE ? `It is busy right now, so ${places} AI calls can run at once for one account. Wait for one to finish.` : `Up to ${AT_ONCE} AI calls can run at once for one account. Wait for one to finish.`);
     if (amount > credit) throw new ApiError(402, 'charge_first', 'The AI this account has already used has to be charged first, and that did not go through. Check that its agents still have money set aside, then try again.');
     const id = newId('cal');
-    await q('insert into ai_calls (id, account, agent_id, asked, model, held, source) values ($1,$2,$3,$4,$5,$6,$7)', [id, agent.account, agent.id, asked, model.id, amount, useLent ? 'earnings' : 'agent']);
-    if (!useLent) await post(q, { type: 'ai_hold', account: agent.account, agentId: agent.id, paymentId: id, moves: [[L.agent(agent.id), L.held(agent.id), amount]] });
+    await q('insert into ai_calls (id, account, agent_id, asked, model, held, source) values ($1,$2,$3,$4,$5,$6,$7)', [id, agent.account, agent.id, asked, model.id, amount, useLent ? 'earnings' : useStock ? 'stock' : 'agent']);
+    if (!useLent && !useStock) await post(q, { type: 'ai_hold', account: agent.account, agentId: agent.id, paymentId: id, moves: [[L.agent(agent.id), L.held(agent.id), amount]] });
     return { id, model, bps, maxTokens: max, held: amount, inputTokens: ask.inputTokens };
   });
 }
@@ -164,7 +167,7 @@ export async function finish(id: string, usage: { input: number; output: number;
     const [c] = await q("select * from ai_calls where id = $1 and status = 'open' for update", [id]); if (!c) return false;
     const free = !!usage && empty && charge(usage.usd, usage.bps) <= EMPTY_IS_FREE && (await q("select count(*)::int as n from ai_calls where account = $1 and status = 'failed' and output_tokens > 0 and created_at > now() - interval '1 day'", [c.account]))[0].n < EMPTY_A_DAY;
     const [agent] = await q('select * from agents where id = $1 for update', [c.agent_id]);
-    const lent = c.source === 'earnings', stillHeld = lent ? c.held : await balance(q, L.held(c.agent_id)), hold = c.held < stillHeld ? c.held : stillHeld, full = usage && !free ? charge(usage.usd, usage.bps) : 0n;
+    const lent = c.source !== 'agent', stillHeld = lent ? c.held : await balance(q, L.held(c.agent_id)), hold = c.held < stillHeld ? c.held : stillHeld, full = usage && !free ? charge(usage.usd, usage.bps) : 0n;
     // What was held is a guess. If it was low, the rest comes from what the agent still has, and never from beyond its limits.
     let spare = 0n;
     if (!lent && full > hold) { const s = await policyState(q, agent, 'account', ''); spare = [s.allocated, s.perPayment - hold, agent.models_daily - s.aiToday, s.daily - s.spentToday, s.monthly - s.spentThisMonth].reduce((x, y) => (x < y ? x : y)); if (spare < 0n) spare = 0n; }
@@ -265,4 +268,4 @@ export async function closeLost() {
   return rows.length;
 }
 
-export const callView = (c: Row) => ({ id: c.id, agentId: c.agent_id, agentName: c.agent_name, asked: c.asked, model: c.model, inputTokens: c.input_tokens, outputTokens: c.output_tokens, price: c.price, status: c.status, fromEarnings: c.source === 'earnings', receiptId: c.receipt_id ?? null, collected: c.status !== 'written_off', createdAt: c.created_at });
+export const callView = (c: Row) => ({ id: c.id, agentId: c.agent_id, agentName: c.agent_name, asked: c.asked, model: c.model, inputTokens: c.input_tokens, outputTokens: c.output_tokens, price: c.price, status: c.status, fromEarnings: c.source === 'earnings', fromStock: c.source === 'stock', receiptId: c.receipt_id ?? null, collected: c.status !== 'written_off', createdAt: c.created_at });

@@ -68,3 +68,23 @@ export const STOCKS: StockInfo[] = [
   { symbol: 'INTCc', name: 'Intel', token: '0xB2000000000000000000004AFF16039bA04bdFBc', pool: '0x3d384288fa79b51de882b06b617ab7989ccad4f3', feed: '0xAB657C39bac0D5886250D70849e2E3E008F2EECB' },
   { symbol: 'CRCLc', name: 'Circle', token: '0xB20000000000000000000019f6E7C675b73C2e4D', pool: '0x294666ad6a415e8c33af801225c04079bb4f1133', feed: '0x0231cF2635D1E17bB5c2462cc7504Ba1fBd61f33' },
 ];
+
+/**
+ * What can be paid with from a vault, read from the chain on 30 December 2026. Each has Coinbase's
+ * own token, a Chainlink price feed on Base and more than $100,000 in its USDC pool. Where
+ * Chainlink runs a feed around the clock, that is the one used. The list lives in RovixShares and
+ * new ones are added there, after two days' notice.
+ */
+const ROUND_THE_CLOCK: Record<string, Address> = { NVDAc: '0x48D9731AF6cc55b879FE76a4Bd1A6c2C0bDaf944', TSLAc: '0xa5Ccd0315346b9A8A1D0AFEcD7Cc4e820e405e96', GOOGLc: '0xdD9b9EC942477AA672a15adF91AC5089BD86cD85' };
+export const SHARE_STOCKS: StockInfo[] = [
+  ...STOCKS.map((s) => ({ ...s, feed: ROUND_THE_CLOCK[s.symbol] ?? s.feed })),
+  { symbol: 'AMDc', name: 'AMD', token: '0xB2000000000000000000000d8Ce462E99ee7A47B', pool: '0x138Cb591C4A7D854D796E1906af8228d84CB7642', feed: '0xCF5fc199F6Fd382c06268Eb68205C134E533baF1' },
+  { symbol: 'NFLXc', name: 'Netflix', token: '0xb20000000000000000000058B8c947e44011dFE6', pool: '0x67Ba8dBeDC6D7f93f0F5967Aa2420715f1edC756', feed: '0x47B87f45bD4b579c39384BfDEc9B22aF43946E23' },
+  { symbol: 'ORCLc', name: 'Oracle', token: '0xb200000000000000000000347AFbA223D7B6b63C', pool: '0x62B5452E80E50B047dcF6dd3Fb6a1D266C678eB5', feed: '0xA38eE6B67F266FdAcAcf7555226C792c75104687' },
+  { symbol: 'PLTRc', name: 'Palantir', token: '0xb2000000000000000000007d16372840dF4dAbbe', pool: '0xA0473ceD0cd1bfB857e3E04B5FA4b6aF18C5e44d', feed: '0xe4A7ae370fbaed5B05F9bA1af56D2B5E10c8A0a5' },
+];
+/** Paying with stocks: one contract beside the others, at an address known in advance. */
+export const SHARES = { chain: 8453, open: true, address: '0xA99a950878a209283BfA1bc6bD75bbA61b6BfBc2' as Address };
+
+/** Quadra, a launchpad on Base whose coins can be paired with these stocks. Its creators' fees can be sent to a vault. */
+export const QUADRA = { chain: 8453, site: 'https://quadracomputer.xyz', factory: '0x006Da367654a487bb277fe25ff54f0fE0f741377' as Address, verdict: 'https://quadracomputer.xyz/api/skills/verdict' };

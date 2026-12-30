@@ -10,7 +10,7 @@ export async function issueReceipt(q: Query, paymentId: string): Promise<Receipt
   if (old) return old.data;
   const [p] = await q('select p.*, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.id = $1', [paymentId]);
   const body = {
-    id: newId('rct'), paymentId, rail: p.rail, chainId: env().network.id, account: getAddress(p.account), agentId: p.chain_id_num.toString(), payee: getAddress(p.payee),
+    id: newId('rct'), paymentId, rail: p.rail === 'shares' ? 'stock' : p.rail, chainId: env().network.id, account: getAddress(p.account), agentId: p.chain_id_num.toString(), payee: getAddress(p.payee),
     amount: p.amount.toString(), fee: p.fee.toString(), ref: p.ref as Hex, txHash: (p.rail === 'credits' ? zeroHash : p.tx_hash) as Hex, issuedAt: Math.floor(Date.now() / 1000),
   };
   const signer = receiptSigner();

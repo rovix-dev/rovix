@@ -24,6 +24,8 @@ owner's wallet --limits, funds--> RovixAccount <--signed payment-- RovixSettleme
 | `RovixSettlement` | Submits batches, records receipt roots | No |
 | `RovixRevenue` | Collected fees, deductions, 80/20 split | Fees |
 | `RovixStocks` | Sells just enough of a listed stock to raise an exact amount of USDC. List, pools and feeds fixed at deployment, no admin | No |
+| `RovixShares` | Opens a vault for each account, keeps the list of stocks with their feeds and pools, submits signed stock payments | Only fees taken in stock, until sold |
+| `RovixVault` | One per account. Its stocks, and how many shares each agent may use. Reads owner, keys and limits from the account | Customer stocks |
 | `RovixBuyback` | Buys and burns the token | Only the buyback share |
 
 ### Choices worth knowing
@@ -34,7 +36,7 @@ owner's wallet --limits, funds--> RovixAccount <--signed payment-- RovixSettleme
 - **Windows are fixed**: UTC days, and 30-day periods counted from 1 January 1970. Fixed windows cost less gas than rolling ones. Spending can bunch up around a boundary.
 - **Batches skip failures, and refuse to run short of gas.** Otherwise gas estimation settles on an amount that makes a payment fail quietly.
 
-## Four ways to pay, one set of limits
+## Five ways to pay, one set of limits
 
 **Account.** The agent signs `Payment`. The server reserves, simulates, submits and waits for confirmation. The contract enforces every limit except service type and hold.
 
@@ -43,6 +45,10 @@ owner's wallet --limits, funds--> RovixAccount <--signed payment-- RovixSettleme
 What a provider relies on: until credits are collected, the provider trusts Rovix to submit the voucher. The amount at risk is what has built up since the last collection.
 
 **Stock.** The agent signs `StockPayment`: a payment plus which stock and the most of it to sell. `RovixAccount` checks every limit, then `RovixStocks` buys the exact USDC from one fixed pool, spending no more than the smallest of what was signed, what the owner allowed, and the feed price plus the owner's slippage (3% unless changed, 10% at most). A feed older than four days stops sales.
+
+**Vault.** The agent signs `SharePayment`: dollars, a stock, the most of it to use, and whether the payee gets the stock itself or USDC from a sale. `RovixVault` reads the agent's key, status, payees and limits from `RovixAccount` at that moment, adds what the account says was spent to its own count, and pays at the Chainlink price. The account cannot see the vault, so the other direction is the server's job. It stands beside the main contracts because replacing them would have moved everyone's money. The older `stock` rail, for a stock held in the account itself, still works.
+
+An owner can use `act` to call another contract as the vault, for rights given to its address such as Quadra creator fees. The hub is out of reach of `act`, because it takes a vault's word for what was paid.
 
 **AI models.** `src/server/models.ts` answers OpenAI's API at `/v1`. The most a call could cost is held in the ledger with the agent locked, the call is made, and the hold settles to the real price. Calls add up in `agent:<id>:ai` until `chargeModels` settles them in one transaction. That is the one thing Rovix can move without an agent's signature, so the contract confines it: only agents whose owner set `models`, only to `RovixRevenue`, only inside the same limits. `src/lib/router.ts` is `rovix/auto`.
 

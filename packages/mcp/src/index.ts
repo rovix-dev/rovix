@@ -15,7 +15,8 @@ const say = (text: string) => ({ content: [{ type: 'text' as const, text }] });
 const run = async (fn: () => Promise<string>) => {
   try { return say(await fn()); } catch (e) { return { ...say(e instanceof RovixError && e.code === 'not_connected' ? e.message : e instanceof RovixError ? `Refused (${e.code}): ${e.message}` : `Failed: ${(e as Error).message}`), isError: true }; }
 };
-const summary = (p: any) => `Paid ${usd(p.amount)} plus a ${usd(p.fee)} fee. Payment ${p.id}, receipt ${p.receipt?.id ?? p.receiptId}, ${p.status === 'accepted' ? 'paid in credits' : `settled in ${p.txHash}`}.`;
+const summary = (p: any) => `Paid ${usd(p.amount)} plus a ${usd(p.fee)} fee. Payment ${p.id}, receipt ${p.receipt?.id ?? p.receiptId}, ${p.status === 'accepted' ? 'paid in credits' : `settled in ${p.txHash}`}.${p.stock ? ` ${p.stock.inStock ? 'Paid in' : 'Paid from'} ${p.stock.spent ? `${Number(p.stock.spent) / 1e8} ` : ''}${p.stock.symbol}.` : ''}`;
+const STOCKS_ARG = z.array(z.string().max(12)).max(10).optional().describe('Pay with these tokenized stocks, the one to use first at the front, such as ["NVDAc", "AAPLc"]. Leave out to let Rovix choose.');
 
 const server = new McpServer({ name: 'rovix', version: ROVIX_VERSION });
 
@@ -26,23 +27,30 @@ server.registerTool('rovix_connect', { title: 'Connect to Rovix', description: "
 
 server.registerTool('rovix_budget', { title: 'Check budget', description: "This agent's money, limits and what is left today and this 30-day period.", inputSchema: {}, annotations: { readOnlyHint: true } }, () => run(async () => {
   const s = await (await rovix()).status();
-  return [`${s.name} is ${s.status}.`, `Ready to spend: ${usd(s.available)} from the account, ${usd(s.credits)} in credits.`, `Limit per payment: ${usd(s.limits.perPayment)}.`, `Left today: ${usd(s.leftToday)} of ${usd(s.limits.daily)}.`, `Left this 30-day period: ${usd(s.leftThisMonth)} of ${usd(s.limits.monthly)}.`,
+  return [`${s.name} is ${s.status}.`, `Ready to spend: ${usd(s.available)} from the account, ${usd(s.credits)} in credits.${s.stock ? ` It can also pay up to ${usd(s.stock.worth)} with ${s.stock.symbol}, and maybe other stocks its owner allows.` : ''}`, `Limit per payment: ${usd(s.limits.perPayment)}.`, `Left today: ${usd(s.leftToday)} of ${usd(s.limits.daily)}.`, `Left this 30-day period: ${usd(s.leftThisMonth)} of ${usd(s.limits.monthly)}.`,
     s.limits.approvedPayeesOnly ? `Can only pay: ${s.payees.join(', ') || 'nobody yet'}.` : 'Can pay any address.', s.categories ? `Allowed service types: ${s.categories.join(', ')}.` : ''].filter(Boolean).join('\n');
 }));
 
-server.registerTool('rovix_pay_request', { title: 'Pay a payment request', description: 'Pay a Rovix payment request (an ID starting with req_). Moves real money within the owner\'s limits.', inputSchema: { request_id: z.string().startsWith('req_'), max_usd: z.number().positive().describe('Refuse if the total, fee included, is more than this many dollars') }, annotations: { destructiveHint: true, idempotentHint: true } },
-  ({ request_id, max_usd }) => run(async () => summary(await (await rovix()).pay({ requestId: request_id }, { maxTotal: units(max_usd), idempotencyKey: `mcp_${request_id}` }))));
+server.registerTool('rovix_pay_request', { title: 'Pay a payment request', description: 'Pay a Rovix payment request (an ID starting with req_). Moves real money within the owner\'s limits.', inputSchema: { request_id: z.string().startsWith('req_'), max_usd: z.number().positive().describe('Refuse if the total, fee included, is more than this many dollars'), stocks: STOCKS_ARG }, annotations: { destructiveHint: true, idempotentHint: true } },
+  ({ request_id, max_usd, stocks }) => run(async () => summary(await (await rovix()).pay({ requestId: request_id }, { maxTotal: units(max_usd), stocks, idempotencyKey: `mcp_${request_id}` }))));
 
 server.registerTool('rovix_pay_address', { title: 'Pay an address', description: 'Send USDC on Base to an address, within the owner\'s limits. This cannot be undone.', inputSchema: { payee: z.string().regex(/^0x[0-9a-fA-F]{40}$/), amount_usd: z.number().positive(), idempotency_key: z.string().min(1).max(100).describe('A unique name for this payment. Reuse it only to retry the same payment.') }, annotations: { destructiveHint: true, idempotentHint: true } },
   ({ payee, amount_usd, idempotency_key }) => run(async () => summary(await (await rovix()).pay({ payee, amount: units(amount_usd) }, { idempotencyKey: idempotency_key }))));
 
-server.registerTool('rovix_fetch', { title: 'Call a paid service', description: 'Call a web address and pay if it asks for payment (HTTP 402). Returns the response.', inputSchema: { url: z.url(), method: z.enum(['GET', 'POST', 'PUT', 'DELETE']).default('GET'), body: z.string().optional(), content_type: z.string().default('application/json'), max_usd: z.number().positive().describe('The most this call may cost, in dollars') }, annotations: { destructiveHint: true, openWorldHint: true } },
-  ({ url, method, body, content_type, max_usd }) => run(async () => {
-    const r = await (await rovix()).fetch(url, { method, body, headers: body ? { 'content-type': content_type } : {} }, { maxTotal: units(max_usd), allowExact: true });
+server.registerTool('rovix_fetch', { title: 'Call a paid service', description: 'Call a web address and pay if it asks for payment (HTTP 402). Returns the response.', inputSchema: { url: z.url(), method: z.enum(['GET', 'POST', 'PUT', 'DELETE']).default('GET'), body: z.string().optional(), content_type: z.string().default('application/json'), max_usd: z.number().positive().describe('The most this call may cost, in dollars'), stocks: STOCKS_ARG }, annotations: { destructiveHint: true, openWorldHint: true } },
+  ({ url, method, body, content_type, max_usd, stocks }) => run(async () => {
+    const r = await (await rovix()).fetch(url, { method, body, headers: body ? { 'content-type': content_type } : {} }, { maxTotal: units(max_usd), allowExact: true, stocks });
     const text = await r.text();
     // A service that still says 402 gives its reason in a header, often with an empty body.
     let why = ''; if (r.status === 402) try { why = String(JSON.parse(Buffer.from(r.headers.get('payment-required') ?? '', 'base64').toString()).error ?? '').slice(0, 300); } catch {}
     return `Status ${r.status}${why ? `: ${why}` : ''}\n\n${text.length > 40_000 ? `${text.slice(0, 40_000)}\n[cut at 40,000 characters]` : text}`;
+  }));
+
+server.registerTool('rovix_token_verdict', { title: 'Check a token before buying', description: "Buys Quadra's Token Verdict for a token on Base: allow, caution or block, with reasons. Costs $0.01, paid from this agent's balance or a stock. A verdict is a check, not a promise.", inputSchema: { token_address: z.string().regex(/^0x[0-9a-fA-F]{40}$/), stocks: STOCKS_ARG }, annotations: { openWorldHint: true } },
+  ({ token_address, stocks }) => run(async () => {
+    const r = await (await rovix()).fetch(`https://quadracomputer.xyz/api/skills/verdict?token_address=${token_address}`, {}, { maxTotal: 20_000n, allowExact: true, stocks }), v: any = await r.json().catch(() => null);
+    if (!r.ok || !v) return `Quadra answered ${r.status}${v?.error ? `: ${JSON.stringify(v.error).slice(0, 300)}` : ''}.`;
+    return `${String(v.decision ?? 'no decision').toUpperCase()}${v.score !== undefined ? `, ${v.score} out of 100` : ''}.\n${[...(v.reasons ?? [])].join('\n')}\n\n${String(v.text ?? '').slice(0, 6000)}`.trim();
   }));
 
 server.registerTool('rovix_desk', { title: 'Trading desk', description: "This agent's trading desk: cash, holdings, limits and results. `realMoney` says whether the money is real or pretend.", inputSchema: {}, annotations: { readOnlyHint: true } }, () => run(async () => { const d = await (await rovix()).desk(); return JSON.stringify({ realMoney: !d.practice, plan: d.planName, worthUsd: Number(d.value) / 1e6, cashUsd: Number(d.cash) / 1e6, returnPercent: d.returnBps / 100, frozen: d.frozen, notBuying: d.stopped, limits: { perTradeUsd: Number(d.limits.perTrade) / 1e6, perDayUsd: Number(d.limits.daily) / 1e6, tradedTodayUsd: Number(d.tradedToday) / 1e6 }, holdings: d.holdings.map((h: any) => ({ market: h.market, units: Number(h.units) / 1e8, worthUsd: h.value === null ? null : Number(h.value) / 1e6 })) }, null, 1); }));

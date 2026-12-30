@@ -52,12 +52,36 @@ export class RovixProvider {
   }
 
   private async challenge(req: Request, p: { quantity?: number | string; memo?: string }, error: string): Promise<Response> {
-    const r = await this.createRequest(p);
-    const body = {
-      x402Version: 2, error, resource: { url: req.url, description: r.memo ?? r.service, mimeType: 'application/json' },
-      accepts: [{ scheme: 'rovix', network: r.network, amount: r.amount, asset: r.asset, payTo: r.payee, maxTimeoutSeconds: 900, extra: { requestId: r.id, api: this.o.apiUrl, service: r.service, rails: r.acceptsCredits ? ['credits', 'account'] : ['account'] } }],
-    };
+    const body = await this.need(req.url, p, error);
     return new Response(JSON.stringify(body), { status: 402, headers: { 'content-type': 'application/json', 'payment-required': encode(body), 'cache-control': 'no-store' } });
+  }
+
+  /** What to pay and how. A service that takes stocks says which, and the price stays in dollars. */
+  private async need(url: string, p: { quantity?: number | string; memo?: string }, error: string) {
+    const r = await this.createRequest(p), stocks: string[] = r.stocks ?? [];
+    return {
+      x402Version: 2, error, resource: { url, description: r.memo ?? r.service, mimeType: 'application/json' },
+      accepts: [{ scheme: 'rovix', network: r.network, amount: r.amount, asset: r.asset, payTo: r.payee, maxTimeoutSeconds: 900, extra: { requestId: r.id, api: this.o.apiUrl, service: r.service, rails: [...(r.acceptsCredits ? ['credits'] : []), 'account', ...(stocks.length ? ['stock'] : [])], ...(stocks.length ? { stocks } : {}) } }],
+    };
+  }
+
+  /**
+   * Charge for a tool on an MCP server. Wrap its handler:
+   * `server.registerTool('search', { inputSchema }, provider.tool('search', handler))`.
+   * An agent that has not paid gets the price, and one that has gets the answer.
+   */
+  tool<A, R extends object>(name: string, handler: (args: A, extra: any) => R | Promise<R>, price: (args: A) => { quantity?: number | string; memo?: string } = () => ({})) {
+    return async (args: A, extra: any): Promise<any> => {
+      const p = price(args), id = extra?._meta?.['x402/payment']?.payload?.receiptId, refuse = async (why: string) => { const need = await this.need(`mcp://tool/${name}`, p, why); return { isError: true, structuredContent: need, content: [{ type: 'text', text: JSON.stringify(need) }] }; };
+      if (typeof id !== 'string' || !id) return refuse('Payment is required.');
+      let receipt: Receipt;
+      try { receipt = await this.acceptReceipt(id, p.quantity ?? 1); } catch (e) {
+        if (e instanceof RovixError && e.status >= 400 && e.status < 500) return refuse(e.message);
+        return { isError: true, content: [{ type: 'text', text: 'The payment could not be checked. Try again with the same receipt.' }] };
+      }
+      const out: any = await handler(args, extra);
+      return { ...out, _meta: { ...out?._meta, 'x402/payment-response': { success: true, transaction: receipt.txHash, network: `eip155:${receipt.chainId}`, payer: receipt.account } } };
+    };
   }
 
   /** Wrap a Request -> Response handler, as used by Next.js, Hono, Bun, Deno and Workers. */

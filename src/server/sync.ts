@@ -1,5 +1,5 @@
 import { decodeEventLog, encodeEventTopics, numberToHex, pad, parseAbi, type Address, type Hex } from 'viem';
-import { RovixAccountAbi, RovixEarnAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi } from '@contracts/abi';
+import { RovixAccountAbi, RovixEarnAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi, RovixSharesAbi } from '@contracts/abi';
 import { db, newId, withLease, type Query } from './db';
 import { env } from './env';
 import { ApiError } from './errors';
@@ -17,7 +17,7 @@ const erc20 = parseAbi(['event Transfer(address indexed from, address indexed to
 const TRANSFER = encodeEventTopics({ abi: erc20, eventName: 'Transfer' })[0] as Hex;
 
 interface RawLog { address: Address; topics: [Hex, ...Hex[]]; data: Hex; blockNumber: Hex; logIndex: Hex; transactionHash: Hex; removed?: boolean }
-interface Ev { name: string; args: any; address: Address; block: bigint; index: number; tx: Hex; source: 'protocol' | 'account' | 'reserve' | 'revenue' | 'usdc' | 'earn'; raw: RawLog }
+interface Ev { name: string; args: any; address: Address; block: bigint; index: number; tx: Hex; source: 'protocol' | 'account' | 'reserve' | 'revenue' | 'usdc' | 'earn' | 'shares'; raw: RawLog }
 
 const topic = (a: string) => pad(a as Hex, { size: 32 });
 const chunk = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n));
@@ -166,6 +166,7 @@ async function collect(c: Contracts, protocol: Address, src: Source, from: bigin
   const known = (await (await db()).query('select address from accounts')).map((r) => r.address as Address);
   const source = new Map<string, [any, Ev['source']]>([[lower(protocol), [RovixProtocolAbi, 'protocol']], [lower(c.reserve), [RovixReserveAbi, 'reserve']], [lower(c.revenue), [RovixRevenueAbi, 'revenue']]]);
   const earn = env().earn; if (earn) source.set(lower(earn.address), [RovixEarnAbi, 'earn']);
+  const shares = env().shares; if (shares) source.set(lower(shares.address), [RovixSharesAbi, 'shares']);
   const out: Ev[] = [];
   const add = (ls: RawLog[]) => { for (const l of ls) { const [abi, kind] = source.get(lower(l.address)) ?? [RovixAccountAbi, 'account' as const], e = decode(abi, l, kind); if (e) out.push(e); } };
   const deposits = async (accounts: Address[]) => { for (const l of await logs(src, from, to, c.usdc, [TRANSFER, null, accounts.map(topic)])) { const e = decode(erc20, l, 'usdc'); if (e) out.push(e); } };
@@ -283,6 +284,37 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
     return;
   }
 
+  if (e.source === 'shares') {
+    if (e.name === 'FeesSold') { if (BigInt(a.usdcOut) > 0n) await post(q, { type: 'stock_fees', txHash: tx, memo: lower(a.stock), moves: [[L.revenue, L.incomePayments, a.usdcOut]] }); return; }
+    if (!['Paid', 'ModelsPaid'].includes(e.name)) return;
+    const account = lower(a.account); if (!(await known(account))) return; touched.add(account);
+    const ag = await agentRow(q, account, a.agentId);
+    if (e.name === 'ModelsPaid') {
+      const [p] = await q("select * from payments where agent_id = $1 and nonce = $2 and rail = 'models' for update", [ag.id, a.nonce.toString()]);
+      if (p) await q("update payments set status = 'settled', tx_hash = $2, settled_at = now(), stock_spent = $3, failure = null, failure_code = null where id = $1", [p.id, tx, a.units]);
+      await post(q, { type: 'ai_charge', account, agentId: ag.id, paymentId: p?.id, txHash: tx, memo: 'stock', moves: [[L.revenue, L.incomeModels, a.amount]] });
+      return;
+    }
+    const s = a.paid; let [p] = await q('select * from payments where agent_id = $1 and nonce = $2 for update', [ag.id, s.nonce.toString()]);
+    // An agent can sign two payments with one number. The one we were told of is only paid if it is this one.
+    if (p && (p.rail !== 'shares' || p.payee !== lower(a.payee) || p.amount !== BigInt(s.amount) || p.ref.toLowerCase() !== s.ref.toLowerCase() || p.stock !== lower(s.stock) || p.in_stock !== s.inStock)) {
+      if (p.rail === 'account' && ['authorized', 'submitted'].includes(p.status)) await releaseHold(q, ag.id, account, p.id, p.amount + p.fee);
+      await q("update payments set status = 'failed', nonce = null, failure_code = 'nonce_used_elsewhere', failure = 'The agent used the same number for a different payment, and that one settled.' where id = $1", [p.id]); p = undefined as any;
+    }
+    let paymentId = p?.id as string | undefined;
+    if (p) await q("update payments set status = 'settled', fee = $2, tx_hash = $3, stock_spent = $4, settled_at = now(), failure = null, failure_code = null where id = $1", [p.id, s.fee, tx, s.units]);
+    else {
+      paymentId = newId('pay');
+      await q(`insert into payments (id, rail, account, agent_id, signer, payee, amount, fee, max_fee, nonce, ref, status, direct, tx_hash, settled_at, stock, stock_spent, in_stock)
+               values ($1,'shares',$2,$3,$4,$5,$6,$7,$7,$8,$9,'settled',true,$10,now(),$11,$12,$13)`, [paymentId, account, ag.id, ag.signer, lower(a.payee), s.amount, s.fee, s.nonce.toString(), s.ref, tx, lower(s.stock), s.units, s.inStock]);
+    }
+    // None of the account's USDC moved. A fee taken in USDC is ours to record now, one taken in the stock once it is sold.
+    if (!s.inStock) await post(q, { type: 'payment', account, agentId: ag.id, paymentId, txHash: tx, memo: lower(a.payee), moves: [[L.revenue, L.incomePayments, s.fee]] });
+    if (p?.request_id) await q("update payment_requests set status = 'paid', payment_id = $2 where id = $1", [p.request_id, p.id]);
+    await issueReceipt(q, paymentId!);
+    return;
+  }
+
   // Everything below comes from an account contract.
   const account = e.address;
   if (!(await known(account))) return;
@@ -339,7 +371,7 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
       const sold = all.find((x) => x.name === 'StockSpent' && x.tx === tx && x.address === account && x.args.nonce === a.nonce && x.args.agentId === a.agentId);
       let [p] = await q('select * from payments where agent_id = $1 and nonce = $2 for update', [ag.id, a.nonce.toString()]);
       // An agent can sign two payments with one number, and only one can settle. The one we were told of is only paid if it is this one.
-      if (p && (p.payee !== lower(a.payee) || p.amount !== BigInt(a.amount) || p.ref.toLowerCase() !== a.ref.toLowerCase() || (p.rail === 'stock') !== !!sold)) {
+      if (p && (p.payee !== lower(a.payee) || p.amount !== BigInt(a.amount) || p.ref.toLowerCase() !== a.ref.toLowerCase() || (p.rail === 'stock') !== !!sold || p.rail === 'shares')) {
         if (p.rail === 'account' && ['authorized', 'submitted'].includes(p.status)) await releaseHold(q, ag.id, account, p.id, p.amount + p.fee);
         await q("update payments set status = 'failed', nonce = null, failure_code = 'nonce_used_elsewhere', failure = 'The agent used the same number for a different payment, and that one settled.' where id = $1", [p.id]);
         p = undefined as any;

@@ -35,7 +35,7 @@ const res = await agent.fetch('https://api.example.com/search?q=base', {}, {
 })`}</Code></div>
       </section>
       <section className="sec paper split" aria-labelledby="sell">
-        <div className="prose"><h2 id="sell" className="d d2">Charge agents</h2><p className="lede" style={{ marginTop: 20 }}>Wrap your API. Rovix takes the payment.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/providers">Provider guide</Link></p></div>
+        <div className="prose"><h2 id="sell" className="d d2">Charge agents</h2><p className="lede" style={{ marginTop: 20 }}>Wrap your API or MCP tool and set a price in dollars. Take USDC, or stocks if you want them.</p><p style={{ marginTop: 18 }}><Link className="link" href="/docs/providers">Provider guide</Link></p></div>
         <Code label="Provider code">{`import { RovixProvider } from '@rovix/sdk'
 
 const rovix = new RovixProvider({

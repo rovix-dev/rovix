@@ -9,11 +9,11 @@ const display = localFont({ src: '../fonts/anybody.woff2', variable: '--font-dis
 const body = localFont({ src: '../fonts/schibsted.woff2', variable: '--font-body', weight: '400 750', display: 'swap', adjustFontFallback: false, fallback: ['rovix-body'] });
 const mono = localFont({ src: '../fonts/martian-mono.woff2', variable: '--font-mono', weight: '400 700', declarations: [{ prop: 'font-stretch', value: '75%' }], display: 'swap', preload: false, adjustFontFallback: false, fallback: ['rovix-mono'] });
 
-const description = 'One balance on Base for AI models, payments and agents. You set the limits.';
+const description = 'Let your AI agents pay for APIs, AI models and tools with the stocks you hold on Base. You set the limits.';
 export const metadata: Metadata = {
-  metadataBase: new URL(SITE), title: { default: 'Rovix: the account layer for AI agents on Base', template: '%s | Rovix' }, description, applicationName: 'Rovix',
+  metadataBase: new URL(SITE), title: { default: 'Rovix: pay with stock on Base', template: '%s | Rovix' }, description, applicationName: 'Rovix',
   // With no title here, each page is shared under its own. './' is the address of the page itself.
-  alternates: { canonical: './' }, openGraph: { type: 'website', siteName: 'Rovix', url: './', images: [{ url: '/og.png', width: 1200, height: 630, alt: 'Rovix. Agents that pay. Limits that hold.' }] },
+  alternates: { canonical: './' }, openGraph: { type: 'website', siteName: 'Rovix', url: './', images: [{ url: '/og.png', width: 1200, height: 630, alt: 'Rovix. Pay with stock. Keep the rest.' }] },
   twitter: { card: 'summary_large_image' }, icons: { icon: [{ url: '/icon.svg', type: 'image/svg+xml' }, { url: '/icon-192.png', sizes: '192x192' }], apple: '/apple-icon.png' },
 };
 /** Who runs the site and what it is called. Every page carries it. */

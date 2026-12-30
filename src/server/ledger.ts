@@ -38,7 +38,7 @@ const sideOf = (id: string) => (DEBIT_SIDE.test(id) ? 'debit' : 'credit');
 
 export interface Entry {
   type: 'deposit' | 'ai_hold' | 'ai_usage' | 'ai_charge' | 'withdrawal' | 'allocation' | 'reservation' | 'release' | 'payment' | 'payment_accepted' | 'provider_settlement'
-    | 'refund' | 'credit_issue' | 'credit_allocation' | 'credit_release' | 'credit_redemption' | 'fee_received' | 'revenue_deduction' | 'revenue_share';
+    | 'refund' | 'credit_issue' | 'credit_allocation' | 'credit_release' | 'credit_redemption' | 'fee_received' | 'revenue_deduction' | 'revenue_share' | 'stock_fees';
   account?: string | null; agentId?: string | null; paymentId?: string | null; txHash?: string | null; memo?: string | null; reverses?: bigint | null;
   /** [debit account, credit account, amount] */
   moves: [debit: string, credit: string, amount: bigint][];

@@ -4,10 +4,10 @@ import { useEffect, useState } from 'react';
 import { CATEGORY_NAMES, type Category } from '@/lib/policy';
 import { CallTable } from './models';
 import { call, useLoad, useRovix } from './state';
-import { shares } from './stocks';
+import { shares } from './use-stocks';
 import { Addr, Dialog, Empty, Fold, Skeleton, Tag, short, usd, when } from './ui';
 
-interface P { id: string; agentName: string; payee: string; payeeName: string | null; serviceName: string | null; category: Category | null; amount: string; fee: string; total: string; refunded: string; rail: string; status: string; failure: { message: string } | null; txHash: string | null; receiptId: string | null; stock: { symbol: string; spent: string | null } | null; direct: boolean; createdAt: string; settledAt: string | null }
+interface P { id: string; agentName: string; payee: string; payeeName: string | null; serviceName: string | null; category: Category | null; amount: string; fee: string; total: string; refunded: string; rail: string; status: string; failure: { message: string } | null; txHash: string | null; receiptId: string | null; stock: { symbol: string; spent: string | null; inStock: boolean } | null; direct: boolean; createdAt: string; settledAt: string | null }
 
 export function Payments() {
   const { data } = useRovix(), [agent, setAgent] = useState(''), [status, setStatus] = useState(''), [ai, setAi] = useState(false), both = data!.agents.some((a) => a.aiCalls > 0);
@@ -39,7 +39,7 @@ function PaymentDialog({ p, onClose }: { p: P; onClose(): void }) {
   const name = (a: string) => { const [k, x, y] = a.split(':'); const g = d!.agents.find((z) => z.id === x)?.name ?? 'Agent'; return k === 'agent' ? (y === 'ai' ? `${g}, used on AI` : y ? `${g}, being paid` : g) : k === 'vault' ? 'USDC in your account' : k === 'credits' ? (y ? 'Agent credits' : 'Free credits') : k === 'owed' ? 'Owed to the provider' : k === 'reserve' ? 'Credit reserve' : k === 'revenue' || k === 'income' || k === 'fees' ? (k === 'revenue' ? 'Rovix revenue contract' : 'Rovix fees') : k === 'free' ? 'Free money' : a; };
   return <Dialog title={p.rail === 'models' ? 'AI models' : p.serviceName ?? p.payeeName ?? 'Payment'} onClose={onClose} wide>
     <Rows of={[['Status', <Tag key="s" s={p.status} />], p.failure && ['Why', p.failure.message], ['Amount', usd(p.amount)], ['Fee', usd(p.fee)], p.refunded !== '0' && ['Refunded', usd(p.refunded)], ['Agent', p.agentName], ['When', when(p.createdAt)], p.receiptId && ['Receipt', <Link key="r" href={`/receipt/${p.receiptId}`}>Open receipt</Link>]]} />
-    <Fold title="Details"><Rows of={[['Paid to', <Addr key="a" value={p.payee} />], p.category && ['Type', CATEGORY_NAMES[p.category]], ['Paid from', p.stock ? `${p.stock.spent ? shares(p.stock.spent) : 'Some'} ${p.stock.symbol}, sold for it` : PAID_FROM[p.rail]], p.direct && ['Sent', 'By the agent itself, not through Rovix'], p.settledAt && ['Finished', when(p.settledAt)], p.txHash && ['Transaction', <Addr key="t" value={p.txHash} kind="tx" />]]} />
+    <Fold title="Details"><Rows of={[['Paid to', <Addr key="a" value={p.payee} />], p.category && ['Type', CATEGORY_NAMES[p.category]], ['Paid from', p.stock ? `${p.stock.spent ? shares(p.stock.spent) : 'Some'} ${p.stock.symbol}, ${p.stock.inStock ? 'handed over as it is' : 'sold for it'}` : PAID_FROM[p.rail]], p.direct && ['Sent', 'By the agent itself, not through Rovix'], p.settledAt && ['Finished', when(p.settledAt)], p.txHash && ['Transaction', <Addr key="t" value={p.txHash} kind="tx" />]]} />
       <h3 className="d d3" style={{ margin: '28px 0 8px' }}>Where the money moved</h3>
       {!data ? <Skeleton rows={3} /> : <table className="rows"><thead><tr><th scope="col">Account</th><th scope="col" className="num">In</th><th scope="col" className="num">Out</th></tr></thead><tbody>{[...data.entries].reverse().flatMap((e) => e.lines.map((l, i) => <tr key={`${e.id}-${i}`}><td>{name(l.account)}</td><td className="num">{l.amount[0] !== '-' ? usd(l.amount) : ''}</td><td className="num">{l.amount[0] === '-' ? usd(l.amount.slice(1)) : ''}</td></tr>))}</tbody></table>}</Fold>
   </Dialog>;

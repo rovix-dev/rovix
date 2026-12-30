@@ -13,7 +13,8 @@ import { GiveMoney, settleAi } from './funds';
 import { MakePublic } from './identity';
 import { AiKey, CallTable } from './models';
 import { PaymentTable } from './payments';
-import { StockBudget, stockWorth, useStocks } from './stocks';
+import { StockBudget } from './stocks';
+import { stockWorth, useStocks } from './use-stocks';
 import { Addr, Busy, Copy, Dialog, Empty, Field, Fold, Gauge, Money, Tag, stateOf, usd } from './ui';
 
 const plain = (v: string) => formatUsd(v, { symbol: false }).replace(/,/g, '').replace(/\.00$/, '');
@@ -46,7 +47,7 @@ export function AgentPage({ id }: { id: string }) {
       <p><Link className="link" href="/app/agents">All agents</Link></p>
       <header className="agent-top">
         <Gauge left={Number(a.available) + Number(a.credits)} whole={Math.max(Number(a.allocated) + Number(a.credits), 1)} used={day ? Number(a.spentToday) / day : 0} off={a.status !== 'active'} />
-        <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={stateOf(a)} /></p></div>
+        <div><h1 className="d d2">{a.name}</h1>{a.purpose && <p className="lede">{a.purpose}</p>}<p className="row" style={{ marginTop: 12 }}><Tag s={stateOf(a) === 'empty' && stockWorth(stocks, a).length ? 'active' : stateOf(a)} /></p></div>
         <dl className="reads"><div><dt>Can spend</dt><dd>{formatCents(BigInt(a.available) + BigInt(a.credits))}</dd></div><div><dt>Today</dt><dd>{formatCents(a.spentToday)}</dd></div><div><dt>In total</dt><dd>{formatCents(a.spentTotal)}</dd></div></dl>
       </header>
       {closed ? <p className="lede">This agent is closed. Its money is back in your account.</p> : <>

@@ -57,7 +57,7 @@ function Frame() {
 function Opening({ stage }: { stage: string }) {
   const at = stage === 'open' ? 1 : 0;
   if (stage === 'setup' || stage === 'offline' || stage === 'loading') return <div className="track" />;
-  return <ol className="track opening" aria-label="Opening an account">{['Connect wallet', 'Open account', 'Add USDC'].map((t, i) => <li key={t} aria-current={i === at ? 'step' : undefined} className={i < at ? 'done' : ''}><span>{t}</span>{i === at && <i className="ball" aria-hidden="true" />}</li>)}</ol>;
+  return <ol className="track opening" aria-label="Opening an account">{['Connect wallet', 'Open account', 'Add money'].map((t, i) => <li key={t} aria-current={i === at ? 'step' : undefined} className={i < at ? 'done' : ''}><span>{t}</span>{i === at && <i className="ball" aria-hidden="true" />}</li>)}</ol>;
 }
 
 /** Plain signs for the ways in that bring no picture of their own: a code to scan, a key, a wallet. */

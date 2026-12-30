@@ -1,4 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getAddress, toHex, type Address } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
@@ -150,13 +153,19 @@ describe('AI models from the same balance', () => {
   });
 });
 
-describe('Rovix Settle', () => {
+// The first way to pay from a stock, from the account itself, as the SDK people already installed does it.
+describe('Rovix Settle with SDK 0.3.1', () => {
+  let old: Rovix;
+  beforeAll(async () => {
+    const at = resolve('node_modules/.cache/rovix-sdk-0.3.1'); mkdirSync(at, { recursive: true }); execFileSync('tar', ['-xzf', 'packages/archive/rovix-sdk-0.3.1.tgz', '-C', at]);
+    const { Rovix: Old } = await import(/* @vite-ignore */ `${at}/package/dist/index.js`); old = new Old({ account, agentId: 1, privateKey: agentKey, apiUrl: origin, fetch: api });
+  });
   const payee = user(9).address;
   it('pays a bill from a stock, exactly, and records what was sold', async () => {
     await c.write(d.admin, d.stock, TestStock.abi, 'mint', [account, 10n * UNIT]);
-    expect(await code(agent.pay({ payee, amount: usd(3) }, { stock: 'NVDAc' }))).toBe('insufficient_funds'); // Held, but not given to the agent.
+    expect(await code(old.pay({ payee, amount: usd(3) }, { stock: 'NVDAc' }))).toBe('insufficient_funds'); // Held, but not given to the agent.
     await own('setStockBudget', [1n, d.stock, UNIT]);
-    const usdc = await bal(account), before = await shares(account), p = await agent.pay({ payee, amount: usd(3) }, { stock: 'NVDAc' });
+    const usdc = await bal(account), before = await shares(account), p = await old.pay({ payee, amount: usd(3) }, { stock: 'NVDAc' });
     expect(p).toMatchObject({ status: 'settled', rail: 'stock', stock: { address: getAddress(d.stock) } }); expect(await bal(payee)).toBe(usd(3)); expect(await bal(account)).toBe(usdc);
     expect(before - (await shares(account))).toBe(BigInt(p.stock!.spent!)); expect(p.receipt.rail).toBe('stock'); expect(await honest()).toBe(true);
     expect((await call('GET', '/account/money?type=deposit')).body.entries).toHaveLength(1); // The sale is not mistaken for a deposit.
@@ -164,21 +173,21 @@ describe('Rovix Settle', () => {
   });
 
   it('uses USDC first, and a stock only when that runs short', async () => {
-    expect((await agent.pay({ payee, amount: usd(1) })).rail).toBe('account');
-    await own('setAllocation', [1n, usd(0.5)]); expect((await agent.pay({ payee, amount: usd(2) })).rail).toBe('stock');
+    expect((await old.pay({ payee, amount: usd(1) })).rail).toBe('account');
+    await own('setAllocation', [1n, usd(0.5)]); expect((await old.pay({ payee, amount: usd(2) })).rail).toBe('stock');
   });
 
   it('shares its limits with everything else, and holds to the budget when many pay at once', async () => {
-    await own('setLimits', [1n, limits(4, 100, 1000)]); expect(await code(agent.pay({ payee, amount: usd(4) }, { rail: 'stock' }))).toBe('over_payment_limit');
+    await own('setLimits', [1n, limits(4, 100, 1000)]); expect(await code(old.pay({ payee, amount: usd(4) }, { rail: 'stock' }))).toBe('over_payment_limit');
     await own('setStockBudget', [1n, d.stock, UNIT / 10n]); // $15 worth.
-    const r = await Promise.all(Array.from({ length: 6 }, () => code(agent.pay({ payee, amount: usd(3.5) }, { rail: 'stock' })))); expect(r.filter((x) => x === 'ok').length).toBeGreaterThan(1); expect(r.filter((x) => x === 'ok').length).toBeLessThan(5);
-    expect(await honest()).toBe(true); expect(await code(agent.pay({ payee, amount: usd(0.2) }, { rail: 'stock' }))).toMatch(/below_minimum|insufficient_funds/);
+    const r = await Promise.all(Array.from({ length: 6 }, () => code(old.pay({ payee, amount: usd(3.5) }, { rail: 'stock' })))); expect(r.filter((x) => x === 'ok').length).toBeGreaterThan(1); expect(r.filter((x) => x === 'ok').length).toBeLessThan(5);
+    expect(await honest()).toBe(true); expect(await code(old.pay({ payee, amount: usd(0.2) }, { rail: 'stock' }))).toMatch(/below_minimum|insufficient_funds/);
   });
 
   it('refuses a sale at a bad price without spending anything', async () => {
     await own('setStockBudget', [1n, d.stock, UNIT]); const had = await shares(account);
-    await c.write(d.admin, d.pool, TestPool.abi, 'set', [140n * UNIT, false]); expect(await code(agent.pay({ payee, amount: usd(2) }, { rail: 'stock' }))).toBe('price_too_far');
-    await c.write(d.admin, d.pool, TestPool.abi, 'set', [150n * UNIT, false]); await c.write(d.admin, d.feed, TestFeed.abi, 'set', [150n * UNIT, 1n]); expect(await code(agent.pay({ payee, amount: usd(2) }, { stock: 'NVDAc' }))).toBe('stock_price_old');
+    await c.write(d.admin, d.pool, TestPool.abi, 'set', [140n * UNIT, false]); expect(await code(old.pay({ payee, amount: usd(2) }, { rail: 'stock' }))).toBe('price_too_far');
+    await c.write(d.admin, d.pool, TestPool.abi, 'set', [150n * UNIT, false]); await c.write(d.admin, d.feed, TestFeed.abi, 'set', [150n * UNIT, 1n]); expect(await code(old.pay({ payee, amount: usd(2) }, { stock: 'NVDAc' }))).toBe('stock_price_old');
     await c.write(d.admin, d.feed, TestFeed.abi, 'set', [150n * UNIT, (await c.pub.getBlock()).timestamp]); expect(await shares(account)).toBe(had);
   });
 

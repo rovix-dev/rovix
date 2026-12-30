@@ -126,11 +126,11 @@ export function Gate() {
   useEffect(() => { wake(); }, [per, day, wake]);
 
   return (
-    <section className="gate" aria-label="Agents that pay. Limits that hold.">
+    <section className="gate" aria-label="Pay with stock. Keep the rest.">
       <div className="gate-stage" ref={wrap}><canvas ref={canvas} aria-hidden="true" /></div>
-      <h1 className="gate-head d">Agents that&nbsp;pay. <br />Limits that&nbsp;hold.</h1>
+      <h1 className="gate-head d">Pay with&nbsp;stock. <br />Keep the&nbsp;rest.</h1>
       <div className="gate-say">
-        <p className="lede">One balance for your AI agent. <span>You set the limits.</span></p>
+        <p className="lede">Your stocks pay your AI agent&rsquo;s bills. <span>You set the limits.</span></p>
         <div className="gate-go"><a className="btn blue" href="/app">Open account</a></div>
       </div>
       <div className="gate-desk">

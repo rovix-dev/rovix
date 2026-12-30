@@ -30,9 +30,9 @@ export function MoneyPage() {
       <div className="head"><h1 className="d d2">Money</h1>{(t.creditsFree !== '0' || t.creditsWithAgents !== '0') && <Halves at="usdc" />}</div>
       <dl className="reads"><div><dt>In the account</dt><dd>{formatCents(t.inAccount)}</dd></div><div><dt>Not with agents</dt><dd>{formatCents(t.free)}</dd></div></dl>
       <div className="row" style={{ margin: '26px 0' }}><button type="button" className="btn blue" onClick={() => setAdd(true)}>Add USDC</button><button type="button" className="btn quiet" onClick={() => setOut(true)} disabled={t.free === '0' && t.withAgents === '0'}>Withdraw</button></div>
+      <StockSection />
       <section className="block" aria-labelledby="hist"><h2 id="hist" className="d d3" style={{ marginBottom: 12 }}>History</h2><History types="deposit,withdrawal,allocation" /></section>
       <EarnSection />
-      <StockSection />
       <Fold title="Your account address"><p style={{ marginBottom: 14, maxWidth: '40em' }}>Send only USDC on {NETWORK.name} here.</p><div className="row"><code className="m addr">{account}</code><Copy text={account} label="Copy address" /></div></Fold>
       {t.creditsFree === '0' && t.creditsWithAgents === '0' && <p style={{ marginTop: 28 }}><Link className="link" href="/app/credits">Paying less than 5 cents at a time?</Link></p>}
       {add && <AddMoney usdc={health.contracts?.usdc} account={account} onClose={() => setAdd(false)} />}

@@ -1,13 +1,13 @@
 'use client';
 import { useState } from 'react';
 import { getAddress, isAddress, type Address } from 'viem';
-import { RovixProtocolAbi, RovixRevenueAbi } from '@contracts/abi';
+import { RovixProtocolAbi, RovixRevenueAbi, RovixSharesAbi } from '@contracts/abi';
 import { parseUsd } from '@/lib/money';
 import { call, useAction, useLoad, useRovix } from './state';
 import { Addr, Busy, Dialog, Empty, Field, Money, Skeleton, usd, when } from './ui';
 
 interface Operator { address: Address; ours: boolean; active: boolean; readyAt: number | null; gas: string }
-interface View { protocol: Address; revenue: Address; paused: boolean; operators: Operator[]; earned: string; collected: string; problems: { code: string; what: string; since: string | null }[] }
+interface View { protocol: Address; revenue: Address; paused: boolean; operators: Operator[]; earned: string; collected: string; problems: { code: string; what: string; since: string | null }[]; shares: Address | null; toAdd: { symbol: string; name: string; token: Address; pool: Address; feed: Address; liquidity: number; readyAt: number | null }[] }
 const NOTED = ['ai_key', 'not_recorded', 'job', 'behind'];
 
 /** For the wallet that runs Rovix. Every button is a transaction that wallet signs, so signing in alone changes nothing. */
@@ -32,6 +32,9 @@ export function Admin() {
       {!o.active && ready && <button type="button" className="btn small blue" disabled={!!busy} onClick={() => act(o.address, 'startOperator', [o.address], 'It can sign now')}><Busy on={busy === o.address ? 'Confirm in your wallet' : null} busy="Confirm in your wallet">Start it</Busy></button>}{' '}
       {(o.active || o.readyAt !== null) && <button type="button" className="btn small quiet" disabled={!!busy} onClick={() => { if (!o.ours || window.confirm('This is the key the server uses now. Payments will stop until another one is working. Remove it?')) void act(`x${o.address}`, 'removeOperator', [o.address], 'It can no longer sign'); }}><Busy on={busy === `x${o.address}` ? 'Confirm in your wallet' : null} busy="Confirm in your wallet">Remove</Busy></button>}</td></tr>; })}</tbody></table>
     <div className="row" style={{ marginTop: 20 }}><button type="button" className="btn quiet" onClick={() => setOpen('key')}>Add a spare key</button></div>
+    {v.shares && v.toAdd.length > 0 && <><h2 className="d d3" style={{ margin: '48px 0 8px' }}>Stocks you could add</h2>
+      <p style={{ maxWidth: '42em', marginBottom: 14 }}>Pairs on Quadra with a Chainlink price feed and a deep USDC pool. Check the feed and pool yourself first. Each starts two days after you announce it.</p>
+      <table className="rows acts"><tbody>{v.toAdd.map((x) => { const ready = x.readyAt !== null && x.readyAt * 1000 <= Date.now(), list = (fn: string, done: string) => run(x.token, async () => { await tx({ address: v.shares!, abi: RovixSharesAbi, functionName: fn, args: [{ token: x.token, pool: x.pool, feed: x.feed }] }); reload(); }, done); return <tr key={x.token}><th scope="row">{x.symbol}</th><td>{x.name}. ${x.liquidity.toLocaleString('en-US')} in its pool.{x.readyAt !== null && !ready && ` Can start ${new Date(x.readyAt * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}.`}</td><td>{(x.readyAt === null || ready) && <button type="button" className={`btn small ${ready ? 'blue' : 'quiet'}`} disabled={!!busy} onClick={() => (ready ? list('start', `Agents can pay with ${x.symbol}`) : list('announce', `${x.symbol} can start in two days`))}><Busy on={busy === x.token ? 'Confirm in your wallet' : null} busy="Confirm in your wallet">{ready ? 'Start it' : 'Announce it'}</Busy></button>}</td></tr>; })}</tbody></table></>}
     {open === 'collect' && <Collect v={v} done={reload} onClose={() => setOpen(null)} />}{open === 'key' && <Spare act={act} busy={busy} onClose={() => setOpen(null)} />}
   </>;
 }

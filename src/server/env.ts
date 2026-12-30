@@ -1,7 +1,7 @@
 import { ROVIX, TIERS } from '@/lib/token';
 import { isAddress, isHex, type Address, type Hex } from 'viem';
 import { FEATHERLESS } from '@/lib/featherless';
-import { EARN, TRADE, REGISTRIES, RELEASE, networkFor, type Network } from '@/lib/network';
+import { EARN, SHARES, TRADE, REGISTRIES, RELEASE, networkFor, type Network } from '@/lib/network';
 
 /** Everything read from the environment, checked once. Secrets never leave this module's callers. */
 export interface Env {
@@ -21,6 +21,8 @@ export interface Env {
   registries: { identity: Address; reputation: Address } | null;
   /** Where desks with real money are opened, once that is open. */
   trade: { address: Address } | null;
+  /** Where vaults of stocks are opened and paid from. */
+  shares: { address: Address } | null;
   /** Where idle USDC can earn, once it is open. */
   earn: { address: Address; vault: Address } | null;
   /** Where AI calls go. Any OpenAI-compatible service whose model list carries prices. */
@@ -78,6 +80,7 @@ export function env(): Env {
     token: token && tiers.length ? { address: token, tiers } : null,
     models: provider(),
     trade: network.id === TRADE.chain ? (TRADE.open ? { address: TRADE.address } : null) : addr('ROVIX_LOCAL_TRADE') ? { address: addr('ROVIX_LOCAL_TRADE')! } : null,
+    shares: network.id === SHARES.chain ? (SHARES.open ? { address: SHARES.address } : null) : addr('ROVIX_LOCAL_SHARES') ? { address: addr('ROVIX_LOCAL_SHARES')! } : null,
     earn: network.id === EARN.chain ? (EARN.open ? { address: EARN.address, vault: EARN.vault } : null) : addr('ROVIX_LOCAL_EARN') ? { address: addr('ROVIX_LOCAL_EARN')!, vault: addr('ROVIX_LOCAL_VAULT')! } : null,
     registries: REGISTRIES[network.id] ?? (addr('ROVIX_LOCAL_IDENTITY') ? { identity: addr('ROVIX_LOCAL_IDENTITY')!, reputation: addr('ROVIX_LOCAL_REPUTATION')! } : null),
   });

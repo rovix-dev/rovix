@@ -1,21 +1,21 @@
 import { getAddress } from 'viem';
 import { DAY, MONTH, windowStart } from '@/lib/policy';
-import { STOCKS } from '@/lib/network';
+import { NAMES } from './stocks';
 import { db, type Row } from './db';
 import { L, balances } from './ledger';
 
 /** Shapes the API returns. Amounts are strings of USDC base units; addresses are checksummed. */
 export const paymentView = (p: Row) => ({
-  id: p.id, rail: p.rail, status: p.status, agentId: p.agent_id, agentName: p.agent_name, account: getAddress(p.account), payee: getAddress(p.payee), payeeName: p.provider_name ?? p.payee_label ?? null,
+  id: p.id, rail: p.rail === 'shares' ? 'stock' : p.rail, status: p.status, agentId: p.agent_id, agentName: p.agent_name, account: getAddress(p.account), payee: getAddress(p.payee), payeeName: p.provider_name ?? p.payee_label ?? null,
   serviceId: p.service_id, serviceName: p.service_name ?? null, requestId: p.request_id, category: p.category, amount: p.amount, fee: p.fee, total: p.amount + p.fee, refunded: p.refunded,
   direct: p.direct, failure: p.failure ? { code: p.failure_code, message: p.failure } : null, txHash: p.tx_hash, receiptId: p.receipt_id ?? null, createdAt: p.created_at, settledAt: p.settled_at,
-  stock: p.stock ? { symbol: STOCKS.find((s) => s.token.toLowerCase() === p.stock)?.symbol ?? 'Stock', address: getAddress(p.stock), spent: p.stock_spent === null ? null : BigInt(p.stock_spent) } : null,
+  stock: p.stock ? { symbol: NAMES.get(p.stock) ?? 'Stock', address: getAddress(p.stock), spent: p.stock_spent === null ? null : BigInt(p.stock_spent), inStock: p.in_stock } : null,
 });
 export const PAYMENT_SELECT = `select p.*, a.name as agent_name, s.name as service_name, pr.name as provider_name, r.id as receipt_id from payments p join agents a on a.id = p.agent_id
   left join services s on s.id = p.service_id left join providers pr on pr.id = s.provider_id left join receipts r on r.payment_id = p.id`;
 
 /** AI use that has not reached the chain yet. It counts against today's limits until it does. */
-export const AI_WAITING = "coalesce((select sum(case when status = 'open' then held else price end) from ai_calls where agent_id = a.id and source = 'agent' and charge_id is null and status in ('open','done')), 0)";
+export const AI_WAITING = "coalesce((select sum(case when status = 'open' then held else price end) from ai_calls where agent_id = a.id and source in ('agent','stock') and charge_id is null and status in ('open','done')), 0)";
 /** AI use paid from earnings never becomes a payment, so it is counted from the calls themselves. */
 export const aiFromEarnings = (since: string) => `coalesce((select sum(case when status = 'open' then held else price end) from ai_calls where agent_id = a.id and source = 'earnings' and status in ('open','done') and created_at >= ${since}), 0)`;
 
