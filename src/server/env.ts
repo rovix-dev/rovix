@@ -11,6 +11,8 @@ export interface Env {
   databaseUrl: string | null;
   operatorKey: Hex | null;
   receiptKey: Hex | null;
+  /** What opens the keys of agents that run by link: one of its own if there is one, else made from the server key. The first is used for new ones. */
+  keySecrets: string[];
   cronSecret: string | null;
   confirmations: number;
   logRange: number;
@@ -73,6 +75,7 @@ export function env(): Env {
     databaseUrl: process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || null,
     operatorKey: key('ROVIX_OPERATOR_KEY'),
     receiptKey: key('ROVIX_RECEIPT_KEY') ?? key('ROVIX_OPERATOR_KEY'),
+    keySecrets: [process.env.ROVIX_AGENT_KEYS_SECRET?.trim() ?? '', key('ROVIX_OPERATOR_KEY')?.toLowerCase() ?? ''].filter((x) => x.length >= 32),
     cronSecret: process.env.CRON_SECRET?.trim() || null,
     confirmations: Number(process.env.ROVIX_CONFIRMATIONS ?? network.confirmations),
     logRange: Number(process.env.ROVIX_LOG_RANGE ?? 2000),

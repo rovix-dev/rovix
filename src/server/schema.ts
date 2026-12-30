@@ -254,4 +254,11 @@ export const MIGRATIONS: string[] = [
   create index on purchase_notes (id) where purchase_id is null;
   create index on payments (signer) where payee = signer;
   `,
+  /* 11 */ `
+  -- Keys of agents that run in an app connected by link. Encrypted, with a secret that is not in here.
+  create table hosted_keys (address text primary key, developer_id text not null references developers(id), sealed text not null, sealed_by text not null, created_at timestamptz not null default now());
+  create index on hosted_keys (developer_id);
+  -- The agent a connected app pays as. Null means it can only look.
+  alter table oauth_grants add column agent_id text references agents(id);
+  `,
 ];

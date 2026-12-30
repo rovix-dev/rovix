@@ -12,18 +12,19 @@ import { LimitFields, START, limitError, onChain, parsePayees, type LimitForm } 
 import { ConnectAgent, keep, type Fresh } from './connect-agent';
 import { GiveMoney, settleAi, useChange } from './funds';
 import { MakePublic } from './identity';
+import { LinkAgent } from './apps';
 import { AiKey, CallTable } from './models';
 import { PaymentTable } from './payments';
 import { StockBudget } from './stocks';
 import { stockUsd, stockWorth, useStocks } from './use-stocks';
-import { Addr, Busy, Copy, Dialog, Empty, Field, Fold, Gauge, Money, Tag, stateOf, usd } from './ui';
+import { Addr, Busy, Copy, Dialog, Empty, Field, Fold, Gauge, Money, Tag, stateOf, usd, useAsked } from './ui';
 
 const plain = (v: string) => formatUsd(v, { symbol: false }).replace(/,/g, '').replace(/\.00$/, '');
 const formOf = (a: Agent): LimitForm => ({ per: plain(a.limits.perPayment), day: plain(a.limits.daily), month: plain(a.limits.monthly), only: a.limits.approvedPayeesOnly, payees: a.payees.join('\n'), categories: a.categories as Category[] | null, models: a.limits.models, ai: a.limits.models ? plain(a.limits.modelsDaily) : START.ai });
 
 export function AgentPage({ id }: { id: string }) {
   const { data, tx, refresh, health } = useRovix(), stocks = useStocks(), a = data!.agents.find((x) => x.id === id), { busy, error, run } = useAction();
-  const [f, setF] = useState<LimitForm | null>(null), [open, setOpen] = useState<'share' | 'key' | 'close' | 'name' | 'move' | 'ai' | 'stock' | 'public' | 'change' | null>(null), change = useChange(a?.signer);
+  const [f, setF] = useState<LimitForm | null>(null), [open, setOpen] = useState<'share' | 'key' | 'close' | 'name' | 'move' | 'ai' | 'stock' | 'public' | 'change' | 'link' | null>(null), [link, setLink] = useAsked('link'), change = useChange(a?.signer);
   const start = useMemo(() => (a ? formOf(a) : null), [a && JSON.stringify([a.limits, a.payees, a.categories])]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setF(start); }, [start]);
   if (!a) return <Empty title="No agent here"><p>This link does not match one of your agents.</p><Link className="btn quiet" href="/app/agents">All agents</Link></Empty>;
@@ -62,8 +63,9 @@ export function AgentPage({ id }: { id: string }) {
             <tr><th scope="row">Its money</th><td>{formatCents(a.allocated)}{a.reserved !== '0' && `, ${usd(a.reserved)} of it being paid now`}</td><td><div className="row"><button type="button" className={`btn small ${a.allocated === '0' ? 'blue' : 'quiet'}`} onClick={() => setOpen('share')}>{a.allocated === '0' ? 'Give it money' : 'Change'}</button>{data!.agents.filter((x) => x.status !== 'disabled').length > 1 && <button type="button" className="btn small quiet" onClick={() => setOpen('move')}>Move to another</button>}</div></td></tr>
             {health.models && a.limits.models && <tr><th scope="row">AI models</th><td>{a.aiKey ? `Key ending in ${a.aiKey}.` : 'It has no key yet.'}</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('ai')}>{a.aiKey ? 'New key' : 'Make its key'}</button></td></tr>}
             {!!stocks?.holdings.length && <tr><th scope="row">Stocks</th><td>{stockWorth(stocks, a).join(', ') || 'It cannot pay with them yet.'}</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('stock')}>Change</button></td></tr>}
-            {change >= 10_000n && <tr><th scope="row">Left over</th><td>{formatCents(change)} in its own wallet, left from paying for calls. The next ones use it first.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('change')}>Get it back</button></td></tr>}
-            <tr><th scope="row">Setup</th><td>To move it to another app, or if its setup may have leaked.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>New setup</button></td></tr>
+            {change >= 10_000n && <tr><th scope="row">Left over</th><td>{formatCents(change)} in its own wallet, left from paying for calls. The next ones use it first.</td><td><button type="button" className="btn small quiet" disabled={!!busy} onClick={() => (a.hosted ? run('Sending it back', async () => { await call('POST', `/agents/${a.id}/change`, {}); await refresh(true); }, `${formatCents(change)} is back in your account`) : setOpen('change'))}><Busy on={busy} busy="Sending it back">Get it back</Busy></button></td></tr>}
+            {a.hosted && <tr><th scope="row">Where it runs</th><td>Claude, ChatGPT or another app you connect by link.</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('link')}>Connect one</button></td></tr>}
+            <tr><th scope="row">Setup</th><td>{a.hosted ? 'To run it on your own computer instead. Connected apps can then no longer pay with it.' : 'To move it to another app, or if its setup may have leaked.'}</td><td><button type="button" className="btn small quiet" onClick={() => setOpen('key')}>New setup</button></td></tr>
             <tr><th scope="row">Pause</th><td>Stops its payments right away.</td><td><button type="button" className={`btn small ${a.status === 'held' ? 'blue' : 'quiet'}`} disabled={!!busy || a.status === 'suspended'} onClick={() => hold(a.status !== 'held')}>{a.status === 'held' ? 'Resume' : 'Pause'}</button></td></tr>
           </tbody></table>
           <Fold title="Lock, rename or close"><table className="rows acts"><tbody>
@@ -81,11 +83,12 @@ export function AgentPage({ id }: { id: string }) {
       {open === 'public' && <MakePublic a={a} onClose={() => setOpen(null)} />}
       {open === 'stock' && <StockBudget a={a} onClose={() => setOpen(null)} />}
       {open === 'share' && <GiveMoney a={a} onClose={() => setOpen(null)} />}
+      {(open === 'link' || link) && a.hosted && <LinkAgent a={a} onClose={() => { setOpen(null); setLink(false); }} />}
       {open === 'change' && <Dialog title={`Get ${formatCents(change)} back`} onClose={() => setOpen(null)}><p>Only {a.name} holds the key to its own wallet, so it has to send this back itself. It costs no gas. Paste this to it:</p><div className="row" style={{ marginTop: 16 }}><code className="m addr">Use rovix_return_change</code><Copy text="Use rovix_return_change" label="Copy" main /></div><p className="hint" style={{ marginTop: 14, overflowWrap: 'anywhere' }}>If it does not know that tool, its setup has an older link. Replace the link with {`${typeof location === 'undefined' ? '' : location.origin}${packed('mcp')}`} and restart it. Keep the same setup, because a new one has a new wallet.</p></Dialog>}
       {open === 'move' && <MoveDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'name' && <NameDialog a={a} onClose={() => setOpen(null)} />}
       {open === 'key' && <KeyDialog a={a} change={change} onClose={() => setOpen(null)} />}
-      {open === 'close' && <Dialog title={`Close ${a.name}?`} onClose={() => setOpen(null)}><p>It stops for good and cannot be reopened. {usd(a.allocated)} returns to your account.{a.credits !== '0' && ` Its ${usd(a.credits)} in credits stay with its key until you take them back under Credits.`}{change >= 10_000n && ` The ${formatCents(change)} in its own wallet does not. Ask it to send that back first.`}</p>{error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button type="button" className="btn stop" disabled={!!busy} onClick={async () => { if (await run('Confirm in your wallet', async () => { await settleAi([a]); await tx({ ...acct, functionName: 'disableAgent', args: [idn] }); }, `${a.name} is closed`)) setOpen(null); }}><Busy on={busy} busy="Confirm in your wallet">Close agent</Busy></button></div></Dialog>}
+      {open === 'close' && <Dialog title={`Close ${a.name}?`} onClose={() => setOpen(null)}><p>It stops for good and cannot be reopened. {usd(a.allocated)} returns to your account.{a.credits !== '0' && ` Its ${usd(a.credits)} in credits stay with its key until you take them back under Credits.`}{change >= 10_000n && ` The ${formatCents(change)} in its own wallet does not. ${a.hosted ? 'Get it back' : 'Ask it to send that back'} first.`}</p>{error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button type="button" className="btn stop" disabled={!!busy} onClick={async () => { if (await run('Confirm in your wallet', async () => { await settleAi([a]); await tx({ ...acct, functionName: 'disableAgent', args: [idn] }); }, `${a.name} is closed`)) setOpen(null); }}><Busy on={busy} busy="Confirm in your wallet">Close agent</Busy></button></div></Dialog>}
     </>
   );
 }
@@ -109,7 +112,7 @@ function KeyDialog({ a, change, onClose }: { a: Agent; change: bigint; onClose()
     if (await run('Confirm in your wallet', () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'changeSigner', args: [BigInt(a.number), getAddress(signer)] }), 'The old setup no longer works')) { if (own) onClose(); else setFresh(f); }
   };
   return <Dialog title={`New setup for ${a.name}`} onClose={onClose}><p>The old one stops working as soon as you confirm, and so does its key for AI models. Its money and limits stay the same.</p>{a.credits !== '0' && <p style={{ marginTop: 10 }}>Its {usd(a.credits)} in credits stay tied to the old setup. If that has leaked, take them back under Credits first.</p>}
-    {change >= 10_000n && <p style={{ marginTop: 10 }}>The {formatCents(change)} in its own wallet stays with the old setup. Ask it to send that back first.</p>}
+    {change >= 10_000n && <p style={{ marginTop: 10 }}>The {formatCents(change)} in its own wallet stays with the old setup. {a.hosted ? 'Get it back' : 'Ask it to send that back'} first.</p>}
     <Fold title="My agent has its own key"><Field label="Its address" error={own && !isAddress(own, { strict: false }) ? 'That is not an address.' : undefined}>{(p) => <input {...p} className="m" spellCheck={false} value={own} onChange={(e) => setOwn(e.target.value.trim())} placeholder="0x..." />}</Field></Fold>
     {error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button type="button" className="btn blue" disabled={!!busy || !isAddress(signer, { strict: false })} onClick={() => void go()}><Busy on={busy} busy="Confirm in your wallet">Make a new setup</Busy></button></div></Dialog>;
 }

@@ -27,7 +27,7 @@ export async function agentViews(account: string, id?: string) {
       (coalesce((select sum(amount + fee) from payments where agent_id = a.id and status <> 'failed' and created_at >= to_timestamp($3)), 0) + ${AI_WAITING} + ${aiFromEarnings('to_timestamp($3)')})::text as month,
       (coalesce((select sum(amount + fee - refunded) from payments where agent_id = a.id and status in ('settled','accepted','refunded')), 0) + ${AI_WAITING} + ${aiFromEarnings("'-infinity'")})::text as total,
       (select count(*) from ai_calls where agent_id = a.id and status <> 'failed')::int as calls, (select max(created_at) from ai_calls where agent_id = a.id) as last_call, (select hint from agent_keys where agent_id = a.id and revoked_at is null order by created_at desc limit 1) as key_hint,
-      (select count(*) from payments where agent_id = a.id and rail <> 'models')::int as payments, (select max(created_at) from payments where agent_id = a.id) as last_payment, (select number from identities where agent_id = a.id) as identity
+      (select count(*) from payments where agent_id = a.id and rail <> 'models')::int as payments, (select max(created_at) from payments where agent_id = a.id) as last_payment, (select number from identities where agent_id = a.id) as identity, exists (select 1 from hosted_keys h join accounts c on c.developer_id = h.developer_id where h.address = a.signer and c.address = a.account) as hosted
      from agents a where a.account = $1 and ($4::text is null or a.id = $4) order by a.chain_id_num`, [account, windowStart(now, DAY), windowStart(now, MONTH), id ?? null]);
   const b = await balances(d.query, rows.flatMap((a) => [L.agent(a.id), L.held(a.id), L.ai(a.id), L.agentCredits(account, a.signer)]));
   const rel = await d.query('select signer, amount, release_at from credit_releases where account = $1', [account]);
@@ -38,7 +38,7 @@ export async function agentViews(account: string, id?: string) {
       limits: { perPayment: a.per_payment, daily: a.daily, monthly: a.monthly, approvedPayeesOnly: a.approved_only, models: a.models, modelsDaily: a.models_daily }, categories: a.categories, payees: a.payees.map((x: string) => getAddress(x)),
       allocated: b.get(L.agent(a.id))! + b.get(L.held(a.id))! + b.get(L.ai(a.id))!, available: b.get(L.agent(a.id))!, reserved: b.get(L.held(a.id))! + b.get(L.ai(a.id))!, aiCalls: a.calls, lastCallAt: a.last_call, aiKey: a.key_hint, credits: b.get(L.agentCredits(account, a.signer))!,
       creditRelease: r ? { amount: r.amount, releaseAt: r.release_at } : null,
-      spentToday: BigInt(a.today), spentThisMonth: BigInt(a.month), spentTotal: BigInt(a.total), payments: a.payments, lastPaymentAt: a.last_payment, identity: a.identity, createdAt: a.created_at,
+      spentToday: BigInt(a.today), spentThisMonth: BigInt(a.month), spentTotal: BigInt(a.total), payments: a.payments, lastPaymentAt: a.last_payment, identity: a.identity, hosted: a.hosted, createdAt: a.created_at,
     };
   });
 }

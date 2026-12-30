@@ -111,7 +111,7 @@ A settlement transaction is signed and stored before it is sent, so a crash at a
 | Holder fee tiers | Tested. Needs a token and thresholds |
 | Buyback and burn | Contract tested with a stand-in router. Needs a token and a market |
 | Token and NVDAc liquidity manager | Planned. Its 20% share waits in `RovixRevenue` |
-| ERC-8004 identities and daily statements (`identity.ts`), hosted MCP with OAuth (`mcp.ts`, `oauth.ts`), practice trading (`lib/trading.ts`, `trading.ts`) | Built |
+| ERC-8004 identities and daily statements (`identity.ts`), hosted MCP with OAuth (`mcp.ts`, `oauth.ts`), agents it can pay as (`hosted.ts`, whose keys are sealed with AES-256-GCM, and `web.ts`, which opens only public addresses), practice trading (`lib/trading.ts`, `trading.ts`) | Built |
 | Earn (`RovixEarn.sol`, `earn.ts`): yield above the deposit pays for AI. `EARN.open` in `lib/network.ts` turns it on, and the server deploys it to its known address | Built |
 | Trading with real money (`RovixTrade.sol`, `RovixDesk.sol`, `RovixMarkets.sol`, `desks.ts`): one contract per desk, limits checked on chain, the agent signs each trade. `TRADE.open` turns it on | Built |
 | Staking, recurring charges, notifications | Planned |

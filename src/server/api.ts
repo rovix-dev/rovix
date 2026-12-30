@@ -24,9 +24,11 @@ import { link, publicAgent, registration, statement } from './identity';
 import { changeDesk, checkDesk, deskOf, deskOfAgent, history, openDesk, linkDesk, order, overviewOf, publicDesk, quoteOrder, soldByOwner, test } from './trading';
 import { marketOf } from '@/lib/trading';
 import { earnView } from './earn';
-import { approve, connections, describe, disconnect } from './oauth';
+import { clientFor, newKey } from './hosted';
+import { approve, connections, describe, disconnect, payAs } from './oauth';
 import { reconcileAccount, reconcileReserve } from './reconcile';
 import { eventsReadable, sync, syncTo } from './sync';
+import { RovixError } from '@rovix/sdk';
 import { PAYMENT_SELECT, agentViews, overview, paymentView } from './views';
 
 interface Ctx { req: Request; url: URL; params: string[]; body: string; dev?: Row; agent?: Row; account?: Row; ip: string; origin: string; cookies: string[] }
@@ -236,8 +238,13 @@ on('GET', '/statements/:id', 'public', async (c) => new Response(await statement
 
 const ask = z.object({ client_id: text(60), redirect_uri: text(500), code_challenge: text(200), code_challenge_method: text(10).optional(), response_type: text(20).optional(), resource: text(500).optional(), state: text(2000).optional() });
 on('POST', '/allow/describe', 'session', (c) => describe(read(c, ask), c.origin));
-on('POST', '/allow', 'session', async (c) => { const a = read(c, ask), to = await approve(c.dev!, a, c.origin); await audit((await db()).query, c.dev!.id, c.dev!.wallet, 'app_connected', {}); return { to }; });
+on('POST', '/allow', 'session', async (c) => { const { agentId, ...a } = read(c, ask.extend({ agentId: text(40).nullable().default(null) })), to = await approve(c.dev!, a, c.origin, agentId); await audit((await db()).query, c.dev!.id, c.dev!.wallet, 'app_connected', { agent: agentId }); return { to }; });
 on('GET', '/connections', 'session', async (c) => ({ connections: await connections(c.dev!) }));
+on('PATCH', '/connections/:id', 'session', async (c) => { const { agentId } = read(c, z.object({ agentId: text(40).nullable() })); if (!(await payAs(c.dev!, c.params[0], agentId))) throw notFound('That app'); await audit((await db()).query, c.dev!.id, c.dev!.wallet, 'app_pays_as', { agent: agentId }); return { ok: true }; });
+/** An address for an agent whose key Rovix keeps, so that it can run in an app with nowhere to keep one. */
+on('POST', '/hosted-keys', 'session', async (c) => { await accountOf(c.dev!); return newKey(c.dev!); });
+/** What such an agent has left over, sent back by its owner. */
+on('POST', '/agents/:id/change', 'session', async (c) => (await clientFor(c.dev!, c.params[0], c.origin)).returnChange().catch((e) => { throw e instanceof RovixError ? new ApiError(400, e.code, e.message) : e; }));
 on('DELETE', '/connections/:id', 'session', async (c) => { if (!(await disconnect(c.dev!, c.params[0]))) throw notFound('That app'); await audit((await db()).query, c.dev!.id, c.dev!.wallet, 'app_disconnected', {}); return { ok: true }; });
 
 // ------------------------------------------------------------------ payments

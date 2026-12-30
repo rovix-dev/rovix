@@ -1,6 +1,7 @@
 'use client';
 import { Suspense, lazy, useEffect, useState } from 'react';
 import type { Address } from 'viem';
+import { LinkAgent } from './apps';
 import { kept, midway, same, type Fresh } from './connect-agent';
 import { at, stockUsd, useStockState, useStocks } from './use-stocks';
 import Link from 'next/link';
@@ -18,7 +19,7 @@ const n = (v: string) => Number(v), cents = formatCents;
 export function Overview() {
   const { data, health } = useRovix(), { s, loading } = useStockState(), offered = !!health.stocks && (loading || !!s), held = s?.holdings.reduce((x, h) => x + (at(BigInt(h.units), h.price) ?? 0n), 0n) ?? 0n, t = data!.totals, agents = data!.agents.filter((a) => a.status !== 'disabled'), total = n(t.inAccount), credits = BigInt(t.creditsFree) + BigInt(t.creditsWithAgents);
   const steps: [string, string, string, boolean][] = [
-    ['Open your account', 'Done.', '', true], offered ? ['Add a stock or USDC', 'Send it from your wallet.', '/app/money', n(t.funded) > 0 || !!s?.holdings.length || n(t.volume) > 0] : ['Add USDC', 'Send it from your wallet.', '/app/money?do=add', n(t.funded) > 0], agents.length && !agents.some((a) => a.allocated !== '0') && !s?.budgets.length && t.volume === '0' ? ['Give your agent money', 'It has none yet.', '/app/agents', false] : ['Add an agent', 'Give it money and limits.', '/app/agents?do=add', data!.agents.length > 0], ['Let it pay', 'Paste its setup where your agent runs.', '/docs/getting-started#agent', n(t.volume) > 0],
+    ['Open your account', 'Done.', '', true], offered ? ['Add a stock or USDC', 'Send it from your wallet.', '/app/money', n(t.funded) > 0 || !!s?.holdings.length || n(t.volume) > 0] : ['Add USDC', 'Send it from your wallet.', '/app/money?do=add', n(t.funded) > 0], agents.length && !agents.some((a) => a.allocated !== '0') && !s?.budgets.length && t.volume === '0' ? ['Give your agent money', 'It has none yet.', '/app/agents', false] : ['Add an agent', 'Give it money and limits.', '/app/agents?do=add', data!.agents.length > 0], ['Let it pay', 'Ask it to buy something.', agents.find((a) => a.hosted) ? `/app/agents/${agents.find((a) => a.hosted)!.id}?do=link` : '/docs/getting-started#agent', n(t.volume) > 0],
   ], now = steps.findIndex((s) => !s[3]);
   return (
     <>
@@ -38,7 +39,7 @@ export function Overview() {
 
 export function Agents() {
   const { data, refresh } = useRovix(), stocks = useStocks(), [adding, setAdding] = useAsked('add'), all = data!.agents, agents = all.filter((a) => a.status !== 'disabled'), closed = all.length - agents.length;
-  const [asked, setAsked] = useState<{ address: Address; name: string } | null>(null), [setup, setSetup] = useState<{ a: Agent; fresh: Fresh } | null>(null), [give, setGive] = useState<Agent | null>(null);
+  const [asked, setAsked] = useState<{ address: Address; name: string } | null>(null), [setup, setSetup] = useState<{ a: Agent; fresh: Fresh } | null>(null), [give, setGive] = useState<Agent | null>(null), [linked, setLinked] = useState<Agent | null>(null);
   useEffect(() => {
     // An agent's own link: /app/agents?connect=0x...&name=...
     const q = new URLSearchParams(location.search), address = q.get('connect'); if (!address) return;
@@ -62,7 +63,8 @@ export function Agents() {
       <div className="head"><h1 className="d d2">Agents</h1>{agents.length > 0 && <button type="button" className="btn blue" onClick={() => setAdding(true)}>Add an agent</button>}</div>
       {agents.length === 0 ? <Empty title="Add your first agent"><p>Give it a name, money and limits.</p><button type="button" className="btn blue" onClick={() => setAdding(true)}>Add an agent</button></Empty> : <ul className="desk">{agents.map((a) => <Channel key={a.id} a={a} stock={stockUsd(stocks, a)} most={most} onGive={() => setGive(a)} onSetup={setupOf(a) && (() => setSetup({ a, fresh: setupOf(a)! }))} />)}</ul>}
       {closed > 0 && <p className="hint" style={{ marginTop: 18 }}>{closed} closed {closed === 1 ? 'agent is' : 'agents are'} not shown. Their payments are still under <Link href="/app/payments">Payments</Link>.</p>}
-      {(adding || asked) && !setup && <Suspense fallback={null}><NewAgent asked={asked} onClose={() => { setAdding(false); setAsked(null); }} /></Suspense>}
+      {(adding || asked) && !setup && <Suspense fallback={null}><NewAgent asked={asked} onMade={setLinked} onClose={() => { setAdding(false); setAsked(null); }} /></Suspense>}
+      {linked && <LinkAgent a={all.find((x) => x.id === linked.id) ?? linked} onClose={() => setLinked(null)} />}
       {setup && <Suspense fallback={null}><ConnectAgent a={setup.a} fresh={setup.fresh} onClose={() => setSetup(null)} onGive={() => setGive(setup.a)} /></Suspense>}
       {give && !setup && <Suspense fallback={null}>{data!.totals.free === '0' && stocks?.holdings.length ? <StockBudget a={give} onClose={() => setGive(null)} /> : <GiveMoney a={all.find((x) => x.id === give.id) ?? give} onClose={() => setGive(null)} />}</Suspense>}
     </>
