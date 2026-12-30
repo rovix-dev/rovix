@@ -1,5 +1,8 @@
-import { openWeb } from '../src/server/web';
-const q = await openWeb('https://quadracomputer.xyz/api/skills/verdict?token_address=0x3F0cFcc1A9BC963279F9EdF23EBDfe9aE024cCCC'); console.log('OUT quadra', q.status, !!q.headers.get('payment-required'), (await q.text()).length);
-const g = await openWeb('https://www.rovix.sbs/api/v1/services'); console.log('OUT rovix', g.status, (await g.text()).slice(0, 60));
-const r = await openWeb('https://rovix.sbs/'); console.log('OUT redirect', r.status, (await r.text()).includes('Pay with'));
-for (const u of ['https://localtest.me/', 'https://127.0.0.1.nip.io/', 'https://169.254.169.254.nip.io/latest/meta-data', 'https://10.0.0.1.nip.io/', 'https://metadata.google.internal/', 'https://no-such-name.example/']) console.log('OUT', u, await openWeb(u).then((x) => `OPENED ${x.status}`, (e) => `${e.code}: ${e.message}`));
+import { createHash } from 'node:crypto';
+const S = 'https://www.rovix.sbs', j = async (p: string, i?: RequestInit) => { const r = await fetch(S + p, i); return { s: r.status, h: r.headers, b: await r.text() }; };
+const h = JSON.parse((await j('/api/v1/health')).b); console.log('OUT health', h.ok, h.problems, h.connection);
+const m = await j('/mcp', { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }) }); console.log('OUT mcp', m.s, m.h.get('www-authenticate'));
+console.log('OUT resource', (await j('/.well-known/oauth-protected-resource/mcp')).b); console.log('OUT server', (await j('/.well-known/oauth-authorization-server')).b.slice(0, 260));
+const r = await j('/oauth/register', { method: 'POST', body: JSON.stringify({ client_name: 'Live check', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }) }); console.log('OUT register', r.s, r.b.slice(0, 120));
+for (const [a, p, b] of [['POST', '/api/v1/hosted-keys', '{}'], ['PATCH', '/api/v1/connections/x', '{"agentId":null}'], ['POST', '/api/v1/agents/x/change', '{}'], ['POST', '/api/v1/allow', '{}']]) console.log('OUT', p, (await j(p, { method: a, body: b })).s);
+for (const p of ['/docs/mcp', '/docs/security', '/docs/getting-started', '/legal/privacy', '/product']) { const x = await j(p); console.log('OUT', p, x.s, /Look and pay|id="hosted"|Nothing to install|store it encrypted/.test(x.b)); }
