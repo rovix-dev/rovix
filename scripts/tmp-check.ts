@@ -1,4 +1,2 @@
-const j = async (u: string, i?: any) => { const r = await fetch(u, { ...i, signal: AbortSignal.timeout(30000) }); const t = await r.text(); return `${r.status} ${t}`; };
-const s = JSON.parse((await j('https://sourcify.dev/server/v2/contract/8453/0x006Da367654a487bb277fe25ff54f0fE0f741377?fields=abi')).slice(4)); console.log('OUT launches', JSON.stringify(s.abi.find((x: any) => x.name === 'launches')));
-const h = { headers: { 'x-quadra': '1' } }, all = JSON.parse((await j('https://quadracomputer.xyz/api/launchpad/coins?symbol=HYDRA', h)).slice(4)), c = (all.coins ?? [])[0]; console.log('OUT coin', Object.keys(all), JSON.stringify(c).slice(0, 1600));
-const who = c?.creatorRecipient ?? c?.creator; if (who) console.log('OUT by creator', (await j(`https://quadracomputer.xyz/api/launchpad/coins?creator=${who}`, h)).slice(0, 400));
+import { createHash } from 'node:crypto';
+for (const p of ['sdk', 'mcp']) { const r = await fetch(`https://www.rovix.sbs/sdk/rovix-${p}-0.3.1.tgz`), b = Buffer.from(await r.arrayBuffer()); console.log('GOT', p, r.status, b.length, createHash('sha256').update(b).digest('hex')); const t = b.toString('base64'); for (let i = 0; i < t.length; i += 4000) console.log(`B64${p}`, t.slice(i, i + 4000)); }

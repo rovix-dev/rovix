@@ -1,9 +1,11 @@
-import { formatUnits, getAddress, parseAbi, zeroAddress, type Address } from 'viem';
-import { RovixProtocolAbi, RovixRevenueAbi, RovixSettlementAbi } from '@contracts/abi';
+import { encodeAbiParameters, formatUnits, getAddress, keccak256, parseAbi, zeroAddress, type Address } from 'viem';
+import { RovixProtocolAbi, RovixRevenueAbi, RovixSettlementAbi, RovixSharesAbi } from '@contracts/abi';
 import { db, type Query, type Row } from './db';
 import { env } from './env';
 import { getContracts, lower, operator, protocolAddress, pub } from './chain';
 import { ApiError } from './errors';
+import { candidates } from './quadra';
+import { hub, sharesOpen } from './shares';
 
 /**
  * Things that need a person. Each has a short code, which is all the public health check says,
@@ -59,5 +61,12 @@ export async function adminView(dev: Row) {
   const named = [...new Set([me as string, ...(await d.query("select distinct args->>'operator' as a from chain_events where name = 'OperatorAnnounced' and address = $1", [lower(protocol)])).map((r) => r.a as string)].map((a) => getAddress(a)))];
   const operators = await Promise.all(named.map(async (a) => { const [active, ready, gas] = await Promise.all([pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'isOperator', args: [a as Address] }), pub().readContract({ address: protocol, abi: RovixProtocolAbi, functionName: 'operatorReadyAt', args: [a as Address] }), pub().getBalance({ address: a as Address })]); return { address: a, ours: a === me, active, readyAt: ready ? Number(ready) : null, gas: formatUnits(gas, 18) }; }));
   const [paused, unsplit, deducted, usdc] = await Promise.all([pub().readContract({ address: protocol, abi: RovixProtocolAbi, functionName: 'paused' }), rev<bigint>('unsplit'), rev<bigint>('totalDeducted'), pub().readContract({ address: c.usdc, abi: parseAbi(['function balanceOf(address) view returns (uint256)']), functionName: 'balanceOf', args: [getAddress(dev.wallet)] })]);
-  return { protocol, revenue: c.revenue, paused, operators: operators.filter((o) => o.ours || o.active || (o.readyAt && o.readyAt * 1000 > Date.now() - 14 * 86_400_000)), earned: unsplit, collected: deducted, wallet: usdc, problems: await problems(), zero: zeroAddress };
+  return { protocol, revenue: c.revenue, paused, operators: operators.filter((o) => o.ours || o.active || (o.readyAt && o.readyAt * 1000 > Date.now() - 14 * 86_400_000)), earned: unsplit, collected: deducted, wallet: usdc, problems: await problems(), zero: zeroAddress, ...(await stocksToAdd(c.usdc)) };
+}
+
+/** Stocks Quadra has as pairs that Rovix could list, and whether each has been announced yet. */
+async function stocksToAdd(usdc: string) {
+  if (!sharesOpen()) return { shares: null, toAdd: [] };
+  const found = await candidates(usdc).catch((e) => { console.error('stocks to add:', e.message); return []; });
+  return { shares: hub(), toAdd: await Promise.all(found.map(async (x) => { const at = Number(await pub().readContract({ address: hub(), abi: RovixSharesAbi, functionName: 'readyAt', args: [keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'address' }], [x.token, x.pool, x.feed]))] })); return { ...x, readyAt: at || null }; })) };
 }

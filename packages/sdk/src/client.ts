@@ -1,9 +1,23 @@
 import { getAddress, verifyTypedData, type Address, type Hex } from 'viem';
 import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
-import { paymentTypedData, receiptHash, receiptTypedData, requestMessage, stockPaymentTypedData, tradeTypedData, voucherTypedData, type Receipt } from './protocol';
+import { paymentTypedData, receiptHash, receiptTypedData, requestMessage, sharePaymentTypedData, stockPaymentTypedData, tradeTypedData, voucherTypedData, type Receipt } from './protocol';
 
 /** What pays: the agent's USDC, its credits, or a tokenized stock the owner lets it use. */
 export type Rail = 'account' | 'credits' | 'stock';
+/** Stocks live in the account's vault. 'stock' alone is the older way, straight from the account. */
+type Path = Rail | 'shares';
+export interface PayOptions {
+  rail?: Rail | 'auto';
+  /** One stock to pay with, such as "NVDAc". */
+  stock?: string;
+  /** Stocks to pay with, the one to use first at the front. The first that covers the bill is used. */
+  stocks?: string[];
+  /** True to pay only in the stock itself, false to always sell it for USDC. Left out, the payee's choice decides. */
+  inStock?: boolean;
+  idempotencyKey?: string; maxTotal?: bigint; timeoutMs?: number;
+}
+/** `allowExact` lets the agent pay standard x402 services from its own key. */
+export type FetchOptions = Omit<PayOptions, 'idempotencyKey'> & { allowExact?: boolean };
 
 export interface RovixOptions {
   /** The Rovix account that funds this agent. */
@@ -21,12 +35,12 @@ export interface Payment {
   id: string; rail: Rail; status: 'authorized' | 'submitted' | 'settled' | 'accepted' | 'failed' | 'refunded';
   payee: Address; amount: string; fee: string; total: string; serviceId: string | null; requestId: string | null;
   /** Set when a stock paid for it. `spent` is in the token's own units, with 8 decimals. */
-  stock: { symbol: string; address: Address; spent: string | null } | null;
+  stock: { symbol: string; address: Address; spent: string | null; /** Whether the payee got the stock itself. */ inStock: boolean } | null;
   failure: { code: string; message: string } | null; txHash: Hex | null; receipt: Receipt | null; createdAt: string; settledAt: string | null;
 }
 export interface Quote {
-  rail: Rail; payee: Address; amount: string; fee: string; feeBps: number; total: string; requestId: string | null;
-  allowed: boolean; reason: { check: string; code: string; message: string } | null; sign: Record<string, string>;
+  rail: Rail | 'shares'; payee: Address; amount: string; fee: string; feeBps: number; total: string; requestId: string | null;
+  allowed: boolean; reason: { check: string; code: string; message: string } | null; sign: Record<string, any>;
 }
 export type PayTarget = { requestId: string } | { payee: string; amount: string | bigint; ref?: Hex };
 
@@ -77,7 +91,7 @@ export class Rovix {
   async payment(id: string): Promise<Payment> { return (await this.call('GET', `/agent/payments/${encodeURIComponent(id)}`)).payment; }
 
   /** The price, the fee, and whether the owner's limits allow it. Moves nothing. */
-  quote(target: PayTarget, rail: Rail = 'account', stock?: string): Promise<Quote> { return this.call('POST', '/quotes', { rail, ...(stock ? { stock } : {}), ...plain(target) }); }
+  quote(target: PayTarget, rail: Path = 'account', how: string | Pick<PayOptions, 'stock' | 'stocks' | 'inStock'> = {}): Promise<Quote> { return this.call('POST', '/quotes', { rail, ...choice(how), ...plain(target) }); }
 
   /**
    * Trade on this agent's desk, within the limits its owner set. Whether that is pretend or real
@@ -101,19 +115,21 @@ export class Rovix {
   /**
    * Pay. Returns once the payment is final. `rail` is "auto" by default: credits when
    * the service takes them and the agent has enough, then the agent's USDC, then a stock
-   * the owner lets it use. Name one with `stock`, such as "NVDAc", to pay with that.
+   * the owner lets it use. Name one with `stock`, or several in order with `stocks`, to pay with
+   * those. A payee that takes the stock gets the stock. Any other gets USDC from selling just enough.
    * Pass the same `idempotencyKey` to retry safely.
    */
-  async pay(target: PayTarget, opts: { rail?: Rail | 'auto'; stock?: string; idempotencyKey?: string; maxTotal?: bigint; timeoutMs?: number } = {}): Promise<Payment & { receipt: Receipt }> {
+  async pay(target: PayTarget, opts: PayOptions = {}): Promise<Payment & { receipt: Receipt }> {
     const idempotencyKey = opts.idempotencyKey ?? `sdk_${randomNonce().toString(36)}`;
-    const rail = opts.rail && opts.rail !== 'auto' ? opts.rail : opts.stock ? 'stock' : await this.pickRail(target);
+    const wantsStock = opts.rail === 'stock' || !!opts.stock || !!opts.stocks?.length || opts.inStock !== undefined;
+    const rail: Path = wantsStock ? await this.fromStock(target, opts) : opts.rail && opts.rail !== 'auto' ? opts.rail : await this.pickRail(target);
     // Credit payments share one running total per provider, so this agent sends its own in turn.
     if (rail === 'credits') {
-      const mine = this.queue.then(() => this.send(target, rail, idempotencyKey, opts.maxTotal));
+      const mine = this.queue.then(() => this.send(target, rail, idempotencyKey, opts));
       this.queue = mine.catch(() => {});
       return (await mine) as Payment & { receipt: Receipt };
     }
-    let payment = await this.send(target, rail, idempotencyKey, opts.maxTotal, opts.stock);
+    let payment = await this.send(target, rail, idempotencyKey, opts);
     const until = Date.now() + (opts.timeoutMs ?? 90_000);
     while (payment.status === 'authorized' || payment.status === 'submitted') {
       if (Date.now() > until) throw new RovixError('still_pending', `Payment ${payment.id} has not settled yet. Check it again with payment("${payment.id}").`, 0, { paymentId: payment.id });
@@ -126,12 +142,13 @@ export class Rovix {
 
   private queue: Promise<unknown> = Promise.resolve();
 
-  private async send(target: PayTarget, rail: Rail, idempotencyKey: string, maxTotal?: bigint, stock?: string): Promise<Payment> {
+  private async send(target: PayTarget, rail: Path, idempotencyKey: string, opts: PayOptions): Promise<Payment> {
+    const { maxTotal } = opts;
     for (let attempt = 0; ; attempt++) {
-      const q = await this.quote(target, rail, stock);
+      const q = await this.quote(target, rail, opts);
       if (!q.allowed) throw new RovixError(q.reason!.code, q.reason!.message, 403, { check: q.reason!.check });
       if (maxTotal !== undefined && BigInt(q.total) > maxTotal) throw new RovixError('over_max_total', `This costs ${q.total}, which is more than the ${maxTotal} you allowed.`);
-      checkQuote(q, target, rail, this.account, this.agentId, this.signer.address);
+      checkQuote(q, target, rail, this.account, this.agentId, this.signer.address, opts);
       try {
         return (await this.call('POST', '/payments', { rail, ...plain(target), ...(await this.sign(q)), idempotencyKey })).payment;
       } catch (e) {
@@ -146,31 +163,15 @@ export class Rovix {
    * fetch() that pays when a service answers 402, then asks again with the receipt.
    * `maxTotal` is the most one call may cost, in USDC base units.
    */
-  async fetch(input: string | URL, init: RequestInit = {}, opts: { maxTotal?: bigint; rail?: Rail | 'auto'; allowExact?: boolean } = {}): Promise<Response> {
+  async fetch(input: string | URL, init: RequestInit = {}, opts: FetchOptions = {}): Promise<Response> {
     const first = await this.http(input, init);
     if (first.status !== 402) return first;
     const header = first.headers.get('payment-required');
     if (!header) return first;
     let need: any;
     try { need = decode(header); } catch { throw new RovixError('bad_402', 'The service sent a payment request that could not be read.', 402); }
-    const accepts: any[] = Array.isArray(need?.accepts) ? need.accepts : [];
-    const network = `eip155:${await this.chain()}`;
-
-    const ours = accepts.find((a) => a.scheme === 'rovix' && a.network === network && a.extra?.requestId);
-    let accepted: any, payload: any, drew = false;
-    if (ours) {
-      const paid = await this.pay({ requestId: String(ours.extra.requestId) }, { rail: opts.rail, maxTotal: opts.maxTotal });
-      accepted = ours; payload = { receiptId: paid.receipt.id, receipt: paid.receipt };
-    } else {
-      // A service can list several tokens. Take the one in USDC when there is one.
-      const works = accepts.filter((a) => a.scheme === 'exact' && a.network === network && (a.extra?.assetTransferMethod ?? 'eip3009') === 'eip3009'), usdc = String((await this.config()).contracts.usdc).toLowerCase();
-      const exact = works.find((a) => String(a.asset).toLowerCase() === usdc) ?? works[0];
-      if (!exact) throw new RovixError('unsupported_payment', `This service does not offer a way to pay that works on ${network}.`, 402, { accepts });
-      if (!opts.allowExact) throw new RovixError('exact_not_enabled', "This service takes standard x402 payments. Pass allowExact: true to pay it from the agent's own key.", 402);
-      ({ accepted, payload, drew } = await this.payExact(exact, opts.maxTotal));
-    }
-    const headers = new Headers(init.headers);
-    headers.set('payment-signature', encode({ x402Version: 2, resource: need.resource, accepted, payload, ...(need.extensions ? { extensions: need.extensions } : {}) }));
+    const { proof, drew } = await this.answer(need, opts), headers = new Headers(init.headers);
+    headers.set('payment-signature', encode(proof));
     let answer = await this.http(input, { ...init, headers });
     // Money drawn a moment ago may not have reached the service's view of Base yet. Asking again
     // sends the same signed payment, which USDC accepts only once, so this can never pay twice.
@@ -179,20 +180,62 @@ export class Rovix {
   }
 
   /**
+   * Call a tool on an MCP server, and pay if it asks for payment. `client` is anything with the
+   * official SDK's `callTool`. The same options as `fetch` apply, and standard x402 tools work too.
+   */
+  async callTool<T extends { isError?: boolean; structuredContent?: any; content?: any; _meta?: any }>(client: { callTool(p: any): Promise<T> }, params: { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> }, opts: FetchOptions = {}): Promise<T> {
+    const first = await client.callTool(params), need = asked(first);
+    if (!need) return first;
+    const { proof, drew } = await this.answer(need, opts), again = () => client.callTool({ ...params, _meta: { ...params._meta, 'x402/payment': proof } });
+    let answer = await again();
+    for (const wait of drew ? [1000, 2000, 4000] : []) { if (!asked(answer)) break; await sleep(wait); answer = await again(); }
+    return answer;
+  }
+
+  /** Pays what a 402 asks for, and returns the proof to send back. */
+  private async answer(need: any, opts: FetchOptions): Promise<{ proof: object; drew: boolean }> {
+    const accepts: any[] = Array.isArray(need?.accepts) ? need.accepts : [];
+    const network = `eip155:${await this.chain()}`;
+
+    const ours = accepts.find((a) => a.scheme === 'rovix' && a.network === network && a.extra?.requestId);
+    let accepted: any, payload: any, drew = false;
+    if (ours) {
+      const { allowExact: _, ...how } = opts, paid = await this.pay({ requestId: String(ours.extra.requestId) }, how);
+      accepted = ours; payload = { receiptId: paid.receipt.id, receipt: paid.receipt };
+    } else {
+      // A service can list several tokens. Take the one in USDC when there is one.
+      const works = accepts.filter((a) => a.scheme === 'exact' && a.network === network && (a.extra?.assetTransferMethod ?? 'eip3009') === 'eip3009'), usdc = String((await this.config()).contracts.usdc).toLowerCase();
+      const exact = works.find((a) => String(a.asset).toLowerCase() === usdc) ?? works[0];
+      if (!exact) throw new RovixError('unsupported_payment', `This service does not offer a way to pay that works on ${network}.`, 402, { accepts });
+      if (!opts.allowExact) throw new RovixError('exact_not_enabled', "This service takes standard x402 payments. Pass allowExact: true to pay it from the agent's own key.", 402);
+      ({ accepted, payload, drew } = await this.payExact(exact, opts));
+    }
+    return { proof: { x402Version: 2, resource: need.resource, accepted, payload, ...(need.extensions ? { extensions: need.extensions } : {}) }, drew };
+  }
+
+  /**
    * Standard x402 "exact" payments must be signed by a plain key, so the agent first
    * draws what it needs to its own address, under all of its limits, and then signs.
-   * Draws have a minimum, and anything left over is used for the next such payment.
+   * Draws have a minimum, higher when a stock is sold for them, and anything left over is used
+   * for the next such payment.
    * With approved payees on, the owner has to approve the agent's own address for this.
    */
-  private async payExact(exact: any, maxTotal?: bigint) {
+  private async payExact(exact: any, opts: PayOptions) {
+    const { maxTotal } = opts;
     const c = await this.config();
     if (String(exact.asset).toLowerCase() !== c.contracts.usdc.toLowerCase()) throw new RovixError('unsupported_asset', 'This service asks for a token other than USDC.', 402);
     if (!/^\d{1,18}$/.test(String(exact.amount))) throw new RovixError('bad_402', 'The service sent an amount that could not be read.', 402);
     const value = BigInt(exact.amount);
     if (maxTotal !== undefined && value > maxTotal) throw new RovixError('over_max_total', `This costs ${value}, which is more than the ${maxTotal} you allowed.`);
     // Use what is left at the agent's address first, and draw at least the minimum.
-    const { ownBalance, minimumPayment } = await this.status(), short = value - BigInt(ownBalance), min = BigInt(minimumPayment);
-    if (short > 0n) await this.pay({ payee: this.signer.address, amount: short > min ? short : min }, { rail: await this.fromAccountOrStock({ payee: this.signer.address, amount: short > min ? short : min }) });
+    const { ownBalance, minimumPayment, minimumSale } = await this.status(), short = value - BigInt(ownBalance);
+    if (short > 0n) {
+      const draw = (least: string | undefined) => { const min = BigInt(least ?? minimumPayment); return { payee: this.signer.address, amount: short > min ? short : min }; }, order = { stock: opts.stock, stocks: opts.stocks };
+      const chosen = opts.rail === 'stock' || !!opts.stock || !!opts.stocks?.length, sale = draw(minimumSale);
+      const sells = async () => (await this.quote(sale, await this.fromStock(sale, order), order).catch(() => null))?.allowed;
+      if (chosen || ((await this.quote(draw(minimumPayment), 'account').catch(() => null))?.reason?.code === 'insufficient_funds' && (await sells()))) await this.pay(sale, { ...order, rail: 'stock' });
+      else await this.pay(draw(minimumPayment), { rail: 'account' });
+    }
     const now = Math.floor(Date.now() / 1000), nonce = `0x${randomNonce().toString(16).padStart(64, '0')}` as Hex;
     const authorization = { from: this.signer.address, to: getAddress(exact.payTo), value: value.toString(), validAfter: String(now - 600), validBefore: String(now + Math.min(Number(exact.maxTimeoutSeconds) || 60, 600)), nonce };
     const signature = await this.signer.signTypedData({
@@ -204,15 +247,22 @@ export class Rovix {
     return { accepted: exact, payload: { signature, authorization }, drew: short > 0n };
   }
 
-  private async pickRail(target: PayTarget): Promise<Rail> {
+  private async pickRail(target: PayTarget): Promise<Path> {
     try { if ((await this.quote(target, 'credits')).allowed) return 'credits'; } catch {}
     return this.fromAccountOrStock(target);
   }
   /** A stock only steps in when the agent's USDC is what falls short. */
-  private async fromAccountOrStock(target: PayTarget): Promise<Rail> {
+  private async fromAccountOrStock(target: PayTarget): Promise<Path> {
     const usdc = await this.quote(target, 'account').catch(() => null);
     if (!usdc || usdc.allowed || usdc.reason?.code !== 'insufficient_funds') return 'account';
-    return (await this.quote(target, 'stock').catch(() => null))?.allowed ? 'stock' : 'account';
+    for (const rail of ['shares', 'stock'] as const) if ((await this.quote(target, rail).catch(() => null))?.allowed) return rail;
+    return 'account';
+  }
+  /** The vault, unless only the account itself holds a stock that will do. */
+  private async fromStock(target: PayTarget, how: PayOptions): Promise<Path> {
+    const vault = await this.quote(target, 'shares', how).then((q) => q.allowed, () => false);
+    if (vault || how.inStock || (how.stocks?.length ?? 0) > 1) return 'shares';
+    return (await this.quote(target, 'stock', { stock: how.stock ?? how.stocks?.[0] }).then((q) => q.allowed, () => false)) ? 'stock' : 'shares';
   }
 
   private async sign(q: Quote): Promise<object> {
@@ -223,6 +273,7 @@ export class Rovix {
     }
     const nonce = randomNonce(), deadline = Math.floor(Date.now() / 1000) + 600;
     const m = { agentId: BigInt(this.agentId), payee: q.payee, amount: BigInt(q.amount), maxFee: BigInt(q.fee), nonce, deadline: BigInt(deadline), ref: s.ref as Hex };
+    if (q.rail === 'shares') return { stock: s.stock, maxIn: s.maxIn, inStock: s.inStock, maxFee: q.fee, nonce: nonce.toString(), deadline, signature: await this.signer.signTypedData(sharePaymentTypedData(chainId, getAddress(s.vault), { ...m, stock: getAddress(s.stock), maxIn: BigInt(s.maxIn), inStock: s.inStock })) };
     if (q.rail === 'stock') return { stock: s.stock, maxIn: s.maxIn, maxFee: q.fee, nonce: nonce.toString(), deadline, signature: await this.signer.signTypedData(stockPaymentTypedData(chainId, this.account, { ...m, stock: getAddress(s.stock), maxIn: BigInt(s.maxIn) })) };
     const signature = await this.signer.signTypedData(paymentTypedData(chainId, this.account, m));
     return { maxFee: q.fee, nonce: nonce.toString(), deadline, signature };
@@ -244,15 +295,24 @@ export class Rovix {
   }
 }
 
+const choice = (h: string | Pick<PayOptions, 'stock' | 'stocks' | 'inStock'>) => (typeof h === 'string' ? { stock: h } : { ...(h.stock ? { stock: h.stock } : {}), ...(h.stocks?.length ? { stocks: h.stocks } : {}), ...(h.inStock !== undefined ? { inStock: h.inStock } : {}) });
+/** The 402 inside a tool's answer, if that is what it is. */
+function asked(r: any): any {
+  if (!r?.isError) return null; const ok = (x: any) => (x?.x402Version && Array.isArray(x.accepts) ? x : null); if (ok(r.structuredContent)) return r.structuredContent;
+  try { return ok(JSON.parse(r.content?.[0]?.text)); } catch { return null; }
+}
 const plain = (t: PayTarget) => ('requestId' in t ? { requestId: t.requestId } : { payee: t.payee, amount: String(t.amount), ...(t.ref ? { ref: t.ref } : {}) });
 
 /** Never sign something other than what was asked for, whatever the server says. */
-function checkQuote(q: Quote, t: PayTarget, rail: Rail, account: string, agentId: string, signer: string) {
+function checkQuote(q: Quote, t: PayTarget, rail: Path, account: string, agentId: string, signer: string, how: PayOptions) {
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase(), bad = (what: string) => new RovixError('quote_mismatch', `The quote does not match the payment: ${what}.`);
   if (q.rail !== rail) throw bad('where it is paid from');
   if (!('requestId' in t) && (!same(q.payee, t.payee) || q.amount !== String(t.amount))) throw bad('payee or amount');
   if (BigInt(q.fee) * 10_000n > BigInt(q.amount) * 150n) throw bad('the fee is over 1.5%');
   if (rail === 'credits' ? !same(q.sign.holder, account) || !same(q.sign.signer, signer) : !same(q.sign.account, account) || q.sign.agentId !== agentId) throw bad('account or agent');
+  const wanted = how.stocks?.length ? how.stocks : how.stock ? [how.stock] : null;
+  if ((rail === 'shares' || rail === 'stock') && wanted && !wanted.some((w) => same(w, q.sign.symbol) || same(w, q.sign.stock))) throw bad('which stock');
+  if (rail === 'shares' && (typeof q.sign.inStock !== 'boolean' || (how.inStock !== undefined && q.sign.inStock !== how.inStock))) throw bad('how the stock is used');
 }
 
 export async function request(http: typeof fetch, url: string, init: RequestInit): Promise<any> {

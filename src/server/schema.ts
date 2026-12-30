@@ -226,4 +226,19 @@ export const MIGRATIONS: string[] = [
   create table problems (code text primary key, detail text not null default '', since timestamptz not null default now(), seen_at timestamptz not null default now(), times int not null default 1);
   create table told (code text primary key, at timestamptz not null default now());
   `,
+  /* 9 */ `
+  -- Paying from a vault of stocks: in the stock itself, or in USDC by selling some.
+  alter table payments drop constraint payments_rail_check;
+  alter table payments add constraint payments_rail_check check (rail in ('account','credits','stock','shares','models'));
+  alter table payments add column in_stock boolean not null default false;
+  -- The stocks a seller takes as payment, by ticker. A star means any that Rovix lists. Null means none.
+  alter table services add column stocks text[];
+  -- AI use can be paid from a stock too. Then nothing is held in the ledger, and the vault is charged.
+  alter table ai_calls drop constraint ai_calls_source_check;
+  alter table ai_calls add constraint ai_calls_source_check check (source in ('agent','earnings','stock'));
+  create index on ai_calls (agent_id) where source = 'stock' and charge_id is null and status in ('open','done');
+  alter table agents add column stock_rest_until timestamptz;
+  -- Things read from elsewhere that are fine to keep for a while.
+  create table kept (key text primary key, value jsonb not null, at timestamptz not null default now());
+  `,
 ];

@@ -1,6 +1,6 @@
 import { decodeErrorResult, encodeFunctionData, getAddress, hashTypedData, isAddress, keccak256, parseTransaction, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
-import { RovixAccountAbi, RovixDeskAbi, RovixEarnAbi, RovixReserveAbi, RovixSettlementAbi } from '@contracts/abi';
-import { merkleTree, paymentTypedData, receiptLeaf, refFor, stockPaymentTypedData, voucherTypedData } from '@rovix/sdk';
+import { RovixAccountAbi, RovixDeskAbi, RovixEarnAbi, RovixReserveAbi, RovixSettlementAbi, RovixSharesAbi, RovixVaultAbi } from '@contracts/abi';
+import { merkleTree, paymentTypedData, receiptLeaf, refFor, sharePaymentTypedData, stockPaymentTypedData, voucherTypedData } from '@rovix/sdk';
 import { DAY, MONTH, evaluate, windowStart, type PolicyState } from '@/lib/policy';
 import { feeFor, formatUsd } from '@/lib/money';
 import { db, newId, withLease, type Query, type Row } from './db';
@@ -12,25 +12,27 @@ import { L, balances, post } from './ledger';
 import { issueReceipt } from './receipts';
 import { releaseHold, sync, syncTo } from './sync';
 import { budgetOf, offer } from './stocks';
+import { hub, shareOffer, sharesOpen, vaultHoldings, vaultOf } from './shares';
 import { AI_WAITING, aiFromEarnings } from './views';
 import { chargeEarnings, releaseCharge } from './earn';
 import { recordTrade, wouldRefuse } from './desks';
 import { postStatements, reputationAbi } from './identity';
 import { SITE } from '@/content/site';
 
-type Rail = 'account' | 'credits' | 'stock';
+/** 'stock' sells what the account itself holds. 'shares' pays from the account's vault, in the stock or by selling it. */
+type Rail = 'account' | 'credits' | 'stock' | 'shares';
 
-export interface Target { payee: Address; amount: bigint; category: string | null; serviceId: string | null; requestId: string | null; ref: Hex; acceptsCredits: boolean }
+export interface Target { payee: Address; amount: bigint; category: string | null; serviceId: string | null; requestId: string | null; ref: Hex; acceptsCredits: boolean; stocks: string[] | null }
 
 /** Work out who gets paid and how much, from a payment request or a plain address. */
 export async function resolveTarget(q: Query, input: { requestId?: string; payee?: string; amount?: string; ref?: string }): Promise<Target> {
   if (input.requestId) {
-    const [r] = await q(`select r.*, s.category, s.accepts_credits, s.active, p.payout, r.expires_at < now() as expired from payment_requests r join services s on s.id = r.service_id join providers p on p.id = s.provider_id where r.id = $1`, [input.requestId]);
+    const [r] = await q(`select r.*, s.category, s.accepts_credits, s.stocks, s.active, p.payout, r.expires_at < now() as expired from payment_requests r join services s on s.id = r.service_id join providers p on p.id = s.provider_id where r.id = $1`, [input.requestId]);
     if (!r) throw notFound('That payment request');
     if (r.status === 'paid') throw new ApiError(409, 'request_paid', 'This payment request has already been paid.');
     if (r.expired) throw new ApiError(410, 'request_expired', 'This payment request has expired. Ask the service for a new one.');
     if (!r.active) throw new ApiError(410, 'service_closed', 'This service is not taking payments.');
-    return { payee: lower(r.payout), amount: r.amount, category: r.category, serviceId: r.service_id, requestId: r.id, ref: refFor(r.id), acceptsCredits: r.accepts_credits };
+    return { payee: lower(r.payout), amount: r.amount, category: r.category, serviceId: r.service_id, requestId: r.id, ref: refFor(r.id), acceptsCredits: r.accepts_credits, stocks: r.stocks?.length ? r.stocks : null };
   }
   if (!input.payee || !isAddress(input.payee, { strict: false })) throw new ApiError(400, 'invalid_payee', 'Send a payment request ID, or a payee address and an amount.');
   if (!input.amount || !/^\d{1,18}$/.test(input.amount) || BigInt(input.amount) <= 0n) throw new ApiError(400, 'invalid_amount', 'The amount must be a whole number of USDC base units. 1000000 is $1.');
@@ -38,7 +40,7 @@ export async function resolveTarget(q: Query, input: { requestId?: string; payee
   // Paying a registered provider directly still counts as its category, so category
   // rules cannot be skipped by leaving the request ID out.
   const cats = await q('select distinct s.category from services s join providers p on p.id = s.provider_id where p.payout = $1 and s.active', [payee]);
-  return { payee, amount: BigInt(input.amount), category: cats.length === 1 ? cats[0].category : null, serviceId: null, requestId: null, ref: (input.ref as Hex) ?? `0x${'0'.repeat(64)}`, acceptsCredits: false };
+  return { payee, amount: BigInt(input.amount), category: cats.length === 1 ? cats[0].category : null, serviceId: null, requestId: null, ref: (input.ref as Hex) ?? `0x${'0'.repeat(64)}`, acceptsCredits: false, stocks: null };
 }
 
 /** Load everything the rules look at. `agent` must already be locked when money will move. */
@@ -50,7 +52,7 @@ export async function policyState(q: Query, agent: Row, rail: Rail, payee: strin
      from payments where agent_id = $1 and status <> 'failed' and created_at >= to_timestamp($3)`, [agent.id, day, month]);
   const [ok] = await q('select 1 from agent_payees where agent_id = $1 and address = $2', [agent.id, payee]);
   let allocated: bigint, reserved: bigint;
-  if (rail === 'stock') { allocated = stockWorth; reserved = 0n; } else if (rail === 'account') {
+  if (rail === 'stock' || rail === 'shares') { allocated = stockWorth; reserved = 0n; } else if (rail === 'account') {
     const b = await balances(q, [L.agent(agent.id), L.held(agent.id), L.ai(agent.id)]);
     allocated = b.get(L.agent(agent.id))!; reserved = b.get(L.held(agent.id))! + b.get(L.ai(agent.id))!;
   } else {
@@ -76,20 +78,21 @@ async function loadVoucher(q: Query, agent: Row, payee: string, lock: boolean) {
 }
 
 /** Price a payment and return exactly what the agent has to sign. */
-export async function quote(agent: Row, input: { rail: Rail; stock?: string; requestId?: string; payee?: string; amount?: string; ref?: string }) {
+export async function quote(agent: Row, input: { rail: Rail; stock?: string; stocks?: string[]; inStock?: boolean; requestId?: string; payee?: string; amount?: string; ref?: string }) {
   const d = await db(), q = d.query, t = await resolveTarget(q, input);
   if (input.rail === 'credits') await requireCredits(q, t);
   const bps = await feeBpsFor(q, await ownerOf(q, agent.account)), fee = feeFor(t.amount, bps);
   const sale = input.rail === 'stock' ? await offer(q, agent, t.amount + fee, input.stock) : null;
-  const decision = evaluate(await policyState(q, agent, input.rail, t.payee, sale?.spendable), { payee: t.payee, category: t.category, amount: t.amount, fee });
-  const small = !decision.ok || input.rail === 'credits' ? null : sale ? tooSmallToSell(t.amount) : await tooSmall(q, agent.account, t.amount);
+  const share = input.rail === 'shares' ? await shareOffer(q, agent, t.amount, fee, { order: input.stocks?.length ? input.stocks : input.stock ? [input.stock] : undefined, accepted: t.stocks, inStock: input.inStock }) : null;
+  const decision = evaluate(await policyState(q, agent, input.rail, t.payee, (sale ?? share)?.spendable), { payee: t.payee, category: t.category, amount: t.amount, fee });
+  const small = !decision.ok || input.rail === 'credits' ? null : sale || (share && !share.inStock) ? tooSmallToSell(t.amount) : await tooSmall(q, agent.account, t.amount);
   const c = await getContracts();
   const base = { rail: input.rail, payee: getAddress(t.payee), amount: t.amount.toString(), fee: fee.toString(), feeBps: bps, total: (t.amount + fee).toString(), requestId: t.requestId, allowed: decision.ok && !small, reason: small ? { check: 'minimum', code: small.code, message: small.message } : decision.ok ? null : { check: decision.check, code: decision.code, message: decision.message } };
   if (input.rail === 'credits') {
     const v = await loadVoucher(q, agent, t.payee, false);
     return { ...base, sign: { reserve: getAddress(c.reserve), holder: getAddress(agent.account), signer: getAddress(agent.signer), payee: base.payee, amount: (v.due_amount + t.amount).toString(), fee: (v.due_fee + fee).toString() } };
   }
-  return { ...base, sign: { account: getAddress(agent.account), agentId: agent.chain_id_num.toString(), payee: base.payee, amount: base.amount, maxFee: base.fee, ref: t.ref, ...(sale ? { stock: getAddress(sale.token), symbol: sale.symbol, maxIn: sale.maxIn.toString() } : {}) } };
+  return { ...base, sign: { account: getAddress(agent.account), agentId: agent.chain_id_num.toString(), payee: base.payee, amount: base.amount, maxFee: base.fee, ref: t.ref, ...(sale ? { stock: getAddress(sale.token), symbol: sale.symbol, maxIn: sale.maxIn.toString() } : {}), ...(share ? { vault: share.vault, stock: share.token, symbol: share.symbol, maxIn: share.maxIn.toString(), inStock: share.inStock } : {}) } };
 }
 
 /** Rovix pays the gas for account payments, so very small ones have to use credits. */
@@ -98,7 +101,7 @@ async function tooSmall(q: Query, account: string, amount: bigint): Promise<ApiE
   const min = env().minPayment;
   if (amount < min) return new ApiError(400, 'below_minimum', `Payments from the account start at ${formatUsd(min)}. Use credits for smaller ones.`, { minimum: min.toString() });
   if (amount >= SMALL) return null;
-  const [{ n }] = await q("select count(*)::int as n from payments where account = $1 and rail = 'account' and amount < $2 and created_at > now() - interval '1 day'", [account, SMALL]);
+  const [{ n }] = await q("select count(*)::int as n from payments where account = $1 and (rail = 'account' or (rail = 'shares' and in_stock)) and amount < $2 and created_at > now() - interval '1 day'", [account, SMALL]);
   return n >= SMALL_PER_DAY ? new ApiError(429, 'use_credits', `This account has made ${SMALL_PER_DAY} payments under ${formatUsd(SMALL)} today. Use credits for frequent small payments.`) : null;
 }
 
@@ -114,7 +117,7 @@ async function requireCredits(q: Query, t: Target) {
 }
 
 export interface PayInput {
-  rail: Rail; stock?: string; maxIn?: string; requestId?: string; payee?: string; amount?: string; ref?: string;
+  rail: Rail; stock?: string; maxIn?: string; inStock?: boolean; requestId?: string; payee?: string; amount?: string; ref?: string;
   maxFee?: string; nonce?: string; deadline?: number; voucher?: { amount: string; fee: string }; signature: Hex; idempotencyKey?: string;
 }
 
@@ -129,7 +132,7 @@ export async function authorize(agentId: string, input: PayInput): Promise<{ pay
   const bps = await feeBpsFor(d.query, owner); // Reads the chain, so it stays outside the lock.
 
   // The price and what the account holds come from the chain too. The contract checks them again when it sells.
-  const signsNonce = input.rail !== 'credits', sale = input.rail === 'stock' ? await saleFor(d.query, agentId, input, bps) : null;
+  const signsNonce = input.rail !== 'credits', sale = input.rail === 'stock' ? await saleFor(d.query, agentId, input, bps) : null, share = input.rail === 'shares' ? await shareFor(d.query, agentId, input, bps) : null;
 
   return d.tx(async (q) => {
     const [agent] = await q('select * from agents where id = $1 for update', [agentId]);
@@ -158,7 +161,7 @@ export async function authorize(agentId: string, input: PayInput): Promise<{ pay
       if (left > 3600) throw new ApiError(400, 'deadline_too_late', 'The deadline must be within one hour.');
       if (maxFee < fee) throw new ApiError(409, 'fee_changed', 'The fee is higher than the agent agreed to. Ask for a new quote.', { fee: fee.toString() });
       const m = { agentId: agent.chain_id_num, payee: getAddress(t.payee), amount: t.amount, maxFee, nonce: BigInt(input.nonce), deadline: BigInt(input.deadline), ref: t.ref };
-      const data = sale ? stockPaymentTypedData(chainId, getAddress(agent.account), { ...m, stock: getAddress(sale.token), maxIn: sale.maxIn }) : paymentTypedData(chainId, getAddress(agent.account), m);
+      const data = share ? sharePaymentTypedData(chainId, share.vault, { ...m, stock: share.token, maxIn: share.maxIn, inStock: share.inStock }) : sale ? stockPaymentTypedData(chainId, getAddress(agent.account), { ...m, stock: getAddress(sale.token), maxIn: sale.maxIn }) : paymentTypedData(chainId, getAddress(agent.account), m);
       signatureValid = await verify(agent.signer, data, input.signature);
     } else {
       await requireCredits(q, t);
@@ -169,17 +172,18 @@ export async function authorize(agentId: string, input: PayInput): Promise<{ pay
       signatureValid = await verify(agent.signer, voucherTypedData(chainId, getAddress(c.reserve), { holder: getAddress(agent.account), signer: getAddress(agent.signer), payee: getAddress(t.payee), ...want }), input.signature);
     }
 
-    const decision = evaluate({ ...(await policyState(q, agent, input.rail, t.payee, sale?.spendable)), signatureValid }, { payee: t.payee, category: t.category, amount: t.amount, fee });
+    const decision = evaluate({ ...(await policyState(q, agent, input.rail, t.payee, (sale ?? share)?.spendable)), signatureValid }, { payee: t.payee, category: t.category, amount: t.amount, fee });
     if (!decision.ok) throw new ApiError(decision.check === 'credentials' ? 401 : 403, decision.code, decision.message, { check: decision.check });
 
     if (sale) { const small = tooSmallToSell(t.amount); if (small) throw small; if (sale.maxIn > sale.units) throw new ApiError(403, 'over_stock_budget', `The agent may not sell that much ${sale.symbol}.`); }
-    if (input.rail === 'account') { const small = await tooSmall(q, agent.account, t.amount); if (small) throw small; }
+    if (share) { if (share.maxIn > share.free) throw new ApiError(403, 'over_stock_budget', `The agent may not use that much ${share.symbol}.`); if (!share.inStock) { const small = tooSmallToSell(t.amount); if (small) throw small; } }
+    if (input.rail === 'account' || share?.inStock) { const small = await tooSmall(q, agent.account, t.amount); if (small) throw small; }
 
     const id = newId('pay'), credits = input.rail === 'credits';
     const [payment] = await q(
-      `insert into payments (id, rail, account, agent_id, signer, payee, service_id, request_id, category, amount, fee, max_fee, nonce, deadline, ref, signature, status, idempotency_key, stock, max_in)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) returning *`,
-      [id, input.rail, agent.account, agent.id, agent.signer, t.payee, t.serviceId, t.requestId, t.category, t.amount, fee, credits ? fee : BigInt(input.maxFee!), credits ? null : input.nonce, credits ? null : input.deadline, t.ref, input.signature, credits ? 'accepted' : 'authorized', input.idempotencyKey ?? null, sale ? lower(sale.token) : null, sale ? sale.maxIn.toString() : null]);
+      `insert into payments (id, rail, account, agent_id, signer, payee, service_id, request_id, category, amount, fee, max_fee, nonce, deadline, ref, signature, status, idempotency_key, stock, max_in, in_stock)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) returning *`,
+      [id, input.rail, agent.account, agent.id, agent.signer, t.payee, t.serviceId, t.requestId, t.category, t.amount, fee, credits ? fee : BigInt(input.maxFee!), credits ? null : input.nonce, credits ? null : input.deadline, t.ref, input.signature, credits ? 'accepted' : 'authorized', input.idempotencyKey ?? null, (sale ?? share) ? lower((sale ?? share)!.token) : null, (sale ?? share)?.maxIn.toString() ?? null, !!share?.inStock]);
     if (credits) {
       await q('update vouchers set signed_amount = $4, signed_fee = $5, due_amount = $4, due_fee = $5, signature = $6, updated_at = now() where account = $1 and signer = $2 and payee = $3',
         [agent.account, agent.signer, t.payee, voucher!.due_amount + t.amount, voucher!.due_fee + fee, input.signature]);
@@ -187,7 +191,7 @@ export async function authorize(agentId: string, input: PayInput): Promise<{ pay
       await post(q, { type: 'payment_accepted', account: agent.account, agentId: agent.id, paymentId: id, memo: t.payee, moves: [[from, L.owed(t.payee), t.amount], [from, L.accrued, fee]] });
       if (t.requestId) await q("update payment_requests set status = 'paid', payment_id = $2 where id = $1", [t.requestId, id]);
       await issueReceipt(q, id);
-    } else if (!sale) {
+    } else if (!sale && !share) {
       await post(q, { type: 'reservation', account: agent.account, agentId: agent.id, paymentId: id, memo: t.payee, moves: [[L.agent(agent.id), L.held(agent.id), t.amount + fee]] });
     }
     return { payment, repeated: false };
@@ -201,6 +205,13 @@ async function saleFor(q: Query, agentId: string, input: PayInput, bps: number) 
   return { ...o, maxIn: BigInt(input.maxIn!), units: budget };
 }
 
+/** The same for a vault: the stock and the way it pays are the ones that were signed, and they are checked again here. */
+async function shareFor(q: Query, agentId: string, input: PayInput, bps: number) {
+  if (!input.stock || !/^\d{1,40}$/.test(input.maxIn ?? '') || input.maxIn === '0' || input.inStock === undefined) throw new ApiError(400, 'invalid_request', 'Payments from a vault need stock, maxIn and inStock.');
+  const [agent] = await q('select * from agents where id = $1', [agentId]), t = await resolveTarget(q, input), o = await shareOffer(q, agent, t.amount, feeFor(t.amount, bps), { order: [input.stock], accepted: t.stocks, inStock: input.inStock });
+  return { ...o, maxIn: BigInt(input.maxIn!) };
+}
+
 async function verify(signer: string, data: any, signature: Hex): Promise<boolean> {
   try { return await pub().verifyHash({ address: getAddress(signer), hash: hashTypedData(data), signature }); } catch { return false; }
 }
@@ -209,7 +220,7 @@ async function verify(signer: string, data: any, signature: Hex): Promise<boolea
 // Settlement
 // ---------------------------------------------------------------------------
 
-const BATCH = 20;
+const BATCH = 20, VAULT_BATCH = 10;
 const pause = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
 /** Settle everything waiting. Safe to call from any number of places at once. */
@@ -218,20 +229,28 @@ export async function settlePending(): Promise<void> {
     await finishSent();
     for (let round = 0; round < 5; round++) {
       const d = await db();
-      const rows = await d.query(`select p.*, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.status = 'authorized' and p.rail in ('account','stock') order by p.solo, p.created_at limit ${BATCH}`).then((all) => (all[0]?.solo ? all.slice(0, 1) : all.filter((p) => !p.solo)));
+      const rows = await d.query(`select p.*, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.status = 'authorized' and p.rail in ('account','stock','shares') order by p.solo, p.created_at limit ${BATCH}`).then((all) => (all[0]?.solo ? all.slice(0, 1) : all.filter((p) => !p.solo)));
       if (!rows.length) return;
       let unsure = 0;
-      const items: { p: Row; item: any }[] = [];
+      const items: { p: Row; item: any }[] = [], shares: { p: Row; item: any }[] = [];
       const c = await getContracts();
       for (const p of rows) {
+        if (p.rail === 'shares') {
+          const item = { vault: await vaultOf(p.account), payment: { agentId: p.chain_id_num, payee: getAddress(p.payee), amount: p.amount, maxFee: p.max_fee, nonce: BigInt(p.nonce), deadline: p.deadline, ref: p.ref, stock: getAddress(p.stock), maxIn: BigInt(p.max_in), inStock: p.in_stock }, fee: p.fee, signature: p.signature };
+          const why = await tryVault(item.vault, 'pay', [item.payment, item.fee, item.signature]);
+          if (why === 'retry') unsure++; else if (why) await fail(p.id, why.code, why.message); else shares.push({ p, item });
+          continue;
+        }
         const item = { account: getAddress(p.account), payment: { agentId: p.chain_id_num, payee: getAddress(p.payee), amount: p.amount, maxFee: p.max_fee, nonce: BigInt(p.nonce), deadline: p.deadline, ref: p.ref }, fee: p.fee, signature: p.signature, stock: p.stock ? getAddress(p.stock) : zeroAddress, maxIn: p.max_in ? BigInt(p.max_in) : 0n };
         const why = await dryRun(c.settlement, item);
         if (why === 'retry') { unsure++; continue; }
         if (why) await fail(p.id, why.code, why.message); else items.push({ p, item });
       }
-      if (!items.length) { if (unsure) return; continue; }
-      await send('payments', RovixSettlementAbi, 'settle', [items.map((i) => i.item)], 200_000n + items.reduce((g, i) => g + (i.p.stock ? 1_000_000n : 330_000n), 0n), { payments: items.map((i) => i.p.id) },
-        async (q) => { await q("update payments set status = 'submitted', sent = true where id = any($1) and status = 'authorized'", [items.map((i) => i.p.id)]); });
+      if (!items.length && !shares.length) { if (unsure) return; continue; }
+      const sent = (some: { p: Row }[]) => async (q: Query) => { await q("update payments set status = 'submitted', sent = true where id = any($1) and status = 'authorized'", [some.map((i) => i.p.id)]); };
+      // One transaction may only use so much gas, and each of these can sell a stock.
+      for (let i = 0; i < shares.length; i += VAULT_BATCH) { const some = shares.slice(i, i + VAULT_BATCH); await send('payments', RovixSharesAbi, 'settle', [some.map((x) => x.item)], 200_000n + 1_150_000n * BigInt(some.length), { payments: some.map((x) => x.p.id) }, sent(some), hub()); }
+      if (items.length) await send('payments', RovixSettlementAbi, 'settle', [items.map((i) => i.item)], 200_000n + items.reduce((g, i) => g + (i.p.stock ? 1_000_000n : 330_000n), 0n), { payments: items.map((i) => i.p.id) }, sent(items));
       await finishSent();
     }
   });
@@ -244,9 +263,14 @@ const REASONS: Record<string, string> = {
 };
 const snake = (s: string) => s.replace(/(?<!^)([A-Z])/g, '_$1').toLowerCase();
 
-function reasonFor(data: Hex | undefined): { code: string; message: string } {
-  if (data && data !== '0x') { try { const { errorName } = decodeErrorResult({ abi: RovixAccountAbi, data }); if (REASONS[errorName]) return { code: snake(errorName), message: REASONS[errorName] }; } catch {} }
-  return { code: 'transfer_refused', message: 'USDC refused the transfer to this payee.' };
+function reasonFor(data: Hex | undefined, abi: any = RovixAccountAbi): { code: string; message: string } {
+  if (data && data !== '0x') { try { const { errorName } = decodeErrorResult({ abi, data }) as { errorName: string }; if (REASONS[errorName]) return { code: snake(errorName), message: REASONS[errorName] }; } catch {} }
+  return { code: 'transfer_refused', message: abi === RovixAccountAbi ? 'USDC refused the transfer to this payee.' : 'The transfer was refused. The vault may hold too little of this stock, or its issuer may not allow this payee.' };
+}
+
+/** The same rehearsal for a vault, as the hub would call it. */
+async function tryVault(vault: Address, functionName: string, args: unknown[]): Promise<null | 'retry' | { code: string; message: string }> {
+  try { await pub().call({ account: hub(), to: vault, gas: 2_500_000n, data: encodeFunctionData({ abi: RovixVaultAbi, functionName, args } as any) }); return null; } catch (e) { return refusal(e, RovixVaultAbi); }
 }
 
 /** Try the payment without sending it, so one that will fail costs no gas. */
@@ -255,13 +279,14 @@ async function dryRun(settlement: Address, item: any): Promise<null | 'retry' | 
     // With a ceiling, so a key that burns gas is caught here and not in the transaction.
     await pub().call({ account: settlement, to: item.account, gas: item.stock === zeroAddress ? 1_000_000n : 2_500_000n, data: item.stock === zeroAddress ? encodeFunctionData({ abi: RovixAccountAbi, functionName: 'pay', args: [item.payment, item.fee, item.signature] }) : encodeFunctionData({ abi: RovixAccountAbi, functionName: 'payWithStock', args: [item.payment, item.fee, item.stock, item.maxIn, item.signature] }) });
     return null;
-  } catch (e: any) {
-    const data = e?.walk?.((x: any) => typeof x?.data === 'string' || typeof x?.data?.data === 'string')?.data;
-    const hex = typeof data === 'string' ? data : data?.data;
-    const reverted = /revert|out of gas|gas required exceeds|gas limit|invalid opcode|OutOfGas/i.test(`${e?.details} ${e?.shortMessage} ${e?.message}`);
-    // The network being down says nothing about the payment. Leave it for the next run.
-    return reverted ? reasonFor(hex) : 'retry';
-  }
+  } catch (e) { return refusal(e, RovixAccountAbi); }
+}
+function refusal(e: any, abi: any): 'retry' | { code: string; message: string } {
+  const data = e?.walk?.((x: any) => typeof x?.data === 'string' || typeof x?.data?.data === 'string')?.data;
+  const hex = typeof data === 'string' ? data : data?.data;
+  const reverted = /revert|out of gas|gas required exceeds|gas limit|invalid opcode|OutOfGas/i.test(`${e?.details} ${e?.shortMessage} ${e?.message}`);
+  // The network being down says nothing about the payment. Leave it for the next run.
+  return reverted ? reasonFor(hex, abi) : 'retry';
 }
 
 async function fail(paymentId: string, code: string, message: string) {
@@ -331,9 +356,10 @@ async function finishSent() {
       const failed = new Map<string, Hex>();
       const { parseEventLogs } = await import('viem');
       for (const e of parseEventLogs({ abi: RovixSettlementAbi, logs: r.logs, eventName: 'PaymentFailed' }) as any[]) failed.set(`${lower(e.args.account)}:${e.args.agentId}:${e.args.nonce}`, e.args.reason);
-      const left = await d.query("select p.id, p.account, p.nonce, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.id = any($1) and p.status = 'submitted'", [t.payload.payments]);
+      if (sharesOpen()) for (const e of parseEventLogs({ abi: RovixSharesAbi, logs: r.logs.filter((l: any) => lower(l.address) === lower(hub())), eventName: 'PaymentFailed' }) as any[]) failed.set(`vault:${e.args.agentId}:${e.args.nonce}`, e.args.reason);
+      const left = await d.query("select p.id, p.account, p.nonce, p.rail, p.stock, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.id = any($1) and p.status = 'submitted'", [t.payload.payments]);
       for (const p of left) {
-        const why = reasonFor(failed.get(`${p.account}:${p.chain_id_num}:${BigInt(p.nonce)}`));
+        const fromVault = p.rail === 'shares' || (p.rail === 'models' && p.stock), why = fromVault ? reasonFor(failed.get(`vault:${p.chain_id_num}:${BigInt(p.nonce)}`), RovixVaultAbi) : reasonFor(failed.get(`${p.account}:${p.chain_id_num}:${BigInt(p.nonce)}`));
         if (r.status !== 'success') {
           // Something in this batch took the whole of it down. Each goes alone next time, and one that fails alone is the culprit.
           if (left.length > 1 || t.payload.payments.length > 1) { await d.query("update payments set status = 'authorized', solo = true where id = $1 and status = 'submitted'", [p.id]); continue; }
@@ -388,7 +414,7 @@ export async function chargeModels(everything = false, only?: string): Promise<n
     const d = await db(), c = await getContracts(), due = await d.query(
       `select a.* from agents a join lateral (select sum(price) as owed, min(created_at) as since from ai_calls where agent_id = a.id and source = 'agent' and charge_id is null and status = 'done' and price > 0) x on true
        where a.status = 'active' and ($2::text is null or a.account = $2) and ($2::text is not null or a.ai_rest_until is null or a.ai_rest_until < now()) and (x.owed >= 1000000 or ($1 and x.owed > 0) or (x.owed >= 10000 and x.since < now() - interval '1 hour') or x.since < now() - interval '1 day')
-       and not exists (select 1 from payments where agent_id = a.id and rail = 'models' and status in ('authorized','submitted')) order by x.since limit ${BATCH}`, [everything || !!only, only ?? null]);
+       and not exists (select 1 from payments where agent_id = a.id and rail = 'models' and stock is null and status in ('authorized','submitted')) order by x.since limit ${BATCH}`, [everything || !!only, only ?? null]);
     const items: { account: Address; agentId: bigint; amount: bigint; nonce: bigint }[] = [], ids: string[] = [];
     for (const a of due) {
       const made = await d.tx(async (q) => {
@@ -410,11 +436,63 @@ export async function chargeModels(everything = false, only?: string): Promise<n
       if (made) { ids.push(made.id); items.push(made.item); }
     }
     // Any left over from a run that stopped halfway go along too.
-    for (const p of await d.query("select p.*, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.rail = 'models' and p.status = 'authorized' and p.id <> all($1) limit 20", [ids])) { ids.push(p.id); items.push({ account: getAddress(p.account), agentId: p.chain_id_num, amount: p.amount, nonce: BigInt(p.nonce) }); }
+    for (const p of await d.query("select p.*, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.rail = 'models' and p.stock is null and p.status = 'authorized' and p.id <> all($1) limit 20", [ids])) { ids.push(p.id); items.push({ account: getAddress(p.account), agentId: p.chain_id_num, amount: p.amount, nonce: BigInt(p.nonce) }); }
     if (!items.length) return 0;
     await send('payments', RovixSettlementAbi, 'chargeModels', [items], 200_000n + 330_000n * BigInt(items.length), { payments: ids }, async (q) => { await q("update payments set status = 'submitted' where id = any($1) and status = 'authorized'", [ids]); });
     await finishSent();
     return items.length;
+  })) ?? 0;
+}
+
+/**
+ * The same for AI use that a stock pays for. The vault sells just enough, inside the same daily AI
+ * limit, and the money can only go to Rovix's revenue. A sale costs more gas, so little ones wait longer.
+ */
+export async function chargeStocks(everything = false, only?: string): Promise<number> {
+  if (!sharesOpen()) return 0;
+  return (await withLease('settle', 60, async () => {
+    await finishSent();
+    const d = await db(), due = await d.query(
+      `select a.* from agents a join lateral (select sum(price) as owed, min(created_at) as since from ai_calls where agent_id = a.id and source = 'stock' and charge_id is null and status = 'done' and price > 0) x on true
+       where ($2::text is null or a.account = $2) and ($2::text is not null or a.stock_rest_until is null or a.stock_rest_until < now()) and (x.owed >= 1000000 or (($1 or $2::text is not null) and x.owed > 0) or (x.owed >= 100000 and x.since < now() - interval '1 hour') or x.since < now() - interval '1 day')
+       and not exists (select 1 from payments where agent_id = a.id and rail = 'models' and stock is not null and status in ('authorized','submitted')) order by x.since limit ${VAULT_BATCH}`, [everything, only ?? null]);
+    const items: any[] = [], ids: string[] = [], rest = (id: string) => d.query("update agents set stock_rest_until = now() + interval '1 hour' where id = $1", [id]);
+    for (const a of due) {
+      const calls = await d.query("select id, price, created_at < now() - interval '1 day' as old from ai_calls where agent_id = $1 and source = 'stock' and charge_id is null and status = 'done' and price > 0 order by created_at, id limit 5000", [a.id]);
+      const o = await shareOffer(d.query, a, 1n, 0n).catch((e) => { if (e instanceof ApiError) return null; throw e; });
+      // Taken out before it could be charged. The owner's right, and our loss, once it is clear nothing is coming back.
+      if (!o || !o.spendable) { await d.query("update ai_calls set status = 'written_off' where id = any($1)", [calls.filter((x) => x.old || everything).map((x) => x.id)]); await rest(a.id); continue; }
+      const most = [o.spendable, a.per_payment, a.models_daily].reduce((x: bigint, y: bigint) => (x < y ? x : y)), taken: string[] = []; let amount = 0n;
+      for (const x of calls) { if (amount + x.price > most) break; amount += x.price; taken.push(x.id); }
+      if (!amount) { await rest(a.id); continue; }
+      const nonce = randomNonce(), vault = await vaultOf(a.account);
+      if (await tryVault(vault, 'chargeModels', [a.chain_id_num, o.token, amount, BigInt(nonce)])) { await rest(a.id); continue; }
+      const id = newId('pay'), c = await getContracts();
+      await d.tx(async (q) => {
+        await q(`insert into payments (id, rail, account, agent_id, signer, payee, category, amount, fee, max_fee, nonce, ref, status, stock) values ($1,'models',$2,$3,$4,$5,'models',$6,0,0,$7,$8,'authorized',$9)`, [id, a.account, a.id, a.signer, lower(c.revenue), amount, nonce, zeroHash, lower(o.token)]);
+        await q('update ai_calls set charge_id = $1 where id = any($2)', [id, taken]);
+      });
+      ids.push(id); items.push({ vault, agentId: a.chain_id_num, stock: o.token, amount, nonce: BigInt(nonce) });
+    }
+    // Any left over from a run that stopped halfway go along too.
+    for (const p of await d.query("select p.*, a.chain_id_num from payments p join agents a on a.id = p.agent_id where p.rail = 'models' and p.stock is not null and p.status = 'authorized' and p.id <> all($1) limit $2", [ids, VAULT_BATCH - items.length])) { ids.push(p.id); items.push({ vault: await vaultOf(p.account), agentId: p.chain_id_num, stock: getAddress(p.stock), amount: p.amount, nonce: BigInt(p.nonce) }); }
+    if (!items.length) return 0;
+    await send('payments', RovixSharesAbi, 'chargeModels', [items], 200_000n + 1_150_000n * BigInt(items.length), { payments: ids }, async (q) => { await q("update payments set status = 'submitted' where id = any($1) and status = 'authorized'", [ids]); }, hub());
+    await finishSent(); return items.length;
+  })) ?? 0;
+}
+
+/** Fees taken in a stock are sold for USDC and join the rest, once there is a dollar of one. */
+export async function sellStockFees(): Promise<number> {
+  if (!sharesOpen()) return 0;
+  return (await withLease('settle', 60, async () => {
+    await finishSent(); if (await stillSending('stock_fees') || (await gasIsShort())) return 0; let n = 0;
+    for (const s of await vaultHoldings(hub())) {
+      if (s.value === null || s.value < 1_000_000n) continue;
+      if (!(await pub().call({ account: operator().address, to: hub(), data: encodeFunctionData({ abi: RovixSharesAbi, functionName: 'sellFees', args: [s.token] }) }).then(() => true, () => false))) continue;
+      await send('stock_fees', RovixSharesAbi, 'sellFees', [s.token], 900_000n, { stock: s.symbol }, async () => {}, hub()); await finishSent(); n++;
+    }
+    return n;
   })) ?? 0;
 }
 

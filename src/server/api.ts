@@ -2,7 +2,7 @@ import { formatUnits, getAddress, isAddress, isHash, parseAbi, parseEventLogs, t
 import { z } from 'zod';
 import { RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi, RovixSettlementAbi } from '@contracts/abi';
 import { CATEGORIES } from '@/lib/policy';
-import { STOCKS } from '@/lib/network';
+import { SHARE_STOCKS } from '@/lib/network';
 import { SESSION_COOKIE, accountFor, audit, createApiKey, endSession, finishSignIn, keyDeveloper, linkedAgent, rateLimit, sessionDeveloper, signedAgent, startSignIn } from './auth';
 import { NotDeployed, getContracts, lower, operator, protocolAddress, pub, receiptSigner, ownConnection } from './chain';
 import { NotReady, WrongDatabase, db, newId, type Row } from './db';
@@ -15,6 +15,8 @@ import { holdingOf, standardFeeBps } from './fees';
 import { L, balance, post } from './ledger';
 import { callView, createAgentKey, modelKeyWorks, modelsReady, settleUsed } from './models';
 import { ownerMayUseStocks, requireOffered, stocksOffered, stocksOverview } from './stocks';
+import { listedShares, shareOffer, sharesOpen, sharesOverview } from './shares';
+import { candidates, coinsOf, extras, pairsView } from './quadra';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
 import { link, publicAgent, registration, statement } from './identity';
@@ -69,7 +71,7 @@ const health = async () => {
   if (protocol) {
     try {
       const c = await getContracts();
-      const earn = env().earn?.address, trade = env().trade?.address; out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue, stocks: c.stocks, earn: earn && ((await pub().getCode({ address: earn })) ?? '0x').length > 2 ? earn : null, trade: trade && ((await pub().getCode({ address: trade })) ?? '0x').length > 2 ? trade : null };
+      const earn = env().earn?.address, trade = env().trade?.address; out.contracts = { usdc: c.usdc, settlement: c.settlement, reserve: c.reserve, revenue: c.revenue, stocks: c.stocks, shares: env().shares?.address ?? null, earn: earn && ((await pub().getCode({ address: earn })) ?? '0x').length > 2 ? earn : null, trade: trade && ((await pub().getCode({ address: trade })) ?? '0x').length > 2 ? trade : null };
       if (env().operatorKey) {
         const [gas, allowed, paused] = await Promise.all([pub().getBalance({ address: operator().address }), pub().readContract({ address: c.settlement, abi: RovixSettlementAbi, functionName: 'isOperator', args: [operator().address] }), pub().readContract({ address: protocolAddress(), abi: RovixProtocolAbi, functionName: 'paused' })]);
         out.operator = { address: operator().address, allowed, low: gas < 200_000_000_000_000n };
@@ -255,11 +257,12 @@ on('GET', '/payments/export', 'read', async (c) => {
   return new Response(['id,date,agent,payee,service,category,paid from,status,amount usdc,fee usdc,refunded usdc,transaction,receipt', ...lines].join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="rovix-payments.csv"', 'cache-control': 'no-store' } });
 });
 
-const target = { rail: z.enum(['account', 'credits', 'stock']).default('account'), stock: z.string().max(42).optional(), requestId: z.string().max(40).optional(), payee: address.optional(), amount: amount.optional(), ref: bytes32.optional() };
-on('POST', '/quotes', 'agent', async (c) => { const b = read(c, z.object(target)); if (b.rail === 'stock') await ownerMayUseStocks(c.agent!.account); return quote(c.agent!, b); });
+const usesStock = (rail: string) => rail === 'stock' || rail === 'shares';
+const target = { rail: z.enum(['account', 'credits', 'stock', 'shares']).default('account'), stock: z.string().max(42).optional(), stocks: z.array(z.string().max(42)).max(20).optional(), inStock: z.boolean().optional(), requestId: z.string().max(40).optional(), payee: address.optional(), amount: amount.optional(), ref: bytes32.optional() };
+on('POST', '/quotes', 'agent', async (c) => { const b = read(c, z.object(target)); if (usesStock(b.rail)) await ownerMayUseStocks(c.agent!.account); return quote(c.agent!, b); });
 on('POST', '/payments', 'agent', async (c) => {
   const b = read(c, z.object({ ...target, maxFee: z.string().regex(/^\d{1,18}$/).optional(), maxIn: z.string().regex(/^\d{1,40}$/).optional(), nonce: z.string().regex(/^\d{1,78}$/).optional(), deadline: z.number().int().optional(), voucher: z.object({ amount, fee: z.string().regex(/^\d{1,18}$/) }).optional(), signature: hex, idempotencyKey: z.string().min(1).max(100).optional(), wait: z.boolean().default(true) }));
-  if (b.rail === 'stock') await ownerMayUseStocks(c.agent!.account);
+  if (usesStock(b.rail)) await ownerMayUseStocks(c.agent!.account);
   const { payment, repeated } = await authorize(c.agent!.id, b as any);
   if (b.wait && ['authorized', 'submitted'].includes(payment.status)) await waitForPayment(payment.id, 20_000);
   return { payment: await onePayment(payment.id), repeated };
@@ -298,7 +301,14 @@ on('GET', '/ai/calls', 'read', async (c) => {
     where x.account = $1 and x.status in ('done','written_off') and ($2::text is null or x.agent_id = $2) and ($3::timestamptz is null or x.created_at < $3) order by x.created_at desc, x.id limit $4`, [a.address, s.get('agent') || null, before && !Number.isNaN(Date.parse(before)) ? before : null, Math.min(Number(s.get('limit')) || 50, 100)]);
   return { calls: rows.map(callView) };
 });
-on('GET', '/stocks', 'read', async (c) => { requireOffered(c.req.headers.get('x-vercel-ip-country')); return stocksOverview((await accountOf(c.dev!)).address); });
+on('GET', '/stocks', 'read', async (c) => { requireOffered(c.req.headers.get('x-vercel-ip-country')); const a = await accountOf(c.dev!); if (!sharesOpen()) return stocksOverview(a.address); return sharesOverview(a.address); });
+/** Every stock pair on Quadra, and which of them can pay a bill here. */
+on('GET', '/stocks/pairs', 'public', () => pairsView());
+on('GET', '/quadra/coins', 'read', async (c) => {
+  requireOffered(c.req.headers.get('x-vercel-ip-country')); await rateLimit(`quadra:${c.dev!.id}`, 20, 60);
+  const a = await accountOf(c.dev!), add = c.url.searchParams.get('add') ?? undefined; if (add && !isAddress(add, { strict: false })) throw new ApiError(400, 'invalid_address', 'That is not an address.');
+  const s = await sharesOverview(a.address), coins = await coinsOf(a.owner, a.address, add); return { vault: s.vault, opened: s.opened, coins, other: await extras(s.vault, coins) };
+});
 
 on('GET', '/earn', 'read', async (c) => { const a = await accountOf(c.dev!); return earnView(a.address, a.owner); });
 
@@ -329,7 +339,7 @@ on('GET', '/record', 'public', async () => {
   if (record && Date.now() - record.at < 15_000) return record.value;
   const d = await db(), c = await getContracts();
   const [[p], [a], [r], seals, latest, days] = await Promise.all([
-    d.query("select count(*)::int as n, coalesce(sum(amount), 0)::text as volume, count(*) filter (where rail = 'stock')::int as stock, count(distinct agent_id)::int as agents from payments where status in ('settled','accepted') and rail <> 'models'"),
+    d.query("select count(*)::int as n, coalesce(sum(amount), 0)::text as volume, count(*) filter (where rail in ('stock','shares'))::int as stock, count(distinct agent_id)::int as agents from payments where status in ('settled','accepted') and rail <> 'models'"),
     d.query("select count(*)::int as n, coalesce(sum(price), 0)::text as spent, count(distinct model)::int as models, count(distinct agent_id)::int as agents from ai_calls where status = 'done'"),
     d.query("select count(*)::int as n, count(*) filter (where batch is not null)::int as sealed, count(distinct data->>'agentId' || (data->>'account'))::int as agents from receipts"),
     d.query("select hash, created_at, payload from settlement_txs where kind = 'receipts' and status = 'mined' order by created_at desc limit 24"),
@@ -339,7 +349,7 @@ on('GET', '/record', 'public', async () => {
   const value = {
     network: env().network.name, settlement: c.settlement, payments: { count: p.n, volume: BigInt(p.volume), fromStocks: p.stock }, ai: { calls: a.n, spent: BigInt(a.spent), models: a.models }, agents: r.agents, receipts: { count: r.n, sealed: r.sealed },
     seals: seals.map((s) => ({ batch: s.payload.batch, count: s.payload.count, root: s.payload.root ?? null, txHash: s.hash, at: s.created_at })),
-    latest: latest.map((x) => ({ kind: x.kind, total: BigInt(x.amount) + BigInt(x.fee), model: x.model, stock: x.stock ? STOCKS.find((s) => s.token.toLowerCase() === x.stock)?.symbol ?? 'Stock' : null, sealed: x.batch !== null, at: x.created_at })), days, at: new Date(),
+    latest: latest.map((x) => ({ kind: x.kind, total: BigInt(x.amount) + BigInt(x.fee), model: x.model, stock: x.stock ? SHARE_STOCKS.find((s) => s.token.toLowerCase() === x.stock)?.symbol ?? 'Stock' : null, sealed: x.batch !== null, at: x.created_at })), days, at: new Date(),
   };
   record = { at: Date.now(), value };
   return value;
@@ -357,7 +367,9 @@ on('GET', '/agent', 'agent', async (c) => {
   const left = (limit: bigint, spent: bigint) => (limit > spent ? limit - spent : 0n);
   const { usdc } = await getContracts();
   const own = await pub().readContract({ address: usdc, abi: parseAbi(['function balanceOf(address) view returns (uint256)']), functionName: 'balanceOf', args: [getAddress(c.agent!.signer)] }).catch(() => 0n);
-  return { agent: { ...a, ownBalance: own, minimumPayment: env().minPayment, account: getAddress(c.agent!.account), leftToday: left(a.limits.daily, a.spentToday), leftThisMonth: left(a.limits.monthly, a.spentThisMonth) } };
+  // What a stock could pay for it, in dollars. Selling one has a higher minimum than paying with it directly.
+  const stock = sharesOpen() ? await shareOffer((await db()).query, c.agent!, 1n, 0n).then((o) => ({ symbol: o.symbol, worth: o.spendable }), () => null) : null;
+  return { agent: { ...a, stock, minimumSale: 500_000n, ownBalance: own, minimumPayment: env().minPayment, account: getAddress(c.agent!.account), leftToday: left(a.limits.daily, a.spentToday), leftThisMonth: left(a.limits.monthly, a.spentThisMonth) } };
 });
 on('GET', '/agent/payments', 'agent', async (c) => ({ payments: (await (await db()).query(`${PAYMENT_SELECT} where p.agent_id = $1 order by p.created_at desc limit 100`, [c.agent!.id])).map(paymentView) }));
 on('GET', '/agent/payments/:id', 'agent', async (c) => {
@@ -390,7 +402,7 @@ on('POST', '/receipts/:id/consume', 'provider', async (c) => {
 // ------------------------------------------------------------------ providers
 
 const providerView = (p: Row) => ({ id: p.id, name: p.name, website: p.website, payout: getAddress(p.payout), createdAt: p.created_at });
-const serviceView = (s: Row) => ({ id: s.id, name: s.name, description: s.description, category: s.category, url: s.url, pricing: s.pricing, unitPrice: s.unit_price, unit: s.unit, acceptsCredits: s.accepts_credits, listed: s.listed, active: s.active, createdAt: s.created_at });
+const serviceView = (s: Row) => ({ id: s.id, name: s.name, description: s.description, category: s.category, url: s.url, pricing: s.pricing, unitPrice: s.unit_price, unit: s.unit, acceptsCredits: s.accepts_credits, stocks: s.stocks ?? [], listed: s.listed, active: s.active, createdAt: s.created_at });
 async function providerOf(dev: Row): Promise<Row> {
   const [p] = await (await db()).query('select * from providers where developer_id = $1', [dev.id]);
   if (!p) throw new ApiError(409, 'not_a_provider', 'Set up a provider profile first.');
@@ -420,17 +432,22 @@ on('PUT', '/provider', 'session', async (c) => {
   await audit(d.query, c.dev!.id, c.dev!.wallet, 'provider_saved', b);
   return { provider: providerView(await providerOf(c.dev!)) };
 });
-const serviceBody = z.object({ name: text(60).min(1, 'Enter a name.'), description: text(280).default(''), category: z.enum(CATEGORIES), url: z.union([url, z.literal('')]).optional(), pricing: z.enum(['fixed', 'metered']), unitPrice: amount, unit: text(24).min(1).default('request'), acceptsCredits: z.boolean().default(true), listed: z.boolean().default(true), active: z.boolean().default(true) });
+const serviceBody = z.object({ name: text(60).min(1, 'Enter a name.'), description: text(280).default(''), category: z.enum(CATEGORIES), url: z.union([url, z.literal('')]).optional(), pricing: z.enum(['fixed', 'metered']), unitPrice: amount, unit: text(24).min(1).default('request'), acceptsCredits: z.boolean().default(true), stocks: z.array(z.string().regex(/^(\*|[A-Za-z0-9.]{1,12})$/, 'Name stocks by their ticker, such as NVDAc.')).max(40).default([]), listed: z.boolean().default(true), active: z.boolean().default(true) });
+/** A stock is a security. A seller has to be somewhere it is offered, and can only ask for ones that are listed. */
+async function takesStocks(c: Ctx, stocks: string[]) {
+  if (!stocks.length) return; requireOffered(c.req.headers.get('x-vercel-ip-country')); if (!c.dev!.stocks) throw new ApiError(451, 'stocks_not_offered', 'Tokenized stocks are not offered where you are.');
+  const known = (await listedShares()).map((s) => s.symbol.toLowerCase()), odd = stocks.find((s) => s !== '*' && !known.includes(s.toLowerCase())); if (odd) throw new ApiError(400, 'unknown_stock', `Rovix does not list "${odd}".`);
+}
 on('POST', '/provider/services', 'provider', async (c) => {
-  const p = await providerOf(c.dev!), b = read(c, serviceBody), d = await db();
-  const [s] = await d.query('insert into services (id, provider_id, name, description, category, url, pricing, unit_price, unit, accepts_credits, listed, active) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *',
-    [newId('svc'), p.id, b.name, b.description, b.category, b.url || null, b.pricing, b.unitPrice, b.unit, b.acceptsCredits, b.listed, b.active]);
+  const p = await providerOf(c.dev!), b = read(c, serviceBody), d = await db(); await takesStocks(c, b.stocks);
+  const [s] = await d.query('insert into services (id, provider_id, name, description, category, url, pricing, unit_price, unit, accepts_credits, listed, active, stocks) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning *',
+    [newId('svc'), p.id, b.name, b.description, b.category, b.url || null, b.pricing, b.unitPrice, b.unit, b.acceptsCredits, b.listed, b.active, b.stocks.length ? b.stocks : null]);
   return { service: serviceView(s) };
 });
 on('PUT', '/provider/services/:id', 'provider', async (c) => {
-  const p = await providerOf(c.dev!), b = read(c, serviceBody);
-  const [s] = await (await db()).query('update services set name=$3, description=$4, category=$5, url=$6, pricing=$7, unit_price=$8, unit=$9, accepts_credits=$10, listed=$11, active=$12 where id=$1 and provider_id=$2 returning *',
-    [c.params[0], p.id, b.name, b.description, b.category, b.url || null, b.pricing, b.unitPrice, b.unit, b.acceptsCredits, b.listed, b.active]);
+  const p = await providerOf(c.dev!), b = read(c, serviceBody); await takesStocks(c, b.stocks);
+  const [s] = await (await db()).query('update services set name=$3, description=$4, category=$5, url=$6, pricing=$7, unit_price=$8, unit=$9, accepts_credits=$10, listed=$11, active=$12, stocks=$13 where id=$1 and provider_id=$2 returning *',
+    [c.params[0], p.id, b.name, b.description, b.category, b.url || null, b.pricing, b.unitPrice, b.unit, b.acceptsCredits, b.listed, b.active, b.stocks.length ? b.stocks : null]);
   if (!s) throw notFound('That service');
   return { service: serviceView(s) };
 });
@@ -458,10 +475,12 @@ on('POST', '/payment-requests', 'provider', async (c) => {
   const [r] = await d.query('insert into payment_requests (id, service_id, quantity, amount, memo, expires_at) values ($1,$2,$3,$4,$5, now() + make_interval(secs => $6)) returning *', [newId('req'), s.id, String(b.quantity), total, b.memo ?? null, b.expiresIn]);
   return { request: await requestView(r.id) };
 });
+/** What a seller takes, by name. A star stands for every listed one. */
+const tickers = async (s: string[] | null): Promise<string[]> => (!s?.length || !sharesOpen() ? [] : (await listedShares()).map((x) => x.symbol).filter((x) => s.includes('*') || s.some((y) => y.toLowerCase() === x.toLowerCase())));
 async function requestView(id: string) {
-  const [r] = await (await db()).query('select r.*, s.name as service, s.unit, s.accepts_credits, p.name as provider, p.payout, r.expires_at < now() as expired from payment_requests r join services s on s.id = r.service_id join providers p on p.id = s.provider_id where r.id = $1', [id]);
+  const [r] = await (await db()).query('select r.*, s.name as service, s.unit, s.accepts_credits, s.stocks, p.name as provider, p.payout, r.expires_at < now() as expired from payment_requests r join services s on s.id = r.service_id join providers p on p.id = s.provider_id where r.id = $1', [id]);
   if (!r) throw notFound('That payment request');
-  return { id: r.id, serviceId: r.service_id, service: r.service, provider: r.provider, payee: getAddress(r.payout), quantity: Number(r.quantity), unit: r.unit, amount: r.amount, memo: r.memo, status: r.status === 'open' && r.expired ? 'expired' : r.status, acceptsCredits: r.accepts_credits, paymentId: r.payment_id, expiresAt: r.expires_at, createdAt: r.created_at, network: `eip155:${env().network.id}`, asset: (await getContracts()).usdc };
+  return { id: r.id, serviceId: r.service_id, service: r.service, provider: r.provider, payee: getAddress(r.payout), quantity: Number(r.quantity), unit: r.unit, amount: r.amount, memo: r.memo, status: r.status === 'open' && r.expired ? 'expired' : r.status, acceptsCredits: r.accepts_credits, stocks: await tickers(r.stocks), paymentId: r.payment_id, expiresAt: r.expires_at, createdAt: r.created_at, network: `eip155:${env().network.id}`, asset: (await getContracts()).usdc };
 }
 on('GET', '/payment-requests/:id', 'public', async (c) => ({ request: await requestView(c.params[0]) }));
 
@@ -521,7 +540,7 @@ on('GET', '/admin', 'session', (c) => adminView(c.dev!));
 on('DELETE', '/admin/problems/:code', 'session', async (c) => { if (!(await isAdmin(c.dev!.wallet))) throw new ApiError(403, 'not_admin', 'This page is for the wallet that runs Rovix.'); const q = (await db()).query; for (const { code } of await q('select code from problems')) if (code.split(':')[0] === c.params[0]) await settle(q, code); return { ok: true }; });
 on('GET', '/audit', 'session', async (c) => ({ events: await (await db()).query('select action, detail, created_at as "createdAt" from audit_log where developer_id = $1 order by id desc limit 50', [c.dev!.id]) }));
 on('POST', '/sessions/end-all', 'session', async (c) => { await (await db()).query('delete from sessions where developer_id = $1', [c.dev!.id]); c.cookies.push(`${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`); return { ok: true }; });
-on('GET', '/assets', 'public', async () => ({ assets: STOCKS.map(({ symbol, name, token, pool, feed }) => ({ symbol, name, address: token, pool, feed })), active: env().network.id === 8453 && !!env().protocol }));
+on('GET', '/assets', 'public', async () => ({ assets: SHARE_STOCKS.map(({ symbol, name, token, pool, feed }) => ({ symbol, name, address: token, pool, feed })), active: env().network.id === 8453 && !!env().protocol }));
 
 // ------------------------------------------------------------------ dispatch
 
