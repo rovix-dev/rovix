@@ -6,15 +6,15 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { createPublicClient, http, type Address } from 'viem';
 import { base } from 'viem/chains';
-import { RovixDeskAbi, RovixProtocolAbi as P, RovixTradeAbi as T } from '../contracts/abi';
-import { EARN, RELEASE, TRADE } from '../src/lib/network';
+import { RovixDeskAbi, RovixProtocolAbi as P, RovixSharesAbi, RovixTradeAbi as T } from '../contracts/abi';
+import { EARN, RELEASE, SHARES, TRADE } from '../src/lib/network';
 
 const root = join(import.meta.dirname, '..'), read = (p: string) => readFileSync(p.startsWith('contracts/') ? join(root, p) : join(root, 'node_modules', p), 'utf8'), pub = createPublicClient({ chain: base, transport: http('https://mainnet.base.org', { retryCount: 5, retryDelay: 800 }) });
 const version = 'v' + createRequire(import.meta.url)('solc/package.json').version, full = (createRequire(import.meta.url)('solc').version() as string).replace('.Emscripten.clang', '');
 const settings = { evmVersion: 'cancun', optimizer: { enabled: true, runs: 2000 }, metadata: { bytecodeHash: 'none' }, outputSelection: { '*': { '*': ['abi', 'evm.bytecode', 'evm.deployedBytecode'] } } };
 function input(file: string) { const sources: Record<string, { content: string }> = {}, take = (p: string) => { if (sources[p]) return; const content = read(p); sources[p] = { content }; for (const m of content.matchAll(/from "([^"]+)"/g)) take(m[1].startsWith('.') ? join(p, '..', m[1]) : m[1]); }; take(file); return { language: 'Solidity', sources, settings }; }
 const get = (address: Address, abi: any, functionName: string) => pub.readContract({ address, abi, functionName }) as Promise<Address>, p = RELEASE.current, t = TRADE.address;
-const all: [string, Address][] = [['RovixProtocol', p], ['RovixAccount', await get(p, P, 'accountImplementation')], ['RovixSettlement', await get(p, P, 'settlement')], ['RovixReserve', await get(p, P, 'reserve')], ['RovixRevenue', await get(p, P, 'revenue')], ['RovixStocks', await get(p, P, 'stocks')], ['RovixEarn', EARN.address], ['RovixTrade', t], ['RovixDesk', await get(t, T, 'deskImplementation')], ['RovixMarkets', await get(t, T, 'markets')]]; void RovixDeskAbi; void version;
+const all: [string, Address][] = [['RovixProtocol', p], ['RovixAccount', await get(p, P, 'accountImplementation')], ['RovixSettlement', await get(p, P, 'settlement')], ['RovixReserve', await get(p, P, 'reserve')], ['RovixRevenue', await get(p, P, 'revenue')], ['RovixStocks', await get(p, P, 'stocks')], ['RovixEarn', EARN.address], ['RovixTrade', t], ['RovixDesk', await get(t, T, 'deskImplementation')], ['RovixMarkets', await get(t, T, 'markets')], ['RovixShares', SHARES.address as Address], ['RovixVault', await get(SHARES.address as Address, RovixSharesAbi, 'vaultImplementation')]]; void RovixDeskAbi; void version;
 const S = 'https://sourcify.dev/server/v2'; let bad = 0;
 for (const [name, address] of all) {
   const have = async () => ((await (await fetch(`${S}/contract/8453/${address}`)).json().catch(() => null)) as any)?.runtimeMatch ?? null; let match = await have();

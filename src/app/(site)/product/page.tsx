@@ -3,11 +3,11 @@ import Link from 'next/link';
 import { EARN_ON, MODELS_ON } from '@/content/live';
 import { TRADE } from '@/lib/network';
 
-export const metadata: Metadata = { title: 'Product', description: 'One balance for AI agents on Base: AI models, payments, stocks and a public record.' };
+export const metadata: Metadata = { title: 'Product', description: 'Let AI agents on Base pay from stocks you hold, inside limits you set.' };
 const FACTS: [string, string, string, string][] = [
-  ['One balance', MODELS_ON ? 'One key for over 100 open AI models, and one pot of USDC for everything else your agent buys.' : 'One pot of USDC for everything your agent buys. One key for over 100 open AI models comes next.', '/docs/models', 'About models'],
+  ['Stocks that cover the bill', 'Fund an agent with stocks you hold. It pays in USDC by selling just enough, or hands over the stock where the seller takes it.', '/docs/stocks', 'About paying with stock'],
+  ['One key for AI', MODELS_ON ? 'Over 100 open models, paid from the same balance as everything else your agent buys.' : 'Over 100 open models, paid from the same balance. Opening soon.', '/docs/models', 'About models'],
   ['Limits only you can change', 'Set how much each agent can spend, and who it can pay. The contract on Base enforces it.', '/docs/spending-controls', 'About limits'],
-  ['Holdings that pay their way', 'An agent can settle a bill from a stock you hold. Just enough is sold, in the same transaction.', '/docs/stocks', 'About stocks'],
   ['A record on Base', 'Every AI call and payment gets a signed receipt, sealed on Base every hour.', '/analytics', 'See the record'],
   ['A name of its own', 'Make an agent public and it gets an ERC-8004 identity, with a statement for each day it is used.', '/docs/record', 'About public agents'],
   TRADE.open ? ['Trading it cannot overdo', 'Let an agent trade ETH, Bitcoin and stocks inside limits a contract enforces. Practice first with pretend money.', '/docs/trade', 'About Trade'] : ['Practice before real money', 'Let an agent trade on live prices with pretend money, inside hard limits. Share how it does.', '/docs/trade', 'About Trade'],

@@ -2,7 +2,7 @@
 
 # Rovix
 
-The account layer for AI agents on Base: the money they spend, and the record they earn. You fund one balance and set the limits. Agents use it for AI models, services and each other, can settle a bill from a tokenized stock you hold, and leave a receipt for everything, sealed on Base every hour.
+Pay with stock on Base. Fund an AI agent with tokenized stocks you hold, such as NVDAc or AAPLc, and set its limits. It pays for APIs, AI models and MCP tools: in USDC by selling just enough, or in the stock itself where the seller takes it. USDC works too, and everything leaves a receipt, sealed on Base every hour.
 
 ## Token
 
@@ -38,7 +38,7 @@ Set `ROVIX_MODELS_KEY` to a [Featherless](https://featherless.ai) key on pay-as-
 
 | Folder | Contents |
 |---|---|
-| `contracts/src` | Accounts, credit reserve, settlement, revenue, stock settlement, buyback |
+| `contracts/src` | Accounts, stock vaults, credit reserve, settlement, revenue, buyback |
 | `src/server` | Ledger, payment engine, chain sync, reconciliation, API |
 | `src/console` | The owner's console |
 | `src/app`, `src/components`, `src/content` | Website and documentation |

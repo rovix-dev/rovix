@@ -25,12 +25,13 @@ export async function sendTx(p: Provider, account: Address, { patient, ...tx }: 
   // Just after money arrives, a node can still be a block or two behind.
   for (let i = 0; ; i++) {
     try { await chainReader().simulateContract({ account, ...tx } as any); break; }
-    catch (e) { if (!patient || i === 6 || !/NotEnoughUnallocated|allowance/i.test(String((e as Error)?.message))) throw e; await new Promise((r) => setTimeout(r, 900)); }
+    catch (e) { if (!patient || i === 6 || !/NotEnoughUnallocated|allowance|returned no data|NotAVault/i.test(String((e as Error)?.message))) throw e; await new Promise((r) => setTimeout(r, 900)); }
   }
   return signerFor(p, account).writeContract(tx as any);
 }
 
 const WORDS: Record<string, string> = {
+  FailedDeployment: 'Your vault is already open. Reload the page and try again.', TransferFailed: 'That address would not take it.', NotAllowed: 'This cannot be done from a vault.', BadListing: 'This stock and its pool do not match, or it is already listed.',
   NotOwner: 'Only the wallet that owns this account can do that. Switch wallets and try again.', NotEnoughUnallocated: 'There is not enough free money in the account. Add USDC, or lower another agent\u2019s share.', NotEnoughCredits: 'There are not enough free credits for that.',
   SignerInUse: 'That key was already used by an agent in this account. Use a new one.', AgentIsDisabled: 'This agent is closed for good.', ReleaseNotReady: 'These credits are still in their 24-hour notice period.', NothingToRelease: 'There are no credits waiting to come back.', OverAllocation: 'That is more than the agent has.', ZeroAddress: 'Enter a real address.', ZeroAmount: 'Enter an amount above zero.', OverDeskLimit: 'That is more than one desk may hold right now.', TooLittle: 'Start with at least $1.', TradingPaused: 'Trading is paused right now. Your money can still be taken out.', PriceTooFar: 'The pool\u2019s price is too far from the market\u2019s right now. Try again shortly.', StalePrice: 'There is no recent price for this, so it cannot be sold right now. You can take it out unsold.', BadLimits: 'Those limits do not fit together.', NotEnough: 'The desk does not have that much.', MoreThanYouHave: 'That is more than you have there.', NonceAlreadyUsed: 'That payment already settled.', NotReady: 'That key cannot start yet. It has to wait two days from when it was announced.', NotAdmin: 'Only the wallet that runs Rovix can do that.', OwnableUnauthorizedAccount: 'Only the wallet that runs Rovix can do that.', NotEnoughUnsplit: 'There is not that much to take out.',
 };
@@ -40,7 +41,7 @@ export function explain(e: unknown): string {
     const r = e.walk((x) => x instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null;
     if (r?.data?.errorName) return WORDS[r.data.errorName] ?? `The contract refused this (${r.data.errorName}).`;
     if (/insufficient funds/i.test(e.message)) return `Your wallet needs a little ETH on ${NETWORK.name} to pay for gas.`;
-    if (/exceeds balance/i.test(e.message)) return 'Your wallet does not have that much USDC.';
+    if (/exceeds balance/i.test(e.message)) return 'Your wallet does not have that much.';
     return `The network did not accept this: ${e.shortMessage}`;
   }
   const x = e as any;

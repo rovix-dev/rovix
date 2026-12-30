@@ -20,8 +20,8 @@ import {IRovixShares, SharePayment, SharesPaid} from "./SharesInterfaces.sol";
 ///         announces what was paid. Stands beside the main contracts and changes none of them.
 ///
 ///         What the admin can do: take a stock off the list at once, and put one on after two
-///         days in the open. What it cannot do: move, freeze or withdraw what a vault holds,
-///         change a listed stock's price feed or pool, or touch a limit.
+///         days in the open. A new price feed or pool for a stock means both. What it cannot
+///         do: move, freeze or withdraw what a vault holds, or touch a limit.
 contract RovixShares is IRovixShares, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 
