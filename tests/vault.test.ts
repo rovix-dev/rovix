@@ -104,6 +104,8 @@ describe('standard x402 services, from the agent’s own wallet', () => {
   });
   it('finds a payment nobody told it about, and a name that came without a transaction', async () => {
     await paying(false).fetch('http://x402.test/quiet', {}, { allowExact: true }); expect((await list()).filter((p) => p.rail === 'own')).toHaveLength(4); expect((await runJobs()).purchases).toBe(1); expect((await list()).find((p) => p.url === 'http://x402.test/quiet')).toMatchObject({ rail: 'own', payeeName: 'x402.test' });
+    // Found late, its receipt still says when it was paid.
+    const quiet = (await list()).find((p) => p.url === 'http://x402.test/quiet'); await (await db()).query("update purchases set created_at = created_at - interval '33 minutes' where id = $1", [quiet.id]); const r = (await call('GET', `/receipts/${quiet.receiptId}`)).body; expect(Date.parse(r.paidAt)).toBe(Date.parse(quiet.createdAt) - 33 * 60_000); expect(r.receipt.issuedAt * 1000 - Date.parse(r.paidAt)).toBeGreaterThan(30 * 60_000);
     // A name for something that never happened stays out of the list.
     const said = await (agent as any).call('POST', '/agent/purchases', { payee: user(14).address, amount: '777', url: 'http://made.up/x' }); expect(said.purchase).toBe(null); await runJobs(); expect((await list()).some((p) => p.payeeName === 'made.up')).toBe(false);
   });

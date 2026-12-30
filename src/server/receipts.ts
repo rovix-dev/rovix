@@ -51,7 +51,8 @@ export async function receiptWithProof(q: Query, id: string) {
     const tree = merkleTree(rows.map((x) => receiptLeaf(x.hash)));
     anchor = { batch: r.batch, root: tree.root, proof: tree.proof(r.position) };
   }
-  const [call] = r.data.rail === 'models' ? await q('select model, input_tokens, output_tokens from ai_calls where id = $1', [r.payment_id]) : [];
-  const [buy] = r.data.rail === 'x402' ? await q('select url from purchases where id = $1', [r.payment_id]) : [], [top] = ['account', 'stock'].includes(r.data.rail) ? await q('select 1 from payments where id = $1 and payee = signer', [r.payment_id]) : [];
-  return { topUp: !!top, seller: (buy?.url as string | null) ?? null, receipt: r.data as Receipt, anchor, consumedAt: r.consumed_at as Date | null, call: call ? { model: call.model as string, inputTokens: call.input_tokens as number, outputTokens: call.output_tokens as number } : null };
+  const [call] = r.data.rail === 'models' ? await q('select model, input_tokens, output_tokens, created_at as at from ai_calls where id = $1', [r.payment_id]) : [];
+  const [buy] = r.data.rail === 'x402' ? await q('select url, created_at as at from purchases where id = $1', [r.payment_id]) : [], [pay] = await q('select payee = signer as top_up, coalesce(settled_at, created_at) as at from payments where id = $1', [r.payment_id]);
+  // The receipt can be made later than the payment, so the time of the payment is given on its own.
+  return { topUp: !!pay?.top_up && r.data.rail !== 'credits', paidAt: ((call ?? buy ?? pay)?.at ?? r.created_at) as Date, seller: (buy?.url as string | null) ?? null, receipt: r.data as Receipt, anchor, consumedAt: r.consumed_at as Date | null, call: call ? { model: call.model as string, inputTokens: call.input_tokens as number, outputTokens: call.output_tokens as number } : null };
 }

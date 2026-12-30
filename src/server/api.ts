@@ -345,13 +345,13 @@ on('GET', '/record', 'public', async () => {
     d.query("select count(*)::int as n, coalesce(sum(price), 0)::text as spent, count(distinct model)::int as models, count(distinct agent_id)::int as agents from ai_calls where status = 'done'"),
     d.query("select count(*)::int as n, count(*) filter (where batch is not null)::int as sealed, count(distinct data->>'agentId' || (data->>'account'))::int as agents from receipts"),
     d.query("select hash, created_at, payload from settlement_txs where kind = 'receipts' and status = 'mined' order by created_at desc limit 24"),
-    d.query("select x.data->>'rail' as kind, x.data->>'amount' as amount, x.data->>'fee' as fee, x.batch, x.created_at, c.model, p.stock, coalesce(p.payee = p.signer, false) as top_up from receipts x left join ai_calls c on c.id = x.payment_id left join payments p on p.id = x.payment_id order by x.created_at desc limit 12"),
+    d.query("select x.data->>'rail' as kind, x.data->>'amount' as amount, x.data->>'fee' as fee, x.batch, coalesce(u.created_at, x.created_at) as at, c.model, p.stock, coalesce(p.payee = p.signer, false) as top_up from receipts x left join ai_calls c on c.id = x.payment_id left join payments p on p.id = x.payment_id left join purchases u on u.id = x.payment_id order by at desc limit 12"),
     d.query("select to_char(date_trunc('day', created_at), 'YYYY-MM-DD') as day, count(*)::int as n from receipts where created_at > now() - interval '30 days' group by 1 order by 1"),
   ]);
   const value = {
     network: env().network.name, settlement: c.settlement, payments: { count: p.n, volume: BigInt(p.volume), fromStocks: p.stock }, ai: { calls: a.n, spent: BigInt(a.spent), models: a.models }, agents: r.agents, receipts: { count: r.n, sealed: r.sealed },
     seals: seals.map((s) => ({ batch: s.payload.batch, count: s.payload.count, root: s.payload.root ?? null, txHash: s.hash, at: s.created_at })),
-    latest: latest.map((x) => ({ kind: x.kind, total: BigInt(x.amount) + BigInt(x.fee), model: x.model, topUp: x.top_up, stock: x.stock ? NAMES.get(x.stock) ?? 'Stock' : null, sealed: x.batch !== null, at: x.created_at })), days, at: new Date(),
+    latest: latest.map((x) => ({ kind: x.kind, total: BigInt(x.amount) + BigInt(x.fee), model: x.model, topUp: x.top_up, stock: x.stock ? NAMES.get(x.stock) ?? 'Stock' : null, sealed: x.batch !== null, at: x.at })), days, at: new Date(),
   };
   record = { at: Date.now(), value };
   return value;

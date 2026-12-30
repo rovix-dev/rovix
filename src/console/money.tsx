@@ -20,7 +20,7 @@ export function History({ types }: { types: string }) {
   if (error && !data) return <p className="err" role="alert">{error}</p>;
   if (!data) return <Skeleton />;
   if (!data.entries.length) return <p className="lede">Nothing here yet.</p>;
-  const rows = all ? data.entries : data.entries.slice(0, 6), out = (e: Entry) => e.type === 'withdrawal' || (e.type === 'allocation' && e.amount[0] === '-');
+  const rows = all ? data.entries : data.entries.slice(0, 6), out = (e: Entry) => e.type === 'withdrawal'; // Money with an agent is still in the account, so only a withdrawal takes something off.
   return <><table className="rows hist"><thead className="sr"><tr><th>What</th><th>When</th><th>Amount</th></tr></thead><tbody>{rows.map((e) => <tr key={e.id}><th scope="row">{e.type === 'allocation' && e.agentName ? `${e.amount[0] === '-' ? 'Back from' : 'To'} ${e.agentName}` : e.type === 'deposit' && from(e) ? `Left over from ${from(e)}` : NAMES[e.type]}{e.type !== 'allocation' && e.agentName && `, ${e.agentName}`}{e.received && <span className="hint"> ({usd(e.received)} received)</span>}</th><td>{e.txHash && NETWORK.explorer ? <a href={`${NETWORK.explorer}/tx/${e.txHash}`} target="_blank" rel="noreferrer">{when(e.createdAt)}</a> : when(e.createdAt)}</td><td className="num">{out(e) ? '-' : ''}{usd(e.amount.replace('-', ''))}</td></tr>)}</tbody></table>{data.entries.length > 6 && !all && <button type="button" className="link" style={{ marginTop: 14 }} onClick={() => setAll(true)}>Show all {data.entries.length}</button>}</>;
 }
 

@@ -7,7 +7,7 @@ import { formatCents } from '@/lib/money';
 import { QUADRA } from '@/lib/network';
 import { useAction, useLoad, useRovix, type Agent } from './state';
 import { at, shares, useStocks, type Holding, type Stocks } from './use-stocks';
-import { useAsked } from './ui';
+import { useAsked, usd } from './ui';
 import { erc20 } from './funds';
 import { chainReader } from './signing';
 import { NETWORK } from './wallet';
@@ -73,12 +73,13 @@ export const budgetTx = (s: Stocks, account: Address, agent: string, token: Addr
 export function StockBudget({ a, onClose }: { a: Agent; onClose(): void }) {
   const { data, tx } = useRovix(), s = useStocks(), { busy, error, run } = useAction(), [pick, setPick] = useState(''), [typed, set] = useState<string | null>(null), [sure, setSure] = useState(false);
   const h = s?.holdings.find((x) => x.token === pick) ?? s?.holdings[0], now = BigInt(s?.budgets.find((b) => b.agentId === a.id && b.token === h?.token)?.units ?? 0), v = typed ?? (now ? shares(now) : ''), n = v ? parse(v) : 0n, [first] = useState(() => !said(data!.account.owner));
-  const save = () => tx(budgetTx(s!, data!.account.address, a.number, h!.token, n!));
+  const save = () => tx(budgetTx(s!, data!.account.address, a.number, h!.token, n!)), worth = h && n ? at(n, h.price) : null;
   return <Dialog title={`Stocks for ${a.name}`} onClose={onClose}>{!s || !h ? <Skeleton rows={3} /> : <form onSubmit={async (e) => { e.preventDefault(); if (await run('Confirm in your wallet', save, n ? `${a.name} can pay with ${h.symbol}` : `${a.name} can no longer pay with ${h.symbol}`)) { remember(data!.account.owner); onClose(); } }}>
     <p>It uses its USDC first, then these. Its limits in dollars still apply.</p>
     {s.holdings.length > 1 && <Field label="Stock">{(p) => <select {...p} value={h.token} onChange={(e) => { setPick(e.target.value); set(null); }}>{s.holdings.map((x) => <option key={x.token} value={x.token}>{x.name}</option>)}</select>}</Field>}
     <Shares label={`Shares of ${h.symbol} it can use`} value={v} set={set} max={BigInt(h.units)} price={h.price} hint={`You hold ${shares(h.units)}.`} />
     {first && <Sure on={sure} set={setSure} />}
+    {worth !== null && worth > BigInt(a.limits.daily) && <p className="hint" style={{ marginTop: 14 }}>Its limit is {usd(a.limits.daily)} a day. You can change that on its page.</p>}
     <p className="hint" style={{ marginTop: 14 }}>Never sold more than {Number(s.slippageBps) / 100}% below its price feed. Paying with a stock can be taxed.</p>
     {error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button className="btn blue" disabled={!!busy || n === null || n > BigInt(h.units) || n === now || (first && !sure)}><Busy on={busy} busy="Confirm in your wallet">Save</Busy></button></div></form>}</Dialog>;
 }
