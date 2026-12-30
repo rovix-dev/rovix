@@ -5,7 +5,7 @@ import { db, type Query, type Row } from './db';
 import { env } from './env';
 import { ApiError } from './errors';
 import { deployShares, lower, pub } from './chain';
-import { worth } from './stocks';
+import { NAMES, worth } from './stocks';
 
 /**
  * Vaults of stocks. Each account has one, at an address known before it is opened. What it
@@ -27,6 +27,7 @@ export async function listedShares(): Promise<Listed[]> {
   if (list && Date.now() - list.at < 600_000) return list.stocks;
   await deployShares(); const known = env().network.id === 8453 ? SHARE_STOCKS : [], at = Date.now();
   const stocks = await Promise.all((await ask<readonly Address[]>('stocks')).map(async (t) => { const k = known.find((s) => lower(s.token) === lower(t)); return k ? { token: getAddress(t), symbol: k.symbol, name: k.name } : { token: getAddress(t), ...(await describe(t)) }; }));
+  for (const s of stocks) NAMES.set(lower(s.token), s.symbol);
   list = { at, stocks }; return stocks;
 }
 export async function describe(token: string): Promise<{ symbol: string; name: string }> { const address = getAddress(token), [symbol, name] = await Promise.all([pub().readContract({ address, abi: erc20, functionName: 'symbol' }), pub().readContract({ address, abi: erc20, functionName: 'name' })]); return { symbol: symbol.slice(0, 20), name: name.slice(0, 60) }; }

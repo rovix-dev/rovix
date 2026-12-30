@@ -1,2 +1,50 @@
-import { createHash } from 'node:crypto';
-for (const p of ['sdk', 'mcp']) { const r = await fetch(`https://www.rovix.sbs/sdk/rovix-${p}-0.3.1.tgz`), b = Buffer.from(await r.arrayBuffer()); console.log('GOT', p, r.status, b.length, createHash('sha256').update(b).digest('hex')); const t = b.toString('base64'); for (let i = 0; i < t.length; i += 4000) console.log(`B64${p}`, t.slice(i, i + 4000)); }
+// Rehearses paying with stocks on the real Base network without sending anything: opens a vault,
+// then pays in every stock and from every stock through its real token, pool and price feed, sells
+// the fees, and routes a real Quadra coin's creator fees into the vault and back out.
+//   npx tsx scripts/check-shares.ts [rpc url]
+import { decodeErrorResult, encodeFunctionData, getAddress, numberToHex, parseAbi, toHex, zeroHash, type Address, type Hex } from 'viem';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { RovixAccountAbi as A, RovixProtocolAbi as P, RovixSharesAbi as H, RovixVaultAbi as K } from '../contracts/abi';
+import { NETWORKS, QUADRA, RELEASE, SHARE_STOCKS, STOCKS } from '../src/lib/network';
+import { FACTORY, sharesRelease } from '../src/server/release';
+import { factoryAbi } from '../src/server/quadra';
+import { sharePaymentTypedData } from '../packages/sdk/src/protocol';
+
+const USDC = NETWORKS[8453].usdc!, erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']), setTo = parseAbi(['function setCreatorRecipient(address token, address recipient)']), usd = (n: number) => BigInt(Math.round(n * 1e6));
+const URLS = process.argv[2] ? [process.argv[2]] : ['https://mainnet.base.org', 'https://base-rpc.publicnode.com', 'https://base.drpc.org'], owner = privateKeyToAccount(generatePrivateKey()).address, seller = privateKeyToAccount(generatePrivateKey()).address, agent = privateKeyToAccount(generatePrivateKey()), r = sharesRelease(RELEASE.current), hub = r.address, protocol = RELEASE.current;
+type Call = { from: Address; to: Address; data: Hex; gas: Hex };
+const act = (from: Address, to: Address, abi: any, functionName: string, args: unknown[] = [], gas = 2_000_000): Call => ({ from, to, data: encodeFunctionData({ abi, functionName, args }), gas: numberToHex(gas) }), wait = (n: number) => new Promise((ok) => setTimeout(ok, n));
+const why = (x: any) => { const d = x.error?.data ?? x.returnData; try { return decodeErrorResult({ abi: K, data: d }).errorName; } catch { return `${x.error?.message ?? ''} ${String(d).slice(0, 140)}`; } };
+const rich = Object.fromEntries([owner, RELEASE.operator, RELEASE.admin, agent.address, ...SHARE_STOCKS.map((s) => s.pool)].map((a) => [a, { balance: toHex(10n ** 18n) }]));
+async function simulate(calls: Call[], more: Address[] = []) {
+  let last: unknown; const over = { ...rich, ...Object.fromEntries(more.map((a) => [a, { balance: toHex(10n ** 18n) }])) };
+  for (let i = 0; i < 9; i++) try { const j: any = await (await fetch(URLS[i % URLS.length], { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_simulateV1', params: [{ blockStateCalls: [{ stateOverrides: over, calls }] }, 'latest'] }) })).json(); if (j.result) return j.result[0].calls as any[]; last = new Error(JSON.stringify(j.error).slice(0, 300)); await wait(1200); } catch (e) { last = e; await wait(1200); }
+  throw last;
+}
+let bad = 0; const fail = (what: string, x: any) => { bad++; console.log('XX', what, why(x)); };
+
+const setup: Call[] = [act(owner, protocol, P, 'createAccount')]; const [look, live] = await simulate([act(owner, protocol, P, 'nextAccountAddress', [owner]), act(owner, hub, H, 'stocks')]); const account = `0x${look.returnData.slice(-40)}` as Address, isLive = live.returnData !== '0x';
+if (!isLive) setup.unshift({ from: RELEASE.operator, to: FACTORY, data: r.data, gas: numberToHex(14_000_000) });
+setup.push(act(owner, account, A, 'createAgent', [agent.address, { perPayment: usd(500), daily: usd(5000), monthly: usd(9000), approvedPayeesOnly: false, modelsDaily: usd(100) }, 0n, []]), act(owner, hub, H, 'openWith', [account, 1n, SHARE_STOCKS.map((s) => s.token), SHARE_STOCKS.map(() => 10n ** 12n)], 4_000_000), act(owner, hub, H, 'vaultOf', [account]));
+const first = await simulate(setup); first.forEach((x, i) => { if (x.status !== '0x1') fail(`setup ${i}`, x); }); if (bad) process.exit(1);
+const vault = getAddress(`0x${first.at(-1)!.returnData.slice(-40)}`); console.log(isLive ? 'using the live contract' : `deployed at ${hub}, gas ${Number(first[0].gasUsed)}`, '| opened a vault, gas', Number(first.at(-2)!.gasUsed));
+
+const deadline = BigInt(Math.floor(Date.now() / 1000) + 3000);
+const pay = async (stock: Address, inStock: boolean, amount: bigint, nonce: bigint) => { const m = { agentId: 1n, payee: seller, amount, maxFee: (amount * 150n) / 10_000n, nonce, deadline, ref: zeroHash, stock, maxIn: 10n ** 12n, inStock }; return act(RELEASE.operator, hub, H, 'settle', [[{ vault, payment: m, fee: m.maxFee, signature: await agent.signTypedData(sharePaymentTypedData(8453, vault, m)) }]], 2_500_000); };
+let most = 0;
+for (const s of SHARE_STOCKS) {
+  await wait(900); const calls = [...setup, act(s.pool, s.token, erc20, 'transfer', [vault, 10n ** 8n]), await pay(s.token, true, usd(0.3), 1n), await pay(s.token, false, usd(20), 2n), act(RELEASE.operator, hub, H, 'chargeModels', [[{ vault, agentId: 1n, stock: s.token, amount: usd(1), nonce: 3n }]], 2_500_000), act(owner, s.token, erc20, 'balanceOf', [seller]), act(owner, USDC, erc20, 'balanceOf', [seller]), act(owner, s.token, erc20, 'balanceOf', [vault]), act(owner, hub, H, 'priceOf', [s.token]), act(owner, vault, K, 'withdraw', [s.token, owner, 1n])];
+  const out = await simulate(calls), t = out.slice(setup.length), n = (i: number) => BigInt(t[i].returnData), topics = (i: number) => (t[i].logs ?? []).at(-1)?.topics?.[0];
+  const [, paid, sold, ai] = t; const said = t.findIndex((x) => x.status !== '0x1'); if (said >= 0) { fail(`${s.symbol} step ${said}`, t[said]); continue; }
+  if (n(5) !== usd(20) || n(4) === 0n || topics(1) === undefined) { bad++; console.log('XX', s.symbol, 'did not pay', n(4), n(5), JSON.stringify(paid.logs?.at(-1)?.data)?.slice(0, 300), JSON.stringify(sold.logs?.at(-1)?.data)?.slice(0, 300)); continue; }
+  const price = Number(n(7)) / 1e8, worth = (Number(n(4)) / 1e8) * price, took = ((10 ** 8 - Number(n(6)) - Number(n(4)) * 1.015) / 1e8) * price; most = Math.max(most, Number(sold.gasUsed));
+  console.log('ok', s.symbol.padEnd(7), `$${price.toFixed(2)}`, `| $0.30 in stock is worth $${worth.toFixed(4)}, gas ${Number(paid.gasUsed)}`, `| $21.30 sold for took $${took.toFixed(2)}, gas ${Number(sold.gasUsed)}`, `| AI gas ${Number(ai.gasUsed)}`);
+}
+console.log('most gas for one sale', most);
+
+// A real coin from Quadra: its fees are pointed at the vault, collected there, and pointed back.
+const coin = '0xB20000000000000000000065ed91aad9B9c8a833' as Address, [l] = await simulate([act(owner, QUADRA.factory, factoryAbi, 'launches', [coin])]), was = getAddress(`0x${l.returnData.slice(2 + 64 + 24, 2 + 128)}`);
+const quadra = await simulate([...setup, act(was, QUADRA.factory, setTo, 'setCreatorRecipient', [coin, vault]), act(owner, QUADRA.factory, factoryAbi, 'collect', [coin], 3_000_000), act(owner, coin, erc20, 'balanceOf', [vault]), act(owner, vault, K, 'act', [QUADRA.factory, 0n, encodeFunctionData({ abi: setTo, functionName: 'setCreatorRecipient', args: [coin, owner] })]), act(owner, QUADRA.factory, factoryAbi, 'launches', [coin])], [was]);
+quadra.slice(setup.length).forEach((x, i) => { if (x.status !== '0x1') fail(`Quadra step ${i}`, x); }); const back = getAddress(`0x${quadra.at(-1)!.returnData.slice(2 + 64 + 24, 2 + 128)}`);
+if (back !== owner) { bad++; console.log('XX the right to the fees did not come back'); } else console.log('ok Quadra: fees went to the vault, coins received', BigInt(quadra.at(-3)!.returnData).toString(), 'and the right to them came back to the owner');
+console.log(bad ? `${bad} problems` : `All ${SHARE_STOCKS.length} stocks work`); void STOCKS; process.exit(bad ? 1 : 0);

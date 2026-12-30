@@ -14,7 +14,7 @@ import { aiFee } from '@/lib/token';
 import { holdingOf, standardFeeBps } from './fees';
 import { L, balance, post } from './ledger';
 import { callView, createAgentKey, modelKeyWorks, modelsReady, settleUsed } from './models';
-import { ownerMayUseStocks, requireOffered, stocksOffered, stocksOverview } from './stocks';
+import { NAMES, ownerMayUseStocks, requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { listedShares, shareOffer, sharesOpen, sharesOverview } from './shares';
 import { candidates, coinsOf, extras, pairsView } from './quadra';
 import { authorize, collectCredits, quote, waitForPayment } from './payments';
@@ -349,7 +349,7 @@ on('GET', '/record', 'public', async () => {
   const value = {
     network: env().network.name, settlement: c.settlement, payments: { count: p.n, volume: BigInt(p.volume), fromStocks: p.stock }, ai: { calls: a.n, spent: BigInt(a.spent), models: a.models }, agents: r.agents, receipts: { count: r.n, sealed: r.sealed },
     seals: seals.map((s) => ({ batch: s.payload.batch, count: s.payload.count, root: s.payload.root ?? null, txHash: s.hash, at: s.created_at })),
-    latest: latest.map((x) => ({ kind: x.kind, total: BigInt(x.amount) + BigInt(x.fee), model: x.model, stock: x.stock ? SHARE_STOCKS.find((s) => s.token.toLowerCase() === x.stock)?.symbol ?? 'Stock' : null, sealed: x.batch !== null, at: x.created_at })), days, at: new Date(),
+    latest: latest.map((x) => ({ kind: x.kind, total: BigInt(x.amount) + BigInt(x.fee), model: x.model, stock: x.stock ? NAMES.get(x.stock) ?? 'Stock' : null, sealed: x.batch !== null, at: x.created_at })), days, at: new Date(),
   };
   record = { at: Date.now(), value };
   return value;

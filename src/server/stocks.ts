@@ -1,6 +1,6 @@
 import { getAddress, parseAbi, type Address } from 'viem';
 import { RovixAccountAbi, RovixStocksAbi } from '@contracts/abi';
-import { STOCKS } from '@/lib/network';
+import { SHARE_STOCKS, STOCKS } from '@/lib/network';
 import { ApiError } from './errors';
 import { getContracts, lower, pub } from './chain';
 import { env } from './env';
@@ -30,6 +30,8 @@ async function listing() {
   const stocks = await Promise.all(tokens.map(async (token) => { const known = STOCKS.find((s) => s.token.toLowerCase() === token.toLowerCase()); return known && env().network.id === 8453 ? { token, symbol: known.symbol, name: known.name } : { token, symbol: await pub().readContract({ address: token, abi: erc20, functionName: 'symbol' }), name: await pub().readContract({ address: token, abi: erc20, functionName: 'name' }) }; }));
   listed = { at: Date.now(), stocks }; return stocks;
 }
+/** Names of stocks by address, ours and any the contracts listed later. */
+export const NAMES = new Map(SHARE_STOCKS.map((s) => [s.token.toLowerCase(), s.symbol]));
 export const forgetStocks = () => { listed = undefined; };
 
 export interface Holding { token: Address; symbol: string; name: string; units: bigint; price: bigint | null; value: bigint | null }
