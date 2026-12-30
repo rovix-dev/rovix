@@ -18,6 +18,13 @@ export function useWalletUsdc(): bigint | undefined {
   return have;
 }
 
+/** What an agent has in its own wallet: what was left after paying for x402 calls. */
+export function useChange(signer: string | undefined): bigint {
+  const { health, version } = useRovix(), usdc = health.contracts?.usdc, [have, setHave] = useState(0n);
+  useEffect(() => { if (usdc && signer) chainReader().readContract({ address: usdc, abi: erc20, functionName: 'balanceOf', args: [signer as `0x${string}`] }).then(setHave).catch(() => {}); }, [usdc, signer, version]);
+  return have;
+}
+
 /**
  * Money for an agent, from the account first and the owner's wallet for the rest, so
  * nobody has to add USDC on one page and hand it out on another.

@@ -1,4 +1,5 @@
 import type { Address } from 'viem';
+import { formatUsd } from './money';
 
 /**
  * The spending rules. Pure, so the API, the tests and the machine on the homepage all
@@ -32,16 +33,16 @@ export interface Spend { payee?: Address | string; category?: string | null; amo
 const no = (check: CheckId, code: string, message: string): Decision => ({ ok: false, check, code, message });
 
 export function evaluate(s: PolicyState, p: Spend): Decision {
-  const total = p.amount + p.fee;
+  const total = p.amount + p.fee, cost = `This is ${formatUsd(total)}${p.fee ? ' with the fee' : ''}`, left = (limit: bigint, spent: bigint) => formatUsd(limit > spent ? limit - spent : 0n);
   if (!s.signatureValid) return no('credentials', 'bad_signature', "The signature does not match this agent's key.");
   if (s.status === 'disabled') return no('status', 'agent_disabled', 'This agent has been closed.');
   if (s.status === 'suspended') return no('status', 'agent_suspended', 'This agent is paused. Its owner can let it spend again.');
   if (s.frozen) return no('status', 'account_frozen', 'The owner has stopped all payments.');
   if (s.hold) return no('status', 'account_on_hold', `Payments are on hold: ${s.hold}`);
   if (p.amount <= 0n) return no('per_payment', 'invalid_amount', 'The amount must be more than zero.');
-  if (total > s.perPayment) return no('per_payment', 'over_payment_limit', 'This is more than the agent may spend in one payment.');
-  if (s.spentToday + total > s.daily) return no('daily', 'over_daily_budget', "This would go over the agent's daily budget.");
-  if (s.spentThisMonth + total > s.monthly) return no('monthly', 'over_monthly_budget', "This would go over the agent's 30-day budget.");
+  if (total > s.perPayment) return no('per_payment', 'over_payment_limit', `${cost}. The agent may spend up to ${formatUsd(s.perPayment)} in one payment.`);
+  if (s.spentToday + total > s.daily) return no('daily', 'over_daily_budget', `${cost}. The agent has ${left(s.daily, s.spentToday)} left of its ${formatUsd(s.daily)} for today.`);
+  if (s.spentThisMonth + total > s.monthly) return no('monthly', 'over_monthly_budget', `${cost}. The agent has ${left(s.monthly, s.spentThisMonth)} left of its ${formatUsd(s.monthly)} for these 30 days.`);
   if (s.approvedPayeesOnly && !s.payeeApproved) return no('destination', 'payee_not_approved', 'The owner has not approved this payee.');
   if (s.categories && (!p.category || !s.categories.includes(p.category))) return no('category', 'category_not_allowed', 'The owner has not allowed this type of service.');
   if (total > s.allocated + s.reserved) return no('funds', 'insufficient_funds', 'The agent does not have enough money.');

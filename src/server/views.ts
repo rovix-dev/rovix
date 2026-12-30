@@ -8,7 +8,7 @@ import { L, balances } from './ledger';
 export const paymentView = (p: Row) => ({
   id: p.id, rail: p.rail === 'shares' ? 'stock' : p.rail, status: p.status, agentId: p.agent_id, agentName: p.agent_name, account: getAddress(p.account), payee: getAddress(p.payee), payeeName: p.provider_name ?? p.payee_label ?? null,
   serviceId: p.service_id, serviceName: p.service_name ?? null, requestId: p.request_id, category: p.category, amount: p.amount, fee: p.fee, total: p.amount + p.fee, refunded: p.refunded,
-  direct: p.direct, failure: p.failure ? { code: p.failure_code, message: p.failure } : null, txHash: p.tx_hash, receiptId: p.receipt_id ?? null, createdAt: p.created_at, settledAt: p.settled_at,
+  direct: p.direct, topUp: p.payee === p.signer, failure: p.failure ? { code: p.failure_code, message: p.failure } : null, txHash: p.tx_hash, receiptId: p.receipt_id ?? null, createdAt: p.created_at, settledAt: p.settled_at,
   stock: p.stock ? { symbol: NAMES.get(p.stock) ?? 'Stock', address: getAddress(p.stock), spent: p.stock_spent === null ? null : BigInt(p.stock_spent), inStock: p.in_stock } : null,
 });
 export const PAYMENT_SELECT = `select p.*, a.name as agent_name, s.name as service_name, pr.name as provider_name, r.id as receipt_id from payments p join agents a on a.id = p.agent_id
