@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { sameSecret, sha256 } from './auth';
 import { db, newId, type Row } from './db';
 import { ApiError } from './errors';
+import { hostedAgent } from './hosted';
 
 /**
  * Signing an app in to the hosted MCP server: OAuth 2.1 with PKCE, as the MCP specification
@@ -33,10 +34,11 @@ async function client(a: Ask, origin: string): Promise<Row> {
   return c;
 }
 export async function describe(a: Ask, origin: string) { const c = await client(a, origin), u = new URL(a.redirect_uri); return { name: c.name as string, goesTo: u.protocol.startsWith('http') ? u.host : `the ${u.protocol.slice(0, -1)} app` }; }
-export async function approve(dev: Row, a: Ask, origin: string): Promise<string> {
+export async function approve(dev: Row, a: Ask, origin: string, agentId: string | null = null): Promise<string> {
+  if (agentId) await hostedAgent(dev, agentId);
   const c = await client(a, origin), code = secret('code'), id = newId('gnt');
   await (await db()).tx(async (q) => {
-    await q('insert into oauth_grants (id, developer_id, client_id) values ($1,$2,$3)', [id, dev.id, c.id]);
+    await q('insert into oauth_grants (id, developer_id, client_id, agent_id) values ($1,$2,$3,$4)', [id, dev.id, c.id, agentId]);
     await q("insert into oauth_codes (hash, grant_id, redirect_uri, challenge, expires_at) values ($1,$2,$3,$4, now() + interval '5 minutes')", [sha256(code), id, a.redirect_uri, a.code_challenge]);
   });
   const to = new URL(a.redirect_uri); to.searchParams.set('code', code); to.searchParams.set('iss', origin); if (a.state) to.searchParams.set('state', a.state);
@@ -72,9 +74,11 @@ export async function token(f: URLSearchParams): Promise<object> {
 /** Whose connection a token belongs to. */
 export async function holder(header: string | null): Promise<Row | null> {
   const t = /^Bearer (rvx_mcp_[\w-]+)$/.exec(header ?? '')?.[1]; if (!t) return null;
-  const d = await db(), [r] = await d.query("select v.*, g.id as grant_id from oauth_tokens t join oauth_grants g on g.id = t.grant_id join developers v on v.id = g.developer_id where t.hash = $1 and t.kind = 'access' and t.expires_at > now() and g.revoked_at is null", [sha256(t)]);
+  const d = await db(), [r] = await d.query("select v.*, g.id as grant_id, g.agent_id as pays_as from oauth_tokens t join oauth_grants g on g.id = t.grant_id join developers v on v.id = g.developer_id where t.hash = $1 and t.kind = 'access' and t.expires_at > now() and g.revoked_at is null", [sha256(t)]);
   if (r) await d.query("update oauth_grants set last_used_at = now() where id = $1 and (last_used_at is null or last_used_at < now() - interval '1 minute')", [r.grant_id]);
   return r ?? null;
 }
-export const connections = async (dev: Row) => (await (await db()).query('select g.id, c.name, g.created_at as "createdAt", g.last_used_at as "lastUsedAt" from oauth_grants g join oauth_clients c on c.id = g.client_id where g.developer_id = $1 and g.revoked_at is null and exists (select 1 from oauth_tokens where grant_id = g.id) order by g.created_at desc', [dev.id]));
+export const connections = async (dev: Row) => (await (await db()).query('select g.id, c.name, g.agent_id as "agentId", a.name as "agentName", g.created_at as "createdAt", g.last_used_at as "lastUsedAt" from oauth_grants g join oauth_clients c on c.id = g.client_id left join agents a on a.id = g.agent_id where g.developer_id = $1 and g.revoked_at is null and exists (select 1 from oauth_tokens where grant_id = g.id) order by g.created_at desc', [dev.id]));
+/** Which agent an app pays as, or none. */
+export async function payAs(dev: Row, id: string, agentId: string | null) { if (agentId) await hostedAgent(dev, agentId); return (await (await db()).query('update oauth_grants set agent_id = $3 where id = $1 and developer_id = $2 and revoked_at is null returning id', [id, dev.id, agentId])).length > 0; }
 export const disconnect = async (dev: Row, id: string) => (await (await db()).query('update oauth_grants set revoked_at = now() where id = $1 and developer_id = $2 and revoked_at is null returning id', [id, dev.id])).length > 0;

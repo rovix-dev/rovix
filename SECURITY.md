@@ -7,8 +7,9 @@ Report anything exploitable through [private reporting](https://github.com/rovix
 | Role | Held by | Can | Cannot |
 |---|---|---|---|
 | Account owner | The customer's wallet | Everything on their own account | Affect other accounts |
-| Agent signer | The customer's agent | Sign payments within its limits | Change limits, withdraw |
-| Operator | The Rovix server | Submit signed payments and credit totals, set a fee up to 1.5%, charge for AI use to `RovixRevenue` where the owner allows it, up to the daily limit they set for each agent | Pay anyone else, change a limit, withdraw |
+| Agent signer | The customer's agent. For agents used by link in Claude or ChatGPT, the Rovix server, encrypted (`src/server/hosted.ts`) | Sign payments within its limits | Change limits, withdraw |
+| Connected app | Claude, ChatGPT and others, with a one hour token | Look, pause an agent, pay as the one agent its owner chose | Withdraw, change limits, resume, pay as another agent |
+| Operator | The Rovix server | Submit signed payments and credit totals, set a fee up to 1.5%, charge for AI use to `RovixRevenue` where the owner allows it, up to the daily limit they set for each agent | Pay anyone else, change a limit, withdraw. With the keys of agents used by link it can pay anyone as those agents, within their limits |
 | Protocol admin | The deployer's wallet | Announce an operator, which can start two days later, and remove one at once. Set the fee up to 1.5%, pause payments, record deductions, set each revenue destination once. Take a stock off the list at once, and add one two days after announcing it | Withdraw or freeze customer money, block withdrawals or redemptions, start an operator, list a stock or give one a new price feed without the two days |
 
 No contract is upgradeable. Accounts are minimal proxies to a fixed implementation.

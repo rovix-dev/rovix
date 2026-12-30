@@ -75,18 +75,19 @@ describe('Rovix inside Claude and ChatGPT', () => {
   it('shows the wallet, in words and as data', async () => {
     expect((await rpc(token, 'initialize', { protocolVersion: '2025-06-18' })).body.result).toMatchObject({ protocolVersion: '2025-06-18', serverInfo: { name: 'rovix' } });
     expect((await rpc(token, 'notifications/initialized', {}, null)).status).toBe(202);
-    expect((await rpc(token, 'tools/list')).body.result.tools.map((t: any) => t.name)).toEqual(['wallet_dashboard', 'activity', 'pause_agent']);
+    expect((await rpc(token, 'tools/list')).body.result.tools.map((t: any) => t.name)).toEqual(['wallet_dashboard', 'activity', 'pause_agent', 'rovix_budget', 'rovix_fetch', 'rovix_token_verdict', 'rovix_pay_request', 'rovix_pay_address', 'rovix_return_change']);
     const p = await agent.pay({ payee: user(9).address, amount: usd(2) }); expect(p.status).toBe('settled');
     const w = await tool(token, 'wallet_dashboard'); expect(w.structuredContent).toMatchObject({ inAccount: '$97.97', frozen: false, agents: [{ name: 'Scout', status: 'active', spentToday: '$2.03' }] }); expect(w.content[0].text).toContain('Scout (active)');
     expect((await tool(token, 'activity', { agent: 'scout' })).structuredContent.activity).toHaveLength(1); expect((await tool(token, 'activity', { agent: 'nobody' })).isError).toBe(true);
   });
 
-  it('can pause an agent and nothing more', async () => {
+  it('can pause an agent, and cannot pay unless it was given one', async () => {
     expect((await tool(token, 'pause_agent', { agent: 'Scout' })).content[0].text).toContain('paused'); expect((await call('GET', '/agents')).body.agents[0].status).toBe('held');
     await expect(agent.pay({ payee: user(9).address, amount: usd(1) })).rejects.toMatchObject({ code: 'agent_suspended' }); await call('PATCH', `/agents/${id}`, { held: false });
     // The token is for the MCP server only. The API does not know it.
     for (const [m, p] of [['GET', '/account'], ['PATCH', `/agents/${id}`], ['POST', `/agents/${id}/ai-key`]]) expect([401, 403]).toContain((await call(m, p, m === 'GET' ? undefined : {}, { cookie: '', authorization: `Bearer ${token}` })).status);
     expect((await rpc(token, 'tools/call', { name: 'pay', arguments: {} })).body.error.code).toBe(-32602);
+    const no = await tool(token, 'rovix_pay_address', { payee: user(9).address, amount_usd: 1, idempotency_key: 'a' }); expect(no.isError).toBe(true); expect(no.content[0].text).toContain('can look at the account but not pay yet');
   });
 
   it('ends the connection when a refresh token is used twice, or the owner says so', async () => {

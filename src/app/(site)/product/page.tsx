@@ -12,7 +12,7 @@ const FACTS: [string, string, string, string][] = [
   ['A name of its own', 'Make an agent public and it gets an ERC-8004 identity, with a statement for each day it is used.', '/docs/record', 'About public agents'],
   TRADE.open ? ['Trading it cannot overdo', 'Let an agent trade ETH, Bitcoin and stocks inside limits a contract enforces. Practice first with pretend money.', '/docs/trade', 'About Trade'] : ['Practice before real money', 'Let an agent trade on live prices with pretend money, inside hard limits. Share how it does.', '/docs/trade', 'About Trade'],
   ...(EARN_ON ? [['Idle money pays for AI', `Lend USDC you are not using, and let what it earns pay for AI${MODELS_ON ? '' : ' once models open'}. Lending has risks, so read how it works first.`, '/docs/earn', 'About Earn'] as [string, string, string, string]] : []),
-  ['Inside Claude and ChatGPT', 'Ask how your agents are doing, or pause one, without leaving the chat.', '/docs/mcp', 'How to connect'],
+  ['Works inside Claude', 'Add one link and Claude can pay for what it needs, inside your limits. Nothing to install.', '/docs/mcp#hosted', 'How to connect'],
 ];
 const NEXT: [string, string][] = [
   ...(EARN_ON ? [] : [['Earn', 'Lend idle USDC and let what it earns pay for AI. Built, and not open yet.'] as [string, string]]),

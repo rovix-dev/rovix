@@ -5,7 +5,7 @@ import { MODELS_ON } from '@/content/live';
 const STEPS = [
   ['Open your account', 'Connect your wallet. Only you can withdraw.'],
   ['Add a stock', 'Such as NVDAc, AAPLc or TSLAc. Choose how much your agent can spend.'],
-  ['Let it work', 'It pays for what it needs. You see every payment.'],
+  ['Let it work', 'In Claude, another app or your own code. You see every payment.'],
 ];
 const ONE: [string, string, string, string][] = [
   ['Pay anyone in USDC', 'Just enough of your stock is sold for each bill. Works with APIs, tools and x402 services.', '/docs/stocks', 'How it works'],

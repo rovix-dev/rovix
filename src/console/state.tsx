@@ -18,7 +18,7 @@ export async function call<T = any>(method: string, path: string, body?: unknown
 export interface Agent {
   id: string; number: string; name: string; purpose: string; signer: Address; status: 'active' | 'held' | 'suspended' | 'disabled'; limits: { perPayment: string; daily: string; monthly: string; approvedPayeesOnly: boolean; models: boolean; modelsDaily: string }; aiCalls: number; aiKey: string | null;
   categories: string[] | null; payees: Address[]; allocated: string; available: string; reserved: string; credits: string; creditRelease: { amount: string; releaseAt: string } | null;
-  spentToday: string; spentThisMonth: string; spentTotal: string; payments: number; lastPaymentAt: string | null; identity: string | null;
+  spentToday: string; spentThisMonth: string; spentTotal: string; payments: number; lastPaymentAt: string | null; identity: string | null; /** Rovix keeps its key, so an app connected by link can pay as it. */ hosted: boolean;
 }
 export interface Account { account: { address: Address; owner: Address; frozen: boolean; hold: string | null; reconciledAt: string | null }; feeBps: number; modelFeeBps: number | null; holding: { bps: number; held: number; next: { bps: number; at: string } | null } | null; totals: Record<'funded' | 'withdrawn' | 'spent' | 'volume' | 'fees' | 'inAccount' | 'free' | 'withAgents' | 'reserved' | 'creditsFree' | 'creditsWithAgents', string> & { pending: number; activeAgents: number }; agents: Agent[] }
 type Stage = 'loading' | 'setup' | 'offline' | 'connect' | 'signin' | 'open' | 'ready';

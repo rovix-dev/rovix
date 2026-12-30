@@ -13,7 +13,7 @@ import { NETWORK, type WalletOption } from './wallet';
 const STOPS = [['', 'Overview'], ['money', 'Money'], ['agents', 'Agents'], ['payments', 'Payments'], ['trade', 'Trade'], ['settings', 'Settings']] as const;
 /** Each screen is its own download. All of them are fetched once the first one is up, so moving between them never waits. */
 const parts = { agent: () => import('./agent'), money: () => import('./money'), credits: () => import('./credits'), payments: () => import('./payments'), selling: () => import('./selling'), settings: () => import('./settings'), allow: () => import('./apps'), trade: () => import('./trade'), admin: () => import('./admin') };
-const AgentPage = lazy(() => parts.agent().then((m) => ({ default: m.AgentPage }))), MoneyPage = lazy(() => parts.money().then((m) => ({ default: m.MoneyPage }))), Credits = lazy(() => parts.credits().then((m) => ({ default: m.Credits }))), Payments = lazy(() => parts.payments().then((m) => ({ default: m.Payments }))), Selling = lazy(() => parts.selling().then((m) => ({ default: m.Selling }))), Settings = lazy(() => parts.settings().then((m) => ({ default: m.Settings }))), Allow = lazy(() => parts.allow().then((m) => ({ default: m.Allow }))), TradePage = lazy(() => parts.trade().then((m) => ({ default: m.TradePage }))), DeskPage = lazy(() => parts.trade().then((m) => ({ default: m.DeskPage })));
+const AgentPage = lazy(() => parts.agent().then((m) => ({ default: m.AgentPage }))), MoneyPage = lazy(() => parts.money().then((m) => ({ default: m.MoneyPage }))), Credits = lazy(() => parts.credits().then((m) => ({ default: m.Credits }))), Payments = lazy(() => parts.payments().then((m) => ({ default: m.Payments }))), Selling = lazy(() => parts.selling().then((m) => ({ default: m.Selling }))), Settings = lazy(() => parts.settings().then((m) => ({ default: m.Settings }))), Allow = lazy(() => parts.allow().then((m) => ({ default: m.Allow }))), Asking = lazy(() => parts.allow().then((m) => ({ default: m.Asking }))), TradePage = lazy(() => parts.trade().then((m) => ({ default: m.TradePage }))), DeskPage = lazy(() => parts.trade().then((m) => ({ default: m.DeskPage })));
 
 /** The four that sit in the phone's tab bar. */
 const ICONS: Record<string, React.ReactNode> = {
@@ -45,6 +45,7 @@ function Frame() {
         {NETWORK.testnet && <p className="net m">{NETWORK.name}, not real USDC.{data && <> Account {short(data.account.address)}</>}</p>}
         {ready && data?.account.hold && <p className="alarm" role="alert">Payments are on hold. {data.account.hold}</p>}
         {ready && data?.account.frozen && <p className="alarm" role="alert">Your account is frozen, so agents cannot spend. <Link href="/app/settings">Unfreeze it</Link></p>}
+        {ready && view !== 'allow' && <Suspense fallback={null}><Asking key={path} /></Suspense>}
         <Suspense fallback={<Skeleton rows={4} />}>{admin ? <Admin /> : !ready ? <Gatehouse /> : view === 'agents' && where[1] ? <AgentPage key={where[1]} id={where[1]} /> : view === 'trade' && where[1] ? <DeskPage key={where[1]} id={where[1]} /> : View ? <View /> : <Empty title="Nothing here"><p>That page does not exist.</p><Link className="btn quiet" href="/app">Go to Overview</Link></Empty>}</Suspense>
       </main>
       <AskWallet />
