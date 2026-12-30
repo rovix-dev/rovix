@@ -17,8 +17,9 @@ import { callView, createAgentKey, modelKeyWorks, modelsReady, settleUsed } from
 import { NAMES, ownerMayUseStocks, requireOffered, stocksOffered, stocksOverview } from './stocks';
 import { listedShares, shareOffer, sharesOpen, sharesOverview } from './shares';
 import { candidates, coinsOf, extras, pairsView } from './quadra';
-import { authorize, collectCredits, quote, waitForPayment } from './payments';
+import { authorize, changeOf, collectCredits, quote, returnChange, topUps, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
+import { PURCHASE_SELECT, notePurchase, purchaseView } from './own';
 import { link, publicAgent, registration, statement } from './identity';
 import { changeDesk, checkDesk, deskOf, deskOfAgent, history, openDesk, linkDesk, order, overviewOf, publicDesk, quoteOrder, soldByOwner, test } from './trading';
 import { marketOf } from '@/lib/trading';
@@ -241,19 +242,20 @@ on('DELETE', '/connections/:id', 'session', async (c) => { if (!(await disconnec
 
 // ------------------------------------------------------------------ payments
 
+const newest = <T extends { createdAt: Date }>(xs: T[]) => xs.sort((x, y) => +y.createdAt - +x.createdAt);
 on('GET', '/payments', 'read', async (c) => {
   const a = await accountOf(c.dev!), s = c.url.searchParams, before = s.get('before');
-  const rows = await (await db()).query(
-    `${PAYMENT_SELECT} where p.account = $1 and ($2::text is null or p.agent_id = $2) and ($3::text is null or p.status = $3) and ($4::timestamptz is null or p.created_at < $4) order by p.created_at desc, p.id limit $5`,
-    [a.address, s.get('agent') || null, s.get('status') || null, before && !Number.isNaN(Date.parse(before)) ? before : null, Math.min(Number(s.get('limit')) || 50, 100)]);
-  return { payments: rows.map(paymentView) };
+  const d = await db(), status = s.get('status') || null, limit = Math.min(Number(s.get('limit')) || 50, 100), at = [a.address, s.get('agent') || null, before && !Number.isNaN(Date.parse(before)) ? before : null, limit];
+  const rows = await d.query(`${PAYMENT_SELECT} where p.account = $1 and ($2::text is null or p.agent_id = $2) and ($3::timestamptz is null or p.created_at < $3) and ($5::text is null or p.status = $5) order by p.created_at desc, p.id limit $4`, [...at, status]);
+  const own = status && status !== 'settled' ? [] : await d.query(`${PURCHASE_SELECT} where u.account = $1 and ($2::text is null or u.agent_id = $2) and ($3::timestamptz is null or u.created_at < $3) order by u.created_at desc, u.id limit $4`, at);
+  return { payments: newest([...rows.map(paymentView), ...own.map(purchaseView)]).slice(0, limit) };
 });
 on('GET', '/payments/export', 'read', async (c) => {
   const a = await accountOf(c.dev!);
-  const rows = (await (await db()).query(`${PAYMENT_SELECT} where p.account = $1 order by p.created_at desc limit 10000`, [a.address])).map(paymentView);
+  const d = await db(), rows = newest([...(await d.query(`${PAYMENT_SELECT} where p.account = $1 order by p.created_at desc limit 10000`, [a.address])).map(paymentView), ...(await d.query(`${PURCHASE_SELECT} where u.account = $1 order by u.created_at desc limit 10000`, [a.address])).map(purchaseView)]);
   // A leading quote stops spreadsheets from running text that looks like a formula.
   const cell = (v: unknown) => { const t = String(v ?? ''); return `"${(/^[=+\-@\t\r]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`; };
-  const lines = rows.map((p) => [p.id, p.createdAt.toISOString(), p.agentName, p.payee, p.serviceName, p.category, p.rail, p.status, formatUnits(p.amount, 6), formatUnits(p.fee, 6), formatUnits(p.refunded, 6), p.txHash, p.receiptId].map(cell).join(','));
+  const lines = rows.map((p) => [p.id, p.createdAt.toISOString(), p.agentName, p.payee, p.topUp ? 'Top-up of its own wallet' : p.serviceName ?? p.payeeName, p.category, p.rail, p.status, formatUnits(p.amount, 6), formatUnits(p.fee, 6), formatUnits(p.refunded, 6), p.txHash, p.receiptId].map(cell).join(','));
   return new Response(['id,date,agent,payee,service,category,paid from,status,amount usdc,fee usdc,refunded usdc,transaction,receipt', ...lines].join('\n'), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="rovix-payments.csv"', 'cache-control': 'no-store' } });
 });
 
@@ -343,13 +345,13 @@ on('GET', '/record', 'public', async () => {
     d.query("select count(*)::int as n, coalesce(sum(price), 0)::text as spent, count(distinct model)::int as models, count(distinct agent_id)::int as agents from ai_calls where status = 'done'"),
     d.query("select count(*)::int as n, count(*) filter (where batch is not null)::int as sealed, count(distinct data->>'agentId' || (data->>'account'))::int as agents from receipts"),
     d.query("select hash, created_at, payload from settlement_txs where kind = 'receipts' and status = 'mined' order by created_at desc limit 24"),
-    d.query("select x.data->>'rail' as kind, x.data->>'amount' as amount, x.data->>'fee' as fee, x.batch, x.created_at, c.model, p.stock from receipts x left join ai_calls c on c.id = x.payment_id left join payments p on p.id = x.payment_id order by x.created_at desc limit 12"),
+    d.query("select x.data->>'rail' as kind, x.data->>'amount' as amount, x.data->>'fee' as fee, x.batch, x.created_at, c.model, p.stock, coalesce(p.payee = p.signer, false) as top_up from receipts x left join ai_calls c on c.id = x.payment_id left join payments p on p.id = x.payment_id order by x.created_at desc limit 12"),
     d.query("select to_char(date_trunc('day', created_at), 'YYYY-MM-DD') as day, count(*)::int as n from receipts where created_at > now() - interval '30 days' group by 1 order by 1"),
   ]);
   const value = {
     network: env().network.name, settlement: c.settlement, payments: { count: p.n, volume: BigInt(p.volume), fromStocks: p.stock }, ai: { calls: a.n, spent: BigInt(a.spent), models: a.models }, agents: r.agents, receipts: { count: r.n, sealed: r.sealed },
     seals: seals.map((s) => ({ batch: s.payload.batch, count: s.payload.count, root: s.payload.root ?? null, txHash: s.hash, at: s.created_at })),
-    latest: latest.map((x) => ({ kind: x.kind, total: BigInt(x.amount) + BigInt(x.fee), model: x.model, stock: x.stock ? NAMES.get(x.stock) ?? 'Stock' : null, sealed: x.batch !== null, at: x.created_at })), days, at: new Date(),
+    latest: latest.map((x) => ({ kind: x.kind, total: BigInt(x.amount) + BigInt(x.fee), model: x.model, topUp: x.top_up, stock: x.stock ? NAMES.get(x.stock) ?? 'Stock' : null, sealed: x.batch !== null, at: x.created_at })), days, at: new Date(),
   };
   record = { at: Date.now(), value };
   return value;
@@ -369,9 +371,20 @@ on('GET', '/agent', 'agent', async (c) => {
   const own = await pub().readContract({ address: usdc, abi: parseAbi(['function balanceOf(address) view returns (uint256)']), functionName: 'balanceOf', args: [getAddress(c.agent!.signer)] }).catch(() => 0n);
   // What a stock could pay for it, in dollars. Selling one has a higher minimum than paying with it directly.
   const stock = sharesOpen() ? await shareOffer((await db()).query, c.agent!, 1n, 0n).then((o) => ({ symbol: o.symbol, worth: o.spendable }), () => null) : null;
-  return { agent: { ...a, stock, minimumSale: 500_000n, ownBalance: own, minimumPayment: env().minPayment, account: getAddress(c.agent!.account), leftToday: left(a.limits.daily, a.spentToday), leftThisMonth: left(a.limits.monthly, a.spentThisMonth) } };
+  const leftToday = left(a.limits.daily, a.spentToday), leftThisMonth = left(a.limits.monthly, a.spentThisMonth), room = [a.limits.perPayment, leftToday, leftThisMonth].map(BigInt).reduce((x, y) => (x < y ? x : y));
+  return { agent: { ...a, stock, ownBalance: own, ...(await topUps((await db()).query, c.agent!, room, a.available, stock?.worth ?? null)), account: getAddress(c.agent!.account), leftToday, leftThisMonth } };
 });
-on('GET', '/agent/payments', 'agent', async (c) => ({ payments: (await (await db()).query(`${PAYMENT_SELECT} where p.agent_id = $1 order by p.created_at desc limit 100`, [c.agent!.id])).map(paymentView) }));
+on('GET', '/agent/payments', 'agent', async (c) => {
+  const d = await db(), id = [c.agent!.id];
+  return { payments: newest([...(await d.query(`${PAYMENT_SELECT} where p.agent_id = $1 order by p.created_at desc limit 100`, id)).map(paymentView), ...(await d.query(`${PURCHASE_SELECT} where u.agent_id = $1 order by u.created_at desc limit 100`, id)).map(purchaseView)]).slice(0, 100) };
+});
+/** An agent says what it bought from its own wallet, so the payment can be shown with a name. Whether it was paid is read from Base. */
+on('POST', '/agent/purchases', 'agent', async (c) => {
+  const b = read(c, z.object({ payee: address, amount, url: z.url({ protocol: /^https?$/ }).max(2000), txHash: bytes32.optional(), wait: z.boolean().default(false) }));
+  return { purchase: await notePurchase(c.agent!, b, b.wait) };
+});
+on('GET', '/agent/change', 'agent', (c) => changeOf(c.agent!));
+on('POST', '/agent/change', 'agent', async (c) => returnChange(c.agent!, read(c, z.object({ value: amount, validAfter: z.string().regex(/^\d{1,12}$/), validBefore: z.string().regex(/^\d{1,12}$/), nonce: bytes32, signature: hex })) as any));
 on('GET', '/agent/payments/:id', 'agent', async (c) => {
   const p = await onePayment(c.params[0], c.agent!.account);
   if (p.agentId !== c.agent!.id) throw notFound('That payment');

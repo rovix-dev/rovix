@@ -241,4 +241,17 @@ export const MIGRATIONS: string[] = [
   -- Things read from elsewhere that are fine to keep for a while.
   create table kept (key text primary key, value jsonb not null, at timestamptz not null default now());
   `,
+  /* 10 */ `
+  -- What agents buy from their own wallets, as Base shows it.
+  create table purchases (
+    id text primary key, account text not null, agent_id text not null references agents(id), signer text not null, payee text not null, amount bigint not null, url text,
+    tx_hash text not null, log_index int not null, block bigint not null, created_at timestamptz not null, unique (tx_hash, log_index)
+  );
+  create index on purchases (account, created_at desc);
+  create index on purchases (agent_id, created_at desc);
+  -- What an agent says a purchase was for, until it is found.
+  create table purchase_notes (id bigserial primary key, agent_id text not null references agents(id), payee text not null, amount bigint not null, url text not null, tx_hash text, purchase_id text references purchases(id), created_at timestamptz not null default now());
+  create index on purchase_notes (id) where purchase_id is null;
+  create index on payments (signer) where payee = signer;
+  `,
 ];

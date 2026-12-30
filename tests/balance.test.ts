@@ -181,7 +181,7 @@ describe('Rovix Settle with SDK 0.3.1', () => {
     await own('setLimits', [1n, limits(4, 100, 1000)]); expect(await code(old.pay({ payee, amount: usd(4) }, { rail: 'stock' }))).toBe('over_payment_limit');
     await own('setStockBudget', [1n, d.stock, UNIT / 10n]); // $15 worth.
     const r = await Promise.all(Array.from({ length: 6 }, () => code(old.pay({ payee, amount: usd(3.5) }, { rail: 'stock' })))); expect(r.filter((x) => x === 'ok').length).toBeGreaterThan(1); expect(r.filter((x) => x === 'ok').length).toBeLessThan(5);
-    expect(await honest()).toBe(true); expect(await code(old.pay({ payee, amount: usd(0.2) }, { rail: 'stock' }))).toMatch(/below_minimum|insufficient_funds/);
+    expect(await honest()).toBe(true); expect(await code(old.pay({ payee, amount: usd(0.04) }, { rail: 'stock' }))).toMatch(/below_minimum|insufficient_funds/);
   });
 
   it('refuses a sale at a bad price without spending anything', async () => {

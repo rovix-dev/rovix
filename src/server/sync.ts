@@ -61,7 +61,8 @@ async function confirm(events: Ev[]) {
 }
 
 /** Read one stretch of blocks from the first source that can. Returns where it stopped. */
-async function collectNext(c: Contracts, protocol: Address, from: bigint, head: bigint): Promise<{ events: Ev[]; to: bigint }> {
+type Reader = (s: Source, from: bigint, to: bigint) => Promise<Ev[]>;
+async function collectNext(c: Contracts, protocol: Address, from: bigint, head: bigint, read: Reader = (s, a, b) => collect(c, protocol, s, a, b)): Promise<{ events: Ev[]; to: bigint }> {
   const all = sources(), why: string[] = [];
   for (let round = 0; round < 2; round++) {
     // Rested sources first, and ones that take a useful stretch at a time before ones that crawl.
@@ -69,7 +70,7 @@ async function collectNext(c: Contracts, protocol: Address, from: bigint, head: 
     for (const s of [...all].sort((a, b) => resting(a) - resting(b) || slow(a) - slow(b))) {
       for (;;) {
         const end = from + BigInt(s.range) - 1n, to = end < head ? end : head;
-        try { const events = await collect(c, protocol, s, from, to); await confirm(events); return { events, to }; } catch (e) {
+        try { const events = await read(s, from, to); await confirm(events); return { events, to }; } catch (e) {
           const text = (e as Error)?.message ?? String(e); why.push(`${new URL(s.url).host}: ${text.slice(0, 120)}`);
           if (e instanceof Refused && TOO_WIDE.test(text) && !NOT_WIDTH.test(text) && s.range > 10) { s.range = Math.max(10, Math.floor(s.range / 4)); if (s.range >= NARROW || all.length === 1 || round) continue; }
           else s.restUntil = Date.now() + 20_000;
@@ -81,6 +82,12 @@ async function collectNext(c: Contracts, protocol: Address, from: bigint, head: 
   }
   console.error('no endpoint would supply events:', why.join(' | '));
   throw new ApiError(503, 'network_busy', 'The Base network connection is busy. Your money is not affected, and this page will catch up by itself.');
+}
+
+/** USDC that left these addresses, for a stretch of blocks. Checked the same way as everything else. */
+export async function sentBy(from: bigint, head: bigint, who: Address[]) {
+  const c = await getContracts();
+  return collectNext(c, protocolAddress(), from, head, async (s, a, b) => { const out: Ev[] = []; for (const some of chunk(who, 200)) for (const l of await logs(s, a, b, c.usdc, [TRANSFER, some.map(topic)])) { const e = decode(erc20, l, 'usdc'); if (e) out.push(e); } return out; });
 }
 
 /** Can events be read right now? Part of the health check, because everything else can look fine while this fails. */

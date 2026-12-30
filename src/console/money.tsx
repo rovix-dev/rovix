@@ -15,12 +15,13 @@ interface Entry { id: string; type: string; agentName: string | null; amount: st
 const NAMES: Record<string, string> = { deposit: 'Deposit', withdrawal: 'Withdrawal', allocation: 'To agent', credit_issue: 'Bought credits', credit_redemption: 'Credits to USDC', credit_allocation: 'Credits to agent', credit_release: 'Credits back' };
 
 export function History({ types }: { types: string }) {
+  const { data: d } = useRovix(), from = (e: Entry) => d!.agents.find((a) => a.signer.toLowerCase() === e.counterparty?.toLowerCase())?.name;
   const { data, error } = useLoad<{ entries: Entry[] }>(`/account/money?type=${types}`), [all, setAll] = useState(false);
   if (error && !data) return <p className="err" role="alert">{error}</p>;
   if (!data) return <Skeleton />;
   if (!data.entries.length) return <p className="lede">Nothing here yet.</p>;
   const rows = all ? data.entries : data.entries.slice(0, 6), out = (e: Entry) => e.type === 'withdrawal' || (e.type === 'allocation' && e.amount[0] === '-');
-  return <><table className="rows hist"><thead className="sr"><tr><th>What</th><th>When</th><th>Amount</th></tr></thead><tbody>{rows.map((e) => <tr key={e.id}><th scope="row">{e.type === 'allocation' && e.agentName ? `${e.amount[0] === '-' ? 'Back from' : 'To'} ${e.agentName}` : NAMES[e.type]}{e.type !== 'allocation' && e.agentName && `, ${e.agentName}`}{e.received && <span className="hint"> ({usd(e.received)} received)</span>}</th><td>{e.txHash && NETWORK.explorer ? <a href={`${NETWORK.explorer}/tx/${e.txHash}`} target="_blank" rel="noreferrer">{when(e.createdAt)}</a> : when(e.createdAt)}</td><td className="num">{out(e) ? '-' : ''}{usd(e.amount.replace('-', ''))}</td></tr>)}</tbody></table>{data.entries.length > 6 && !all && <button type="button" className="link" style={{ marginTop: 14 }} onClick={() => setAll(true)}>Show all {data.entries.length}</button>}</>;
+  return <><table className="rows hist"><thead className="sr"><tr><th>What</th><th>When</th><th>Amount</th></tr></thead><tbody>{rows.map((e) => <tr key={e.id}><th scope="row">{e.type === 'allocation' && e.agentName ? `${e.amount[0] === '-' ? 'Back from' : 'To'} ${e.agentName}` : e.type === 'deposit' && from(e) ? `Left over from ${from(e)}` : NAMES[e.type]}{e.type !== 'allocation' && e.agentName && `, ${e.agentName}`}{e.received && <span className="hint"> ({usd(e.received)} received)</span>}</th><td>{e.txHash && NETWORK.explorer ? <a href={`${NETWORK.explorer}/tx/${e.txHash}`} target="_blank" rel="noreferrer">{when(e.createdAt)}</a> : when(e.createdAt)}</td><td className="num">{out(e) ? '-' : ''}{usd(e.amount.replace('-', ''))}</td></tr>)}</tbody></table>{data.entries.length > 6 && !all && <button type="button" className="link" style={{ marginTop: 14 }} onClick={() => setAll(true)}>Show all {data.entries.length}</button>}</>;
 }
 
 export function MoneyPage() {

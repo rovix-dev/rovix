@@ -81,14 +81,48 @@ describe('a service that takes the stock', () => {
 describe('everyone else', () => {
   it('gets USDC, and is never sent a stock they did not ask for', async () => {
     const shop = user(9).address, p = await agent.pay({ payee: shop, amount: usd(2) }); expect(p.stock).toMatchObject({ symbol: 'NVDAc', inStock: false }); expect([await cash(shop), await held(shop)]).toEqual([usd(2), 0n]);
-    expect(await code(agent.pay({ payee: shop, amount: usd(2) }, { inStock: true }))).toBe('stock_not_accepted'); expect(await code(agent.pay({ payee: shop, amount: usd(0.1) }))).toMatch(/insufficient_funds/); expect(await code(agent.pay({ payee: shop, amount: usd(0.1) }, { rail: 'stock' }))).toBe('below_minimum');
+    expect(await code(agent.pay({ payee: shop, amount: usd(2) }, { inStock: true }))).toBe('stock_not_accepted'); expect((await agent.pay({ payee: shop, amount: usd(0.1) })).stock?.inStock).toBe(false); expect(await code(agent.pay({ payee: shop, amount: usd(0.04) }, { rail: 'stock' }))).toBe('below_minimum');
   });
-  it('a standard x402 service that costs a cent is paid from a stock, drawing once for many calls', async () => {
-    const shop = user(11).address, world: typeof fetch = async (i, init) => {
-      const req = new Request(i as any, init); if (!req.url.startsWith('http://x402')) return handle(req); const need = { x402Version: 2, resource: { url: req.url }, accepts: [{ scheme: 'exact', network: 'eip155:31337', amount: '10000', asset: d.usdc, payTo: shop, maxTimeoutSeconds: 60, extra: { name: 'USDC', version: '2' } }] }, h = req.headers.get('payment-signature');
-      if (!h) return new Response('{}', { status: 402, headers: { 'payment-required': btoa(JSON.stringify(need)) } }); const { payload: { authorization: z, signature } } = JSON.parse(atob(h)); await c.write(user(12), d.usdc, TestUSDC.abi, 'transferWithAuthorization', [z.from, z.to, BigInt(z.value), BigInt(z.validAfter), BigInt(z.validBefore), z.nonce, signature]); return Response.json({ ok: true });
-    }, a = new Rovix({ account, agentId: 1, privateKey: agentKey, apiUrl: origin, fetch: world });
-    const n = async () => Number((await agent.status()).payments), was = await n(); for (let i = 0; i < 4; i++) expect((await a.fetch('http://x402.test/v', {}, { allowExact: true, maxTotal: 20_000n })).status).toBe(200); expect(await n()).toBe(was + 1); expect(await cash(agentAddr)).toBe(usd(0.46)); expect(await cash(shop)).toBe(usd(0.04));
+});
+
+describe('standard x402 services, from the agent’s own wallet', () => {
+  const shop = user(11).address;
+  // As a real one does it: the payment goes to Base first, and the answer names the transaction.
+  const world = (names = true): typeof fetch => async (i, init) => {
+    const req = new Request(i as any, init); if (!req.url.startsWith('http://x402')) return handle(req); const need = { x402Version: 2, resource: { url: req.url }, accepts: [{ scheme: 'exact', network: 'eip155:31337', amount: '10000', asset: d.usdc, payTo: shop, maxTimeoutSeconds: 60, extra: { name: 'USDC', version: '2' } }] }, h = req.headers.get('payment-signature');
+    if (!h) return new Response('{}', { status: 402, headers: { 'payment-required': btoa(JSON.stringify(need)) } }); const { payload: { authorization: z, signature } } = JSON.parse(atob(h)), t = await c.write(user(12), d.usdc, TestUSDC.abi, 'transferWithAuthorization', [z.from, z.to, BigInt(z.value), BigInt(z.validAfter), BigInt(z.validBefore), z.nonce, signature]); return Response.json({ ok: true }, { headers: names ? { 'payment-response': btoa(JSON.stringify({ success: true, transaction: t.transactionHash })) } : {} });
+  };
+  const paying = (names = true) => new Rovix({ account, agentId: 1, privateKey: agentKey, apiUrl: origin, fetch: world(names) }), list = async () => (await call('GET', '/payments')).body.payments as any[];
+
+  it('sells ten cents of a stock for a one cent call, once for many calls, and shows who was paid', async () => {
+    const a = paying(), was = (await list()).length, paid: any[] = []; for (let i = 0; i < 4; i++) expect((await a.fetch(`http://x402.test/v?secret=${i}`, {}, { allowExact: true, maxTotal: 20_000n, onPaid: (p) => paid.push(p) })).status).toBe(200);
+    expect(await cash(agentAddr)).toBe(usd(0.06)); expect(await cash(shop)).toBe(usd(0.04)); expect(BigInt((await agent.status()).ownBalance)).toBe(usd(0.06));
+    expect(paid[0]).toMatchObject({ amount: '10000', payee: getAddress(shop), left: '90000', topUp: { amount: '100000', stock: { symbol: 'NVDAc' } } }); expect(paid[3]).toMatchObject({ topUp: null, left: '60000' }); for (const p of paid) expect(p.receiptId).toMatch(/^rct_/);
+    const all = await list(), own = all.filter((p) => p.rail === 'own'), top = all.find((p) => p.topUp); expect(all.length).toBe(was + 5); expect(own).toHaveLength(4); expect(own[0]).toMatchObject({ payee: getAddress(shop), payeeName: 'x402.test', url: 'http://x402.test/v', amount: '10000', fee: '0' }); expect(top.payee).toBe(agentAddr); // The query string stays with the agent.
+    const signer = (await call('GET', '/health')).body.receiptSigner, r = (await call('GET', `/receipts/${paid[0].receiptId}`)).body; expect(await verifyReceipt(r.receipt, signer)).toBe(true); expect(r).toMatchObject({ seller: 'http://x402.test/v', topUp: false, receipt: { rail: 'x402', payee: getAddress(shop), amount: '10000' } }); expect((await call('GET', `/receipts/${top.receiptId}`)).body).toMatchObject({ topUp: true, seller: null });
+    expect(((await agent.payments()) as any[]).filter((p) => p.payeeName === 'x402.test')).toHaveLength(4);
+  });
+  it('finds a payment nobody told it about, and a name that came without a transaction', async () => {
+    await paying(false).fetch('http://x402.test/quiet', {}, { allowExact: true }); expect((await list()).filter((p) => p.rail === 'own')).toHaveLength(4); expect((await runJobs()).purchases).toBe(1); expect((await list()).find((p) => p.url === 'http://x402.test/quiet')).toMatchObject({ rail: 'own', payeeName: 'x402.test' });
+    // A name for something that never happened stays out of the list.
+    const said = await (agent as any).call('POST', '/agent/purchases', { payee: user(14).address, amount: '777', url: 'http://made.up/x' }); expect(said.purchase).toBe(null); await runJobs(); expect((await list()).some((p) => p.payeeName === 'made.up')).toBe(false);
+  });
+  it('sends change back to the account, once, and to nowhere else', async () => {
+    const was = await cash(account), left = await cash(agentAddr), r = await agent.returnChange(); expect(r).toMatchObject({ returned: left.toString(), status: 'settled' }); expect(await cash(agentAddr)).toBe(0n); expect((await cash(account)) - was).toBe(left); expect(await honest()).toBe(true);
+    expect((await call('GET', '/account/money?type=deposit')).body.entries[0]).toMatchObject({ amount: left.toString(), counterparty: agentAddr.toLowerCase() }); expect(await code(agent.returnChange())).toBe('no_change'); await runJobs(); expect((await list()).filter((p) => p.rail === 'own')).toHaveLength(5); // Change is not a purchase.
+    const { usdc } = await (agent as any).call('GET', '/agent/change'), z = { from: agentAddr, to: owner.address, value: 10_000n, validAfter: 0n, validBefore: 9_999_999_999n, nonce: toHex(7, { size: 32 }) }; await c.write(d.admin, d.usdc, TestUSDC.abi, 'mint', [agentAddr, 10_000n]);
+    const signature = await privateKeyToAccount(agentKey).signTypedData({ domain: { name: usdc.name, version: usdc.version, chainId: 31337, verifyingContract: usdc.address }, types: { TransferWithAuthorization: ['from:address', 'to:address', 'value:uint256', 'validAfter:uint256', 'validBefore:uint256', 'nonce:bytes32'].map((x) => ({ name: x.split(':')[0], type: x.split(':')[1] })) }, primaryType: 'TransferWithAuthorization', message: z });
+    expect(await code((agent as any).call('POST', '/agent/change', { value: '10000', validAfter: '0', validBefore: '9999999999', nonce: z.nonce, signature }))).toBe('change_refused'); expect(await cash(agentAddr)).toBe(10_000n); await agent.returnChange();
+  });
+  it('fits inside small limits, and gives the numbers when it cannot', async () => {
+    const a = paying(), spent = BigInt((await agent.status()).spentToday); await own('setLimits', [1n, limits(0.05, 60, 200, 20)]);
+    let p: any; expect((await a.fetch('http://x402.test/v', {}, { allowExact: true, onPaid: (x) => { p = x; } })).status).toBe(200); expect(BigInt(p.topUp.amount) + BigInt(p.topUp.fee) <= usd(0.05)).toBe(true); expect(BigInt(p.topUp.amount) > usd(0.049)).toBe(true); expect(BigInt((await agent.status()).spentToday) - spent <= usd(0.05)).toBe(true);
+    await agent.returnChange(); await own('setLimits', [1n, limits(0.005, 60, 200, 20)]); const e: any = await a.fetch('http://x402.test/v', {}, { allowExact: true }).catch((x) => x); expect(e.code).toBe('over_payment_limit'); expect(e.message).toBe('This is $0.01015 with the fee. The agent may spend up to $0.005 in one payment.');
+    await own('setLimits', [1n, limits(20, 60, 200, 20)]); expect(await honest()).toBe(true);
+  });
+  it('goes back to larger sales after thirty small ones in a day', async () => {
+    const q = (await db()).query; expect(BigInt((await agent.status()).minimumSale)).toBe(usd(0.1)); const [{ id }] = await q("select id from payments where payee = signer order by created_at desc limit 1"); await q("insert into payments (id, rail, account, agent_id, signer, payee, amount, fee, max_fee, ref, signature, status, in_stock) select 'pay_small' || n, rail, account, agent_id, signer, payee, 1, 0, 0, ref, signature, 'settled', false from payments, generate_series(1, 30) n where id = $1", [id]);
+    expect(BigInt((await agent.status()).minimumSale)).toBe(usd(0.5)); expect(await code(agent.pay({ payee: user(9).address, amount: usd(0.2) }, { rail: 'stock' }))).toBe('below_minimum'); await q("delete from payments where id like 'pay_small%'");
   });
 });
 

@@ -1,4 +1,4 @@
-import { decodeErrorResult, encodeFunctionData, getAddress, hashTypedData, isAddress, keccak256, parseTransaction, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
+import { decodeErrorResult, encodeFunctionData, getAddress, hashTypedData, isAddress, keccak256, parseAbi, parseTransaction, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
 import { RovixAccountAbi, RovixDeskAbi, RovixEarnAbi, RovixReserveAbi, RovixSettlementAbi, RovixSharesAbi, RovixVaultAbi } from '@contracts/abi';
 import { merkleTree, paymentTypedData, receiptLeaf, refFor, sharePaymentTypedData, stockPaymentTypedData, voucherTypedData } from '@rovix/sdk';
 import { DAY, MONTH, evaluate, windowStart, type PolicyState } from '@/lib/policy';
@@ -85,7 +85,7 @@ export async function quote(agent: Row, input: { rail: Rail; stock?: string; sto
   const sale = input.rail === 'stock' ? await offer(q, agent, t.amount + fee, input.stock) : null;
   const share = input.rail === 'shares' ? await shareOffer(q, agent, t.amount, fee, { order: input.stocks?.length ? input.stocks : input.stock ? [input.stock] : undefined, accepted: t.stocks, inStock: input.inStock }) : null;
   const decision = evaluate(await policyState(q, agent, input.rail, t.payee, (sale ?? share)?.spendable), { payee: t.payee, category: t.category, amount: t.amount, fee });
-  const small = !decision.ok || input.rail === 'credits' ? null : sale || (share && !share.inStock) ? tooSmallToSell(t.amount) : await tooSmall(q, agent.account, t.amount);
+  const small = !decision.ok || input.rail === 'credits' ? null : sale || (share && !share.inStock) ? await tooSmallToSell(q, agent, t) : await tooSmall(q, agent, t);
   const c = await getContracts();
   const base = { rail: input.rail, payee: getAddress(t.payee), amount: t.amount.toString(), fee: fee.toString(), feeBps: bps, total: (t.amount + fee).toString(), requestId: t.requestId, allowed: decision.ok && !small, reason: small ? { check: 'minimum', code: small.code, message: small.message } : decision.ok ? null : { check: decision.check, code: decision.code, message: decision.message } };
   if (input.rail === 'credits') {
@@ -97,8 +97,10 @@ export async function quote(agent: Row, input: { rail: Rail; stock?: string; sto
 
 /** Rovix pays the gas for account payments, so very small ones have to use credits. */
 const SMALL = 200_000n, SMALL_PER_DAY = 200;
-async function tooSmall(q: Query, account: string, amount: bigint): Promise<ApiError | null> {
-  const min = env().minPayment;
+/** Money an agent moves to its own wallet, for services that only take standard x402. It may be small, so that it fits inside small limits. */
+const isTopUp = (agent: Row, t: { payee: string }) => t.payee === lower(agent.signer), CENT = 10_000n;
+async function tooSmall(q: Query, agent: Row, t: { payee: string; amount: bigint }): Promise<ApiError | null> {
+  const min = isTopUp(agent, t) ? CENT : env().minPayment, { amount } = t, { account } = agent;
   if (amount < min) return new ApiError(400, 'below_minimum', `Payments from the account start at ${formatUsd(min)}. Use credits for smaller ones.`, { minimum: min.toString() });
   if (amount >= SMALL) return null;
   const [{ n }] = await q("select count(*)::int as n from payments where account = $1 and (rail = 'account' or (rail = 'shares' and in_stock)) and amount < $2 and created_at > now() - interval '1 day'", [account, SMALL]);
@@ -106,8 +108,21 @@ async function tooSmall(q: Query, account: string, amount: bigint): Promise<ApiE
 }
 
 /** Selling a stock takes more gas than a plain payment, and Rovix pays it. */
-const SMALLEST_SALE = 500_000n;
-const tooSmallToSell = (amount: bigint) => (amount < SMALLEST_SALE ? new ApiError(400, 'below_minimum', `Payments from a stock start at ${formatUsd(SMALLEST_SALE)}.`, { minimum: SMALLEST_SALE.toString() }) : null);
+const SMALL_SALE = 500_000n, SMALL_SALES_PER_DAY = 30, USUAL_TOP_UP = 100_000n;
+const smallSales = async (q: Query, account: string): Promise<number> => (await q("select count(*)::int as n from payments where account = $1 and (rail = 'stock' or (rail = 'shares' and not in_stock)) and status <> 'failed' and amount < $2 and created_at > now() - interval '1 day'", [account, SMALL_SALE]))[0].n;
+async function tooSmallToSell(q: Query, agent: Row, t: { payee: string; amount: bigint }): Promise<ApiError | null> {
+  const least = isTopUp(agent, t) ? CENT : env().minPayment;
+  if (t.amount < least) return new ApiError(400, 'below_minimum', `Payments from a stock start at ${formatUsd(least)}.`, { minimum: least.toString() });
+  if (t.amount >= SMALL_SALE || (await smallSales(q, agent.account)) < SMALL_SALES_PER_DAY) return null;
+  return new ApiError(429, 'below_minimum', `This account has sold stock for less than ${formatUsd(SMALL_SALE)} ${SMALL_SALES_PER_DAY} times in a day. Sales of ${formatUsd(SMALL_SALE)} or more still work.`, { minimum: SMALL_SALE.toString() });
+}
+
+/** How much an agent should move to its own wallet at a time: enough for several calls, and never more than its limits or its money allow. */
+export async function topUps(q: Query, agent: Row, room: bigint, usdc: bigint, stock: bigint | null) {
+  const bps = await feeBpsFor(q, await ownerOf(q, agent.account)), min = (...xs: bigint[]) => xs.reduce((a, b) => (a < b ? a : b));
+  const fits = (n: bigint) => { let x = (n * 10_000n) / BigInt(10_000 + bps); while (x > 0n && x + feeFor(x, bps) > n) x--; return x; }, size = (usual: bigint, money: bigint) => { const x = min(usual, fits(min(room, money))); return x > CENT ? x : CENT; };
+  return { minimumPayment: size(env().minPayment, usdc), minimumSale: size((await smallSales(q, agent.account)) < SMALL_SALES_PER_DAY ? USUAL_TOP_UP : SMALL_SALE, stock ?? room) };
+}
 
 async function requireCredits(q: Query, t: Target) {
   const [last] = await q("select ok from reconciliations where scope = 'reserve' order by id desc limit 1");
@@ -175,9 +190,9 @@ export async function authorize(agentId: string, input: PayInput): Promise<{ pay
     const decision = evaluate({ ...(await policyState(q, agent, input.rail, t.payee, (sale ?? share)?.spendable)), signatureValid }, { payee: t.payee, category: t.category, amount: t.amount, fee });
     if (!decision.ok) throw new ApiError(decision.check === 'credentials' ? 401 : 403, decision.code, decision.message, { check: decision.check });
 
-    if (sale) { const small = tooSmallToSell(t.amount); if (small) throw small; if (sale.maxIn > sale.units) throw new ApiError(403, 'over_stock_budget', `The agent may not sell that much ${sale.symbol}.`); }
-    if (share) { if (share.maxIn > share.free) throw new ApiError(403, 'over_stock_budget', `The agent may not use that much ${share.symbol}.`); if (!share.inStock) { const small = tooSmallToSell(t.amount); if (small) throw small; } }
-    if (input.rail === 'account' || share?.inStock) { const small = await tooSmall(q, agent.account, t.amount); if (small) throw small; }
+    if (sale) { const small = await tooSmallToSell(q, agent, t); if (small) throw small; if (sale.maxIn > sale.units) throw new ApiError(403, 'over_stock_budget', `The agent may not sell that much ${sale.symbol}.`); }
+    if (share) { if (share.maxIn > share.free) throw new ApiError(403, 'over_stock_budget', `The agent may not use that much ${share.symbol}.`); if (!share.inStock) { const small = await tooSmallToSell(q, agent, t); if (small) throw small; } }
+    if (input.rail === 'account' || share?.inStock) { const small = await tooSmall(q, agent, t); if (small) throw small; }
 
     const id = newId('pay'), credits = input.rail === 'credits';
     const [payment] = await q(
@@ -563,6 +578,33 @@ export async function sendStatements(): Promise<number> {
     await finishSent(); if (await gasIsShort()) return 0;
     return postStatements(SITE, (registry, args, id) => send('statement', reputationAbi, 'giveFeedback', args, 450_000n, { statement: id }, async (q) => { await q('update statements set sent_at = now() where id = $1', [id]); }, registry));
   })) ?? 0;
+}
+
+const usdcAbi = parseAbi(['function transferWithAuthorization(address from, address to, uint256 value, uint256 validAfter, uint256 validBefore, bytes32 nonce, bytes signature)', 'function name() view returns (string)', 'function version() view returns (string)', 'function balanceOf(address) view returns (uint256)']);
+const CHANGE_PER_DAY = 10;
+
+/** What sits in the agent's own wallet, and what it signs to send that back. */
+export async function changeOf(agent: Row) {
+  const { usdc } = await getContracts(), p = pub(), get = (functionName: 'name' | 'version') => p.readContract({ address: usdc, abi: usdcAbi, functionName });
+  const [amount, name, version] = await Promise.all([p.readContract({ address: usdc, abi: usdcAbi, functionName: 'balanceOf', args: [getAddress(agent.signer)] }), get('name'), get('version').catch(() => '2')]);
+  return { amount, to: getAddress(agent.account), usdc: { address: usdc, name, version } };
+}
+
+/** Send an agent's change back to the account it came from. The agent signs, Rovix pays the gas, and it can go nowhere else. */
+export async function returnChange(agent: Row, b: { value: string; validAfter: string; validBefore: string; nonce: Hex; signature: Hex }) {
+  const { usdc } = await getContracts(), d = await db(), value = BigInt(b.value), args = [getAddress(agent.signer), getAddress(agent.account), value, BigInt(b.validAfter), BigInt(b.validBefore), b.nonce, b.signature] as const;
+  if (value < CENT) throw new ApiError(400, 'below_minimum', `There has to be at least ${formatUsd(CENT)} to send back.`);
+  const [{ n }] = await d.query("select count(*)::int as n from settlement_txs where kind = 'change' and payload->>'agent' = $1 and created_at > now() - interval '1 day'", [agent.id]);
+  if (n >= CHANGE_PER_DAY) throw new ApiError(429, 'too_many_requests', `An agent can send its change back ${CHANGE_PER_DAY} times a day.`);
+  try { await pub().call({ account: operator().address, to: usdc, gas: 300_000n, data: encodeFunctionData({ abi: usdcAbi, functionName: 'transferWithAuthorization', args }) }); } catch { throw new ApiError(400, 'change_refused', 'USDC did not accept this. The agent may hold less than that, or the signature is wrong.'); }
+  for (const until = Date.now() + 25_000; Date.now() < until; await pause(env().network.id === 31337 ? 60 : 600)) {
+    const hash = await withLease('settle', 60, async () => { await finishSent(); if (await gasIsShort()) throw new ApiError(503, 'network_busy', 'Rovix cannot send this right now. Your money is where it was.'); const h = await send('change', usdcAbi, 'transferWithAuthorization', [...args], 200_000n, { agent: agent.id }, async () => {}, usdc); await finishSent(); return h; });
+    if (!hash) continue;
+    const r = await pub().getTransactionReceipt({ hash }).catch(() => null);
+    if (r && r.status !== 'success') throw new ApiError(400, 'change_refused', 'USDC refused the transfer. The money is where it was.');
+    return { returned: value, status: r ? 'settled' : 'submitted', txHash: hash };
+  }
+  throw new ApiError(503, 'network_busy', 'Other payments are going first. Try again in a minute.');
 }
 
 /** Wait for a payment to reach a final state, for callers who want the answer inline. */

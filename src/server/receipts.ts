@@ -19,6 +19,14 @@ export async function issueReceipt(q: Query, paymentId: string): Promise<Receipt
   return receipt;
 }
 
+/** The receipt for something an agent bought from its own wallet, once Base shows it was paid. */
+export async function issuePurchaseReceipt(q: Query, u: Record<string, any>, agentId: bigint): Promise<Receipt> {
+  const body = { id: newId('rct'), paymentId: u.id as string, rail: 'x402' as const, chainId: env().network.id, account: getAddress(u.account), agentId: agentId.toString(), payee: getAddress(u.payee), amount: u.amount.toString(), fee: '0', ref: zeroHash as Hex, txHash: u.tx_hash as Hex, issuedAt: Math.floor(Date.now() / 1000) };
+  const signer = receiptSigner(), receipt: Receipt = { ...body, hash: receiptHash(body), signature: await signer.signTypedData(receiptTypedData(body)), signer: signer.address };
+  await q('insert into receipts (id, payment_id, data, hash) values ($1,$2,$3,$4)', [receipt.id, u.id, JSON.stringify(receipt), receipt.hash]);
+  return receipt;
+}
+
 /** What an AI call used, hashed into its receipt so anyone holding both can check them. */
 export const usageRef = (c: { model: string; inputTokens: number; outputTokens: number }): Hex => refFor(`${c.model}|${c.inputTokens}|${c.outputTokens}`);
 
@@ -44,5 +52,6 @@ export async function receiptWithProof(q: Query, id: string) {
     anchor = { batch: r.batch, root: tree.root, proof: tree.proof(r.position) };
   }
   const [call] = r.data.rail === 'models' ? await q('select model, input_tokens, output_tokens from ai_calls where id = $1', [r.payment_id]) : [];
-  return { receipt: r.data as Receipt, anchor, consumedAt: r.consumed_at as Date | null, call: call ? { model: call.model as string, inputTokens: call.input_tokens as number, outputTokens: call.output_tokens as number } : null };
+  const [buy] = r.data.rail === 'x402' ? await q('select url from purchases where id = $1', [r.payment_id]) : [], [top] = ['account', 'stock'].includes(r.data.rail) ? await q('select 1 from payments where id = $1 and payee = signer', [r.payment_id]) : [];
+  return { topUp: !!top, seller: (buy?.url as string | null) ?? null, receipt: r.data as Receipt, anchor, consumedAt: r.consumed_at as Date | null, call: call ? { model: call.model as string, inputTokens: call.input_tokens as number, outputTokens: call.output_tokens as number } : null };
 }

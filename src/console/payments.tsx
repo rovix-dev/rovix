@@ -7,7 +7,7 @@ import { call, useLoad, useRovix } from './state';
 import { shares } from './use-stocks';
 import { Addr, Dialog, Empty, Fold, Skeleton, Tag, short, usd, when } from './ui';
 
-interface P { id: string; agentName: string; payee: string; payeeName: string | null; serviceName: string | null; category: Category | null; amount: string; fee: string; total: string; refunded: string; rail: string; status: string; failure: { message: string } | null; txHash: string | null; receiptId: string | null; stock: { symbol: string; spent: string | null; inStock: boolean } | null; direct: boolean; createdAt: string; settledAt: string | null }
+interface P { id: string; agentName: string; payee: string; payeeName: string | null; serviceName: string | null; category: Category | null; amount: string; fee: string; total: string; refunded: string; rail: string; status: string; failure: { message: string } | null; txHash: string | null; receiptId: string | null; stock: { symbol: string; spent: string | null; inStock: boolean } | null; direct: boolean; topUp?: boolean; url?: string | null; createdAt: string; settledAt: string | null }
 
 export function Payments() {
   const { data } = useRovix(), [agent, setAgent] = useState(''), [status, setStatus] = useState(''), [ai, setAi] = useState(false), both = data!.agents.some((a) => a.aiCalls > 0);
@@ -30,17 +30,18 @@ export function PaymentTable({ agent = '', status = '', limit = 50 }: { agent?: 
     {open && <PaymentDialog p={open} onClose={() => setOpen(null)} />}</>;
 }
 
-const title = (p: P) => (p.rail === 'models' ? 'AI models' : p.serviceName ?? p.payeeName ?? short(p.payee));
-const PAID_FROM: Record<string, string> = { account: 'Account', credits: 'Credits', models: 'Account, for many AI calls at once' };
+const title = (p: P) => (p.rail === 'models' ? 'AI models' : p.topUp ? 'Top-up for x402 calls' : p.serviceName ?? p.payeeName ?? short(p.payee));
+const PAID_FROM: Record<string, string> = { account: 'Account', credits: 'Credits', models: 'Account, for many AI calls at once', own: 'The agent\u2019s own wallet' };
 const Rows = ({ of }: { of: (false | null | undefined | '' | [string, React.ReactNode])[] }) => <table className="rows"><tbody>{(of.filter(Boolean) as [string, React.ReactNode][]).map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}</tbody></table>;
 
 function PaymentDialog({ p, onClose }: { p: P; onClose(): void }) {
-  const { data } = useLoad<{ entries: { id: string; type: string; lines: { account: string; amount: string }[] }[] }>(`/account/ledger?payment=${p.id}`), { data: d } = useRovix();
+  const { data } = useLoad<{ entries: { id: string; type: string; lines: { account: string; amount: string }[] }[] }>(p.rail === 'own' ? null : `/account/ledger?payment=${p.id}`), { data: d } = useRovix();
   const name = (a: string) => { const [k, x, y] = a.split(':'); const g = d!.agents.find((z) => z.id === x)?.name ?? 'Agent'; return k === 'agent' ? (y === 'ai' ? `${g}, used on AI` : y ? `${g}, being paid` : g) : k === 'vault' ? 'USDC in your account' : k === 'credits' ? (y ? 'Agent credits' : 'Free credits') : k === 'owed' ? 'Owed to the provider' : k === 'reserve' ? 'Credit reserve' : k === 'revenue' || k === 'income' || k === 'fees' ? (k === 'revenue' ? 'Rovix revenue contract' : 'Rovix fees') : k === 'free' ? 'Free money' : a; };
-  return <Dialog title={p.rail === 'models' ? 'AI models' : p.serviceName ?? p.payeeName ?? 'Payment'} onClose={onClose} wide>
+  return <Dialog title={p.rail === 'models' ? 'AI models' : p.topUp ? 'Top-up for x402 calls' : p.serviceName ?? p.payeeName ?? 'Payment'} onClose={onClose} wide>
+    {p.topUp && <p style={{ marginBottom: 14 }}>This moved money to {p.agentName}&rsquo;s own wallet. What it bought from there is listed on its own, with the seller.</p>}
     <Rows of={[['Status', <Tag key="s" s={p.status} />], p.failure && ['Why', p.failure.message], ['Amount', usd(p.amount)], ['Fee', usd(p.fee)], p.refunded !== '0' && ['Refunded', usd(p.refunded)], ['Agent', p.agentName], ['When', when(p.createdAt)], p.receiptId && ['Receipt', <Link key="r" href={`/receipt/${p.receiptId}`}>Open receipt</Link>]]} />
-    <Fold title="Details"><Rows of={[['Paid to', <Addr key="a" value={p.payee} />], p.category && ['Type', CATEGORY_NAMES[p.category]], ['Paid from', p.stock ? `${p.stock.spent ? shares(p.stock.spent) : 'Some'} ${p.stock.symbol}, ${p.stock.inStock ? 'handed over as it is' : 'sold for it'}` : PAID_FROM[p.rail]], p.direct && ['Sent', 'By the agent itself, not through Rovix'], p.settledAt && ['Finished', when(p.settledAt)], p.txHash && ['Transaction', <Addr key="t" value={p.txHash} kind="tx" />]]} />
-      <h3 className="d d3" style={{ margin: '28px 0 8px' }}>Where the money moved</h3>
-      {!data ? <Skeleton rows={3} /> : <table className="rows"><thead><tr><th scope="col">Account</th><th scope="col" className="num">In</th><th scope="col" className="num">Out</th></tr></thead><tbody>{[...data.entries].reverse().flatMap((e) => e.lines.map((l, i) => <tr key={`${e.id}-${i}`}><td>{name(l.account)}</td><td className="num">{l.amount[0] !== '-' ? usd(l.amount) : ''}</td><td className="num">{l.amount[0] === '-' ? usd(l.amount.slice(1)) : ''}</td></tr>))}</tbody></table>}</Fold>
+    <Fold title="Details"><Rows of={[[p.topUp ? 'Moved to' : 'Paid to', <Addr key="a" value={p.payee} />], p.url && ['Service', <span key="u" style={{ overflowWrap: 'anywhere' }}>{p.url}, as the agent named it</span>], p.category && ['Type', CATEGORY_NAMES[p.category]], ['Paid from', p.stock ? `${p.stock.spent ? shares(p.stock.spent) : 'Some'} ${p.stock.symbol}, ${p.stock.inStock ? 'handed over as it is' : 'sold for it'}` : PAID_FROM[p.rail]], p.direct && ['Sent', 'By the agent itself, not through Rovix'], p.settledAt && ['Finished', when(p.settledAt)], p.txHash && ['Transaction', <Addr key="t" value={p.txHash} kind="tx" />]]} />
+      {p.rail !== 'own' && <h3 className="d d3" style={{ margin: '28px 0 8px' }}>Where the money moved</h3>}
+      {p.rail === 'own' ? null : !data ? <Skeleton rows={3} /> : <table className="rows"><thead><tr><th scope="col">Account</th><th scope="col" className="num">In</th><th scope="col" className="num">Out</th></tr></thead><tbody>{[...data.entries].reverse().flatMap((e) => e.lines.map((l, i) => <tr key={`${e.id}-${i}`}><td>{name(l.account)}</td><td className="num">{l.amount[0] !== '-' ? usd(l.amount) : ''}</td><td className="num">{l.amount[0] === '-' ? usd(l.amount.slice(1)) : ''}</td></tr>))}</tbody></table>}</Fold>
   </Dialog>;
 }

@@ -47,7 +47,7 @@ export interface VoucherMessage { holder: Address; signer: Address; payee: Addre
 
 /** A receipt as it travels in JSON. `txHash` is zero for credit payments and AI calls, which settle later, many at a time. */
 export interface Receipt {
-  id: string; paymentId: string; rail: 'account' | 'credits' | 'stock' | 'models'; chainId: number;
+  id: string; paymentId: string; rail: 'account' | 'credits' | 'stock' | 'models' | 'x402'; chainId: number;
   account: Address; agentId: string; payee: Address; amount: string; fee: string; ref: Hex; txHash: Hex; issuedAt: number;
   hash: Hex; signature: Hex; signer: Address;
 }

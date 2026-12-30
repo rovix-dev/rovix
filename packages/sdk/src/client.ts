@@ -17,7 +17,15 @@ export interface PayOptions {
   idempotencyKey?: string; maxTotal?: bigint; timeoutMs?: number;
 }
 /** `allowExact` lets the agent pay standard x402 services from its own key. */
-export type FetchOptions = Omit<PayOptions, 'idempotencyKey'> & { allowExact?: boolean };
+export type FetchOptions = Omit<PayOptions, 'idempotencyKey'> & { allowExact?: boolean; /** Told what a call cost, once it is paid. Waits a few seconds for the receipt. */ onPaid?: (p: Paid) => void };
+/** What one call cost, who was paid, and where the money came from. In USDC base units. */
+export interface Paid {
+  amount: string; payee: Address; url: string | null; receiptId: string | null;
+  /** The money moved to the agent's own wallet for this call, where a service takes only standard x402. */
+  topUp: Payment | null;
+  /** USDC left in the agent's own wallet, used first for the next such call. */
+  left: string | null;
+}
 
 export interface RovixOptions {
   /** The Rovix account that funds this agent. */
@@ -48,6 +56,7 @@ export class RovixError extends Error {
   constructor(public code: string, message: string, public status = 0, public detail: Record<string, any> = {}) { super(message); this.name = 'RovixError'; }
 }
 
+const TRANSFER_WITH_AUTHORIZATION = { TransferWithAuthorization: [{ name: 'from', type: 'address' }, { name: 'to', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'validAfter', type: 'uint256' }, { name: 'validBefore', type: 'uint256' }, { name: 'nonce', type: 'bytes32' }] } as const;
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 const randomNonce = () => BigInt(`0x${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`);
 
@@ -170,12 +179,13 @@ export class Rovix {
     if (!header) return first;
     let need: any;
     try { need = decode(header); } catch { throw new RovixError('bad_402', 'The service sent a payment request that could not be read.', 402); }
-    const { proof, drew } = await this.answer(need, opts), headers = new Headers(init.headers);
+    const { proof, drew, paid } = await this.answer(need, opts), headers = new Headers(init.headers);
     headers.set('payment-signature', encode(proof));
     let answer = await this.http(input, { ...init, headers });
     // Money drawn a moment ago may not have reached the service's view of Base yet. Asking again
     // sends the same signed payment, which USDC accepts only once, so this can never pay twice.
     for (const wait of drew ? [1000, 2000, 4000] : []) { if (answer.status !== 402) break; await sleep(wait); answer = await this.http(input, { ...init, headers }); }
+    if (answer.status !== 402) await this.report(paid, String(input), () => decode(answer.headers.get('payment-response') ?? answer.headers.get('x-payment-response') ?? ''), opts);
     return answer;
   }
 
@@ -186,38 +196,65 @@ export class Rovix {
   async callTool<T extends { isError?: boolean; structuredContent?: any; content?: any; _meta?: any }>(client: { callTool(p: any): Promise<T> }, params: { name: string; arguments?: Record<string, unknown>; _meta?: Record<string, unknown> }, opts: FetchOptions = {}): Promise<T> {
     const first = await client.callTool(params), need = asked(first);
     if (!need) return first;
-    const { proof, drew } = await this.answer(need, opts), again = () => client.callTool({ ...params, _meta: { ...params._meta, 'x402/payment': proof } });
+    const { proof, drew, paid } = await this.answer(need, opts), again = () => client.callTool({ ...params, _meta: { ...params._meta, 'x402/payment': proof } });
     let answer = await again();
     for (const wait of drew ? [1000, 2000, 4000] : []) { if (!asked(answer)) break; await sleep(wait); answer = await again(); }
+    if (!asked(answer)) await this.report(paid, String(need.resource?.url ?? ''), () => answer._meta?.['x402/payment-response'], opts);
     return answer;
   }
 
+  /** Tells Rovix which service a payment from the agent's own wallet was for, so its owner sees a name and gets a receipt. Never stops the call. */
+  private async report(paid: Paid, url: string, said: () => any, opts: FetchOptions) {
+    paid.url = /^https?:\/\//.test(url) ? url : null;
+    if (!paid.receiptId && paid.url) {
+      let tx: unknown; try { tx = said()?.transaction; } catch {}
+      const body = { payee: paid.payee, amount: paid.amount, url: paid.url, wait: !!opts.onPaid, ...(typeof tx === 'string' && /^0x[0-9a-fA-F]{64}$/.test(tx) ? { txHash: tx } : {}) };
+      const told = await Promise.race([this.call('POST', '/agent/purchases', body).catch(() => null), sleep(opts.onPaid ? 15_000 : 3_000)]) as any;
+      paid.receiptId = told?.purchase?.receiptId ?? null;
+    }
+    opts.onPaid?.(paid);
+  }
+
+  /**
+   * Send what is left in the agent's own wallet back to its owner's account. Costs the agent no gas.
+   * Returns the amount, and the transaction.
+   */
+  async returnChange(): Promise<{ returned: string; status: 'settled' | 'submitted'; txHash: Hex }> {
+    const { amount, to, usdc } = await this.call('GET', '/agent/change'), known = (await this.config()).contracts.usdc;
+    // The money can only go to the account this agent belongs to, in the token it already knows.
+    if (getAddress(to) !== this.account || getAddress(usdc.address) !== getAddress(known)) throw new RovixError('bad_quote', 'Rovix asked for the change to go somewhere else, so it was not signed.');
+    if (BigInt(amount) < 10_000n) throw new RovixError('no_change', 'There is nothing to send back.');
+    const now = Math.floor(Date.now() / 1000), nonce = `0x${randomNonce().toString(16).padStart(64, '0')}` as Hex, m = { from: this.signer.address, to: this.account, value: BigInt(amount), validAfter: BigInt(now - 600), validBefore: BigInt(now + 600), nonce };
+    const signature = await this.signer.signTypedData({ domain: { name: usdc.name, version: usdc.version, chainId: await this.chain(), verifyingContract: getAddress(known) }, types: TRANSFER_WITH_AUTHORIZATION, primaryType: 'TransferWithAuthorization', message: m });
+    return this.call('POST', '/agent/change', { value: m.value, validAfter: m.validAfter, validBefore: m.validBefore, nonce, signature });
+  }
+
   /** Pays what a 402 asks for, and returns the proof to send back. */
-  private async answer(need: any, opts: FetchOptions): Promise<{ proof: object; drew: boolean }> {
+  private async answer(need: any, opts: FetchOptions): Promise<{ proof: object; drew: boolean; paid: Paid }> {
     const accepts: any[] = Array.isArray(need?.accepts) ? need.accepts : [];
     const network = `eip155:${await this.chain()}`;
 
     const ours = accepts.find((a) => a.scheme === 'rovix' && a.network === network && a.extra?.requestId);
-    let accepted: any, payload: any, drew = false;
+    let accepted: any, payload: any, drew = false, paid: Paid;
     if (ours) {
-      const { allowExact: _, ...how } = opts, paid = await this.pay({ requestId: String(ours.extra.requestId) }, how);
-      accepted = ours; payload = { receiptId: paid.receipt.id, receipt: paid.receipt };
+      const { allowExact: _, onPaid: __, ...how } = opts, p = await this.pay({ requestId: String(ours.extra.requestId) }, how);
+      accepted = ours; payload = { receiptId: p.receipt.id, receipt: p.receipt }; paid = { amount: p.total, payee: p.payee, url: null, receiptId: p.receipt.id, topUp: null, left: null };
     } else {
       // A service can list several tokens. Take the one in USDC when there is one.
       const works = accepts.filter((a) => a.scheme === 'exact' && a.network === network && (a.extra?.assetTransferMethod ?? 'eip3009') === 'eip3009'), usdc = String((await this.config()).contracts.usdc).toLowerCase();
       const exact = works.find((a) => String(a.asset).toLowerCase() === usdc) ?? works[0];
       if (!exact) throw new RovixError('unsupported_payment', `This service does not offer a way to pay that works on ${network}.`, 402, { accepts });
       if (!opts.allowExact) throw new RovixError('exact_not_enabled', "This service takes standard x402 payments. Pass allowExact: true to pay it from the agent's own key.", 402);
-      ({ accepted, payload, drew } = await this.payExact(exact, opts));
+      ({ accepted, payload, paid } = await this.payExact(exact, opts)); drew = !!paid.topUp;
     }
-    return { proof: { x402Version: 2, resource: need.resource, accepted, payload, ...(need.extensions ? { extensions: need.extensions } : {}) }, drew };
+    return { proof: { x402Version: 2, resource: need.resource, accepted, payload, ...(need.extensions ? { extensions: need.extensions } : {}) }, drew, paid };
   }
 
   /**
    * Standard x402 "exact" payments must be signed by a plain key, so the agent first
    * draws what it needs to its own address, under all of its limits, and then signs.
-   * Draws have a minimum, higher when a stock is sold for them, and anything left over is used
-   * for the next such payment.
+   * A draw covers a few calls, or less where the agent's limits are small, and what is left over is
+   * used first for the next such payment. `returnChange()` sends it back.
    * With approved payees on, the owner has to approve the agent's own address for this.
    */
   private async payExact(exact: any, opts: PayOptions) {
@@ -228,23 +265,23 @@ export class Rovix {
     const value = BigInt(exact.amount);
     if (maxTotal !== undefined && value > maxTotal) throw new RovixError('over_max_total', `This costs ${value}, which is more than the ${maxTotal} you allowed.`);
     // Use what is left at the agent's address first, and draw at least the minimum.
-    const { ownBalance, minimumPayment, minimumSale } = await this.status(), short = value - BigInt(ownBalance);
+    const { ownBalance, minimumPayment, minimumSale } = await this.status(), short = value - BigInt(ownBalance); let topUp: Payment | null = null;
     if (short > 0n) {
       const draw = (least: string | undefined) => { const min = BigInt(least ?? minimumPayment); return { payee: this.signer.address, amount: short > min ? short : min }; }, order = { stock: opts.stock, stocks: opts.stocks };
       const chosen = opts.rail === 'stock' || !!opts.stock || !!opts.stocks?.length, sale = draw(minimumSale);
       const sells = async () => (await this.quote(sale, await this.fromStock(sale, order), order).catch(() => null))?.allowed;
-      if (chosen || ((await this.quote(draw(minimumPayment), 'account').catch(() => null))?.reason?.code === 'insufficient_funds' && (await sells()))) await this.pay(sale, { ...order, rail: 'stock' });
-      else await this.pay(draw(minimumPayment), { rail: 'account' });
+      if (chosen || ((await this.quote(draw(minimumPayment), 'account').catch(() => null))?.reason?.code === 'insufficient_funds' && (await sells()))) topUp = await this.pay(sale, { ...order, rail: 'stock' });
+      else topUp = await this.pay(draw(minimumPayment), { rail: 'account' });
     }
     const now = Math.floor(Date.now() / 1000), nonce = `0x${randomNonce().toString(16).padStart(64, '0')}` as Hex;
     const authorization = { from: this.signer.address, to: getAddress(exact.payTo), value: value.toString(), validAfter: String(now - 600), validBefore: String(now + Math.min(Number(exact.maxTimeoutSeconds) || 60, 600)), nonce };
     const signature = await this.signer.signTypedData({
       domain: { name: exact.extra?.name, version: exact.extra?.version, chainId: await this.chain(), verifyingContract: c.contracts.usdc },
-      types: { TransferWithAuthorization: [{ name: 'from', type: 'address' }, { name: 'to', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'validAfter', type: 'uint256' }, { name: 'validBefore', type: 'uint256' }, { name: 'nonce', type: 'bytes32' }] },
+      types: TRANSFER_WITH_AUTHORIZATION,
       primaryType: 'TransferWithAuthorization',
       message: { from: authorization.from, to: authorization.to, value, validAfter: BigInt(authorization.validAfter), validBefore: BigInt(authorization.validBefore), nonce },
     });
-    return { accepted: exact, payload: { signature, authorization }, drew: short > 0n };
+    return { accepted: exact, payload: { signature, authorization }, paid: { amount: value.toString(), payee: authorization.to, url: null, receiptId: null, topUp, left: (BigInt(ownBalance) + BigInt(topUp?.amount ?? 0) - value).toString() } };
   }
 
   private async pickRail(target: PayTarget): Promise<Path> {

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { formatUsd } from '@/lib/money';
 import { NETWORKS } from '@/lib/network';
 
-const KIND: Record<string, string> = { account: 'Payment', credits: 'Payment, in credits', stock: 'Payment', models: 'AI call' };
+const KIND: Record<string, string> = { account: 'Payment', credits: 'Payment, in credits', stock: 'Payment', models: 'AI call', x402: 'x402 call' };
 const when = (d: string) => new Date(d).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 /** The public record, read live. An empty one says so instead of showing an example. */
@@ -29,7 +29,7 @@ export function Record() {
         {!d ? <span className="skel" /> : !d.seals.length ? <p className="lede">No seals yet. The first comes in the hour after the first receipt.</p> : <table className="rows"><thead><tr><th scope="col">When</th><th scope="col" className="num">Receipts</th><th scope="col" className="num">On Base</th></tr></thead><tbody>{d.seals.slice(0, 10).map((s: any) => <tr key={s.txHash}><th scope="row">{when(s.at)}</th><td className="num">{s.count.toLocaleString()}</td><td className="num">{link(s.txHash)}</td></tr>)}</tbody></table>}
       </section>
       <section className="sec paper split" aria-labelledby="latest"><div><h2 id="latest" className="d d2">Latest</h2><p className="lede" style={{ marginTop: 18 }}>What was paid for, never who paid. Only the owner has the receipt&rsquo;s link.</p></div>
-        {!d ? <span className="skel" /> : !d.latest.length ? <p className="lede">Nothing yet.</p> : <table className="rows"><thead className="sr"><tr><th>What</th><th>When</th><th>Amount</th></tr></thead><tbody>{d.latest.map((x: any, i: number) => <tr key={i}><th scope="row">{x.model ?? (x.stock ? `Payment from ${x.stock}` : KIND[x.kind])}</th><td>{when(x.at)}</td><td className="num">{formatUsd(x.total)}</td></tr>)}</tbody></table>}
+        {!d ? <span className="skel" /> : !d.latest.length ? <p className="lede">Nothing yet.</p> : <table className="rows"><thead className="sr"><tr><th>What</th><th>When</th><th>Amount</th></tr></thead><tbody>{d.latest.map((x: any, i: number) => <tr key={i}><th scope="row">{x.model ?? (x.topUp ? `Top-up${x.stock ? ` from ${x.stock}` : ''}` : x.stock ? `Payment from ${x.stock}` : KIND[x.kind])}</th><td>{when(x.at)}</td><td className="num">{formatUsd(x.total)}</td></tr>)}</tbody></table>}
       </section>
     </>
   );
