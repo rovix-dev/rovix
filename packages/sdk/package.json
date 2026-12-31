@@ -1,6 +1,6 @@
 {
   "name": "@rovix/sdk",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Give an AI agent its own spending account on Base, or charge agents for your API.",
   "type": "module",
   "main": "./dist/index.js",

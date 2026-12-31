@@ -18,8 +18,8 @@ export const isPublic = (ip: string) => { const v = isIP(ip); return v === 4 ? !
 
 const refuse = (why: string) => new ApiError(400, 'address_not_allowed', why), MOST = 1_000_000, WAIT = 30_000;
 /** `local` lets a copy that runs on a test chain reach a test service on the same machine. */
-export async function openWeb(to: string, init: { method?: string; headers?: HeadersInit; body?: unknown } = {}, local = false): Promise<Response> {
-  const method = (init.method ?? 'GET').toUpperCase(), headers = Object.fromEntries(new Headers(init.headers)), body = init.body == null ? undefined : String(init.body), until = Date.now() + WAIT;
+export async function openWeb(to: string, init: { method?: string; headers?: HeadersInit; body?: unknown } = {}, local = false, wait = WAIT): Promise<Response> {
+  const method = (init.method ?? 'GET').toUpperCase(), headers = Object.fromEntries(new Headers(init.headers)), body = init.body == null ? undefined : String(init.body), until = Date.now() + wait;
   let url: URL; try { url = new URL(to); } catch { throw refuse('That is not a web address.'); }
   for (let hops = 0; ; hops++) {
     const r = await once(url, method, headers, body, local, until), next = r.headers.get('location');

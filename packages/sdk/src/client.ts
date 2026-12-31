@@ -1,6 +1,8 @@
 import { getAddress, verifyTypedData, type Address, type Hex } from 'viem';
 import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
 import { paymentTypedData, receiptHash, receiptTypedData, requestMessage, sharePaymentTypedData, stockPaymentTypedData, tradeTypedData, voucherTypedData, type Receipt } from './protocol';
+import { RovixError } from './errors';
+import { VENICE, askPrivate, listPrivate, readCredit, type PrivateAnswer, type PrivateCredit, type PrivateMessage, type PrivateModel } from './private';
 
 /** What pays: the agent's USDC, its credits, or a tokenized stock the owner lets it use. */
 export type Rail = 'account' | 'credits' | 'stock';
@@ -52,9 +54,7 @@ export interface Quote {
 }
 export type PayTarget = { requestId: string } | { payee: string; amount: string | bigint; ref?: Hex };
 
-export class RovixError extends Error {
-  constructor(public code: string, message: string, public status = 0, public detail: Record<string, any> = {}) { super(message); this.name = 'RovixError'; }
-}
+export { RovixError };
 
 const TRANSFER_WITH_AUTHORIZATION = { TransferWithAuthorization: [{ name: 'from', type: 'address' }, { name: 'to', type: 'address' }, { name: 'value', type: 'uint256' }, { name: 'validAfter', type: 'uint256' }, { name: 'validBefore', type: 'uint256' }, { name: 'nonce', type: 'bytes32' }] } as const;
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
@@ -227,6 +227,73 @@ export class Rovix {
     const now = Math.floor(Date.now() / 1000), nonce = `0x${randomNonce().toString(16).padStart(64, '0')}` as Hex, m = { from: this.signer.address, to: this.account, value: BigInt(amount), validAfter: BigInt(now - 600), validBefore: BigInt(now + 600), nonce };
     const signature = await this.signer.signTypedData({ domain: { name: usdc.name, version: usdc.version, chainId: await this.chain(), verifyingContract: getAddress(known) }, types: TRANSFER_WITH_AUTHORIZATION, primaryType: 'TransferWithAuthorization', message: m });
     return this.call('POST', '/agent/change', { value: m.value, validAfter: m.validAfter, validBefore: m.validBefore, nonce, signature });
+  }
+
+  private listed?: { at: number; models: PrivateModel[] };
+  /** The private AI models this agent can ask, from Venice. */
+  async privateModels(): Promise<PrivateModel[]> {
+    if (!this.listed || Date.now() - this.listed.at > 300_000) this.listed = { at: Date.now(), models: await listPrivate(this.http) };
+    if (!this.listed.models.length) { this.listed = undefined; throw new RovixError('no_private_models', 'Venice lists no private models right now.'); }
+    return this.listed.models;
+  }
+  /** What this agent has left at Venice. */
+  privateCredit(): Promise<PrivateCredit> { return readCredit(this.http, this.signer); }
+
+  /**
+   * Ask a private model. Uses credit bought with `buyPrivateCredit()`, and never buys any itself:
+   * without credit it throws `credit_needed`. The question goes straight to Venice, not to Rovix.
+   */
+  async askPrivate(question: string | PrivateMessage[], opts: { model?: string; maxTokens?: number } = {}): Promise<PrivateAnswer> {
+    const all = await this.privateModels(), model = opts.model ? all.find((m) => m.id === opts.model) : all.find((m) => m.isDefault);
+    if (!model && !opts.model) throw new RovixError('choose_model', `Choose a model by name: ${all.map((m) => m.id).join(', ')}.`);
+    if (!model) throw new RovixError('not_private', `${opts.model} is not one of Venice's private models, so nothing was sent. Private ones: ${all.map((m) => m.id).join(', ')}.`);
+    return askPrivate(this.http, this.signer, model, typeof question === 'string' ? [{ role: 'user', content: question }] : question, opts.maxTokens ?? 2000);
+  }
+
+  private buying?: Promise<PrivateCredit & { paid: Paid | null }>;
+  private unsure = 0;
+  /**
+   * Buy credit at Venice for private AI: the least it sells, which is $5, under all of this agent's
+   * limits and from USDC or a stock. Credit cannot be sent back. With credit already there
+   * it buys nothing, unless `more` is true. `maxTotal` is the most it may cost, $5 if left out.
+   */
+  buyPrivateCredit(opts: Omit<FetchOptions, 'allowExact' | 'onPaid'> & { more?: boolean } = {}): Promise<PrivateCredit & { paid: Paid | null }> {
+    // Asked twice at once, bought once.
+    return (this.buying ??= this.buyCredit(opts).finally(() => { this.buying = undefined; }));
+  }
+  private async buyCredit({ more, ...opts }: Omit<FetchOptions, 'allowExact' | 'onPaid'> & { more?: boolean }): Promise<PrivateCredit & { paid: Paid | null }> {
+    const before = await this.privateCredit();
+    if (before.ready && !more) return { ...before, paid: null };
+    const unsure = () => new RovixError('credit_unsure', 'The payment to Venice was signed, but Venice has not shown the credit yet. Check the credit again in ten minutes, and do not buy more before then.');
+    if (Date.now() < this.unsure) throw unsure();
+    const url = `${VENICE}/x402/top-up`, unreachable = (e: unknown) => new RovixError('venice_unreachable', `Venice could not be reached, and nothing was paid: ${(e as Error).message}`);
+    const first = await this.http(url, { method: 'POST' }).catch((e) => { throw unreachable(e); });
+    let need: any; try { const h = first.headers.get('payment-required'); need = h ? decode(h) : await first.json(); } catch {}
+    if (first.status !== 402 || !Array.isArray(need?.accepts)) throw new RovixError('venice_error', `Venice did not say how to pay (status ${first.status}). Nothing was paid.`, first.status);
+    const { proof, drew, paid } = await this.answer(need, { ...opts, maxTotal: opts.maxTotal ?? 5_000_000n, allowExact: true });
+
+    // From here on the payment is signed. The same one is sent each time, and USDC takes it only once.
+    let answer: Response | undefined, refused = '';
+    for (const wait of [0, ...(drew ? [1000, 2000, 4000, 6000] : [])]) {
+      if (wait) await sleep(wait);
+      answer = await this.http(url, { method: 'POST', headers: { 'payment-signature': encode(proof) } }).catch(() => undefined);
+      if (!answer || ![400, 402].includes(answer.status)) break;
+      const b: any = await answer.clone().json().catch(() => null); refused = String(b?.details ?? b?.error?.message ?? b?.error ?? b?.code ?? '').replace(/\s+/g, ' ').slice(0, 200);
+    }
+    let after: PrivateCredit | undefined;
+    for (const wait of answer && [400, 402].includes(answer.status) ? [0] : [0, 1000, 2000, 3000]) {
+      if (wait) await sleep(wait);
+      after = await this.privateCredit().catch(() => undefined);
+      if (after && after.balance > before.balance) break;
+    }
+    if (!after || after.balance <= before.balance) {
+      // Whatever Venice said, it holds a signed payment for a few minutes. Nothing more is signed until that has run out.
+      this.unsure = Date.now() + 660_000;
+      if (answer && [400, 402].includes(answer.status)) throw new RovixError('credit_refused', `Venice did not take the payment${refused ? `: ${refused}` : ''}. The money should still be in this agent's own wallet. Wait ten minutes before trying again.`, answer.status);
+      throw unsure();
+    }
+    await this.report(paid, url, () => decode(answer?.headers.get('payment-response') ?? answer?.headers.get('x-payment-response') ?? ''), { ...opts, onPaid: () => {} });
+    return { ...after, paid };
   }
 
   /** Pays what a 402 asks for, and returns the proof to send back. */
