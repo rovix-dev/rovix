@@ -75,7 +75,7 @@ describe('Rovix inside Claude and ChatGPT', () => {
   it('shows the wallet, in words and as data', async () => {
     expect((await rpc(token, 'initialize', { protocolVersion: '2025-06-18' })).body.result).toMatchObject({ protocolVersion: '2025-06-18', serverInfo: { name: 'rovix' } });
     expect((await rpc(token, 'notifications/initialized', {}, null)).status).toBe(202);
-    expect((await rpc(token, 'tools/list')).body.result.tools.map((t: any) => t.name)).toEqual(['wallet_dashboard', 'activity', 'pause_agent', 'rovix_budget', 'rovix_fetch', 'rovix_token_verdict', 'rovix_pay_request', 'rovix_pay_address', 'rovix_return_change']);
+    expect((await rpc(token, 'tools/list')).body.result.tools.map((t: any) => t.name)).toEqual(['wallet_dashboard', 'activity', 'pause_agent', 'rovix_budget', 'rovix_fetch', 'rovix_token_verdict', 'rovix_private_credit', 'rovix_private_ask', 'rovix_pay_request', 'rovix_pay_address', 'rovix_return_change']);
     const p = await agent.pay({ payee: user(9).address, amount: usd(2) }); expect(p.status).toBe('settled');
     const w = await tool(token, 'wallet_dashboard'); expect(w.structuredContent).toMatchObject({ inAccount: '$97.97', frozen: false, agents: [{ name: 'Scout', status: 'active', spentToday: '$2.03' }] }); expect(w.content[0].text).toContain('Scout (active)');
     expect((await tool(token, 'activity', { agent: 'scout' })).structuredContent.activity).toHaveLength(1); expect((await tool(token, 'activity', { agent: 'nobody' })).isError).toBe(true);
