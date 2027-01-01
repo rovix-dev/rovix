@@ -1,5 +1,5 @@
 import { encodeAbiParameters, formatUnits, getAddress, keccak256, parseAbi, zeroAddress, type Address } from 'viem';
-import { RovixProtocolAbi, RovixRevenueAbi, RovixSettlementAbi, RovixSharesAbi } from '@contracts/abi';
+import { RovixProtocolAbi, RovixRevenueAbi, RovixSettlementAbi, RovixSharesV2Abi as RovixSharesAbi } from '@contracts/abi';
 import { db, type Query, type Row } from './db';
 import { env } from './env';
 import { getContracts, lower, operator, protocolAddress, pub } from './chain';

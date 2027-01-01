@@ -83,8 +83,15 @@ export const SHARE_STOCKS: StockInfo[] = [
   { symbol: 'ORCLc', name: 'Oracle', token: '0xb200000000000000000000347AFbA223D7B6b63C', pool: '0x62B5452E80E50B047dcF6dd3Fb6a1D266C678eB5', feed: '0xA38eE6B67F266FdAcAcf7555226C792c75104687' },
   { symbol: 'PLTRc', name: 'Palantir', token: '0xb2000000000000000000007d16372840dF4dAbbe', pool: '0xA0473ceD0cd1bfB857e3E04B5FA4b6aF18C5e44d', feed: '0xe4A7ae370fbaed5B05F9bA1af56D2B5E10c8A0a5' },
 ];
-/** Paying with stocks: one contract beside the others, at an address known in advance. */
-export const SHARES = { chain: 8453, open: true, address: '0xA99a950878a209283BfA1bc6bD75bbA61b6BfBc2' as Address };
+/**
+ * Paying with stocks: one contract beside the others, at an address known in advance. Version 2 is
+ * built and tested but not live. It adds House Money, where agents spend only what a stock has
+ * gained. To release it: set version to 2, put its address here, and move this one to `older`, where
+ * people can still take their stocks from. Nothing of House Money is shown before that.
+ */
+export const SHARES = { chain: 8453, open: true, version: 1 as 1 | 2, address: '0xA99a950878a209283BfA1bc6bD75bbA61b6BfBc2' as Address, older: [] as Address[] };
+/** Where version 2 would land, as it is built now. */
+export const SHARES_NEXT = '0xBCBeCD7F30458D86c5682a71293F990BbE45F436' as Address;
 
 /** Quadra, a launchpad on Base whose coins can be paired with these stocks. Its creators' fees can be sent to a vault. */
 export const QUADRA = { chain: 8453, site: 'https://quadracomputer.xyz', factory: '0x006Da367654a487bb277fe25ff54f0fE0f741377' as Address, verdict: 'https://quadracomputer.xyz/api/skills/verdict' };

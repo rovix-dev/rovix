@@ -2,16 +2,17 @@
 // then pays in every stock and from every stock through its real token, pool and price feed, sells
 // the fees, and routes a real Quadra coin's creator fees into the vault and back out.
 //   npx tsx scripts/check-shares.ts [rpc url]
+// With CHECK_SHARES=2 it does the same on the next version, and draws a line under every stock.
 import { decodeErrorResult, encodeFunctionData, getAddress, numberToHex, parseAbi, toHex, zeroHash, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { RovixAccountAbi as A, RovixProtocolAbi as P, RovixSharesAbi as H, RovixVaultAbi as K } from '../contracts/abi';
-import { NETWORKS, QUADRA, RELEASE, SHARE_STOCKS, STOCKS } from '../src/lib/network';
+import { RovixAccountAbi as A, RovixProtocolAbi as P, RovixSharesV2Abi as H, RovixVaultV2Abi as K } from '../contracts/abi';
+import { NETWORKS, QUADRA, RELEASE, SHARE_STOCKS, SHARES, STOCKS } from '../src/lib/network';
 import { FACTORY, sharesRelease } from '../src/server/release';
 import { factoryAbi } from '../src/server/quadra';
 import { sharePaymentTypedData } from '../packages/sdk/src/protocol';
 
 const USDC = NETWORKS[8453].usdc!, erc20 = parseAbi(['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)']), setTo = parseAbi(['function setCreatorRecipient(address token, address recipient)']), usd = (n: number) => BigInt(Math.round(n * 1e6));
-const URLS = process.argv[2] ? [process.argv[2]] : ['https://mainnet.base.org', 'https://base-rpc.publicnode.com', 'https://base.drpc.org'], owner = privateKeyToAccount(generatePrivateKey()).address, seller = privateKeyToAccount(generatePrivateKey()).address, agent = privateKeyToAccount(generatePrivateKey()), r = sharesRelease(RELEASE.current), hub = r.address, protocol = RELEASE.current;
+const URLS = process.argv[2] ? [process.argv[2]] : ['https://mainnet.base.org', 'https://base-rpc.publicnode.com', 'https://base.drpc.org'], owner = privateKeyToAccount(generatePrivateKey()).address, seller = privateKeyToAccount(generatePrivateKey()).address, agent = privateKeyToAccount(generatePrivateKey()), NEXT = process.env.CHECK_SHARES === '2' || SHARES.version === 2, r = sharesRelease(RELEASE.current, NEXT ? 2 : 1), hub = r.address, protocol = RELEASE.current;
 type Call = { from: Address; to: Address; data: Hex; gas: Hex };
 const act = (from: Address, to: Address, abi: any, functionName: string, args: unknown[] = [], gas = 2_000_000): Call => ({ from, to, data: encodeFunctionData({ abi, functionName, args }), gas: numberToHex(gas) }), wait = (n: number) => new Promise((ok) => setTimeout(ok, n));
 const why = (x: any) => { const d = x.error?.data ?? x.returnData; try { return decodeErrorResult({ abi: K, data: d }).errorName; } catch { return `${x.error?.message ?? ''} ${String(d).slice(0, 140)}`; } };
@@ -43,6 +44,16 @@ for (const s of SHARE_STOCKS) {
   console.log('ok', s.symbol.padEnd(7), `$${price.toFixed(2)}`, `| $0.30 in stock is worth $${worth.toFixed(4)}, gas ${Number(paid.gasUsed)}`, `| $21.30 sold for took $${took.toFixed(2)}, gas ${Number(sold.gasUsed)}`, `| AI gas ${Number(ai.gasUsed)} | 10 cents and 1 cent sold, gas ${Number(t[9].gasUsed)} and ${Number(t[10].gasUsed)}`);
 }
 console.log('most gas for one sale', most);
+
+// House Money with the real prices. The line is $5 under what is there, so $4 goes through and the next $3 does not.
+if (NEXT) for (const s of SHARE_STOCKS) {
+  await wait(900); const put = act(s.pool, s.token, erc20, 'transfer', [vault, 10n ** 8n]), left = act(owner, vault, K, 'gains', [s.token]), [p] = (await simulate([...setup, put, left])).slice(-1), there = BigInt(`0x${p.returnData.slice(66, 130)}`), keep = there - usd(5), read = (x: any) => [0, 1, 2, 3].map((i) => BigInt(`0x${x.returnData.slice(2 + i * 64, 66 + i * 64)}`));
+  const out = (await simulate([...setup, put, act(owner, vault, K, 'setLine', [s.token, keep]), await pay(s.token, false, usd(4), 1n), await pay(s.token, true, usd(3), 2n), left, act(s.pool, s.token, erc20, 'transfer', [vault, 10n ** 7n]), await pay(s.token, true, usd(3), 3n), act(seller, vault, K, 'countAdded', [s.token]), left, act(owner, vault, K, 'withdraw', [s.token, owner, 10n ** 8n / 2n]), left])).slice(setup.length + 1);
+  const no = out.findIndex((x) => x.status !== '0x1'); if (no >= 0) { fail(`${s.symbol} line step ${no}`, out[no]); continue; }
+  const [g, after, half] = [3, 7, 9].map((i) => read(out[i])), moved = [1, 2, 5].map((i) => (out[i].logs ?? []).length > 1);
+  if (g[0] !== keep || g[1] < keep || String(moved) !== 'true,false,false' || after[0] <= keep || after[2] !== 0n || half[0] >= after[0]) { bad++; console.log('XX', s.symbol, 'line', String(moved), g.map(String), after.map(String), half.map(String)); continue; }
+  console.log('ok', s.symbol.padEnd(7), `line $${(Number(keep) / 1e6).toFixed(2)}, worth $${(Number(g[1]) / 1e6).toFixed(2)} after $4 was paid and $3 refused`, `| a tenth of a share added, line $${(Number(after[0]) / 1e6).toFixed(2)}`, `| half out, line $${(Number(half[0]) / 1e6).toFixed(2)}`, `| sale gas ${Number(out[1].gasUsed)}, counting gas ${Number(out[6].gasUsed)}`);
+}
 
 // A real coin from Quadra: its fees are pointed at the vault, collected there, and pointed back.
 const coin = '0xB20000000000000000000065ed91aad9B9c8a833' as Address, [l] = await simulate([act(owner, QUADRA.factory, factoryAbi, 'launches', [coin])]), was = getAddress(`0x${l.returnData.slice(2 + 64 + 24, 2 + 128)}`);

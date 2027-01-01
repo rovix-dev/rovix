@@ -4,7 +4,7 @@ import { db } from './db';
 import { env } from './env';
 import { ApiError } from './errors';
 import { lower, pub } from './chain';
-import { describe, listedShares, vaultOf } from './shares';
+import { describe, listedShares, olderVaults, vaultOf } from './shares';
 
 /**
  * Quadra is a launchpad on Base whose coins can be paired with Coinbase's stocks. Its site says
@@ -37,26 +37,26 @@ export async function pairs(fresh = false): Promise<{ at: Date | null; pairs: Pa
 export async function pairsView() { const [p, listed] = await Promise.all([pairs(), listedShares()]), ours = new Set(listed.map((s) => lower(s.token))); return { source: `${QUADRA.site}/launchpad/stocks`, at: p.at, pairs: p.pairs.map((x) => ({ ...x, payable: ours.has(lower(x.token)) })) }; }
 
 export interface Side { token: string; symbol: string; decimals: number; amount: bigint }
-export interface Coin { token: Address; symbol: string; name: string; pair: string; to: 'wallet' | 'vault' | 'elsewhere'; waiting: Side[]; page: string }
+export interface Coin { token: Address; symbol: string; name: string; pair: string; to: 'wallet' | 'vault' | 'older' | 'elsewhere'; recipient: Address; waiting: Side[]; page: string }
 /** The coins this owner launched, where their fees go, and what is waiting. */
 export async function coinsOf(owner: string, account: string, add?: string): Promise<Coin[]> {
   if (!here()) return [];
-  const q = (await db()).query, vault = await vaultOf(account), key = `coins:${lower(account)}`, [kept] = await q('select value from kept where key = $1', [key]), added: string[] = kept?.value ?? [];
+  const q = (await db()).query, [vault, older] = await Promise.all([vaultOf(account), olderVaults(account)]), key = `coins:${lower(account)}`, [kept] = await q('select value from kept where key = $1', [key]), added: string[] = kept?.value ?? [];
   const said = await ask(`/api/launchpad/coins?creator=${getAddress(owner)}`).catch((e) => { if (!added.length && !add) throw e; return {}; });
   const launched = (Array.isArray(said.coins) ? said.coins : []).filter((c: any) => isAddress(c?.token ?? '', { strict: false }) && lower(c.factory ?? '') === lower(QUADRA.factory)).map((c: any) => lower(c.token));
   const tokens = [...new Set([...(add ? [lower(add)] : []), ...added, ...launched])].slice(0, 20) as string[];
   const read = (functionName: string, args: unknown[]) => pub().readContract({ address: QUADRA.factory, abi: factoryAbi, functionName, args } as any) as Promise<any>, side = async (currency: string) => (currency === NATIVE ? { token: NATIVE, symbol: 'ETH', decimals: 18 } : { token: getAddress(currency), symbol: (await describe(currency)).symbol, decimals: await pub().readContract({ address: getAddress(currency), abi: erc20, functionName: 'decimals' }) });
   const share = tokens.length ? BigInt(await read('CREATOR_SHARE_BPS', [])) : 0n;
   const found = await Promise.all(tokens.map(async (t): Promise<Coin | null> => {
-    const token = getAddress(t), l = await read('launches', [token]).catch(() => null); if (!l || ![l.creatorRecipient, l.creator].some((x) => [lower(owner), lower(vault)].includes(lower(x)))) return null;
+    const token = getAddress(t), l = await read('launches', [token]).catch(() => null); if (!l || ![l.creatorRecipient, l.creator].some((x) => [owner, vault, ...older].some((y) => lower(y) === lower(x)))) return null;
     const [what, a, b, got] = await Promise.all([describe(token), side(l.key.currency0), side(l.key.currency1), pub().simulateContract({ address: QUADRA.factory, abi: factoryAbi, functionName: 'collect', args: [token] }).then((r) => r.result, () => [0n, 0n] as const)]);
     const to = lower(l.creatorRecipient);
-    return { token, ...what, pair: (lower(a.token) === t ? b : a).symbol, to: to === lower(owner) ? 'wallet' : to === lower(vault) ? 'vault' : 'elsewhere', waiting: [{ ...a, amount: (got[0] * share) / 10_000n }, { ...b, amount: (got[1] * share) / 10_000n }], page: `${QUADRA.site}/launchpad/t/${token}` };
+    return { token, ...what, pair: (lower(a.token) === t ? b : a).symbol, to: to === lower(owner) ? 'wallet' : to === lower(vault) ? 'vault' : older.some((x) => lower(x) === to) ? 'older' : 'elsewhere', recipient: l.creatorRecipient, waiting: [{ ...a, amount: (got[0] * share) / 10_000n }, { ...b, amount: (got[1] * share) / 10_000n }], page: `${QUADRA.site}/launchpad/t/${token}` };
   }));
   const mine = found.filter((x): x is Coin => !!x);
   if (add && !mine.some((c) => lower(c.token) === lower(add))) throw new ApiError(404, 'not_your_coin', 'That is not a Quadra coin whose fees go to you.');
   // One whose fees go to the vault may no longer be found by its creator, so it is remembered.
-  const keep = mine.filter((c) => c.to === 'vault' || lower(c.token) === lower(add ?? '')).map((c) => lower(c.token)).filter((t) => !added.includes(t as string));
+  const keep = mine.filter((c) => c.to === 'vault' || c.to === 'older' || lower(c.token) === lower(add ?? '')).map((c) => lower(c.token)).filter((t) => !added.includes(t as string));
   if (keep.length) await q('insert into kept (key, value) values ($1, $2) on conflict (key) do update set value = excluded.value, at = now()', [key, JSON.stringify([...added, ...keep].slice(-40))]);
   return mine;
 }

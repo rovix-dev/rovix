@@ -2,7 +2,7 @@ import { deployEarn, deployShares, deployTrade } from './chain';
 import { db } from './db';
 import { recordHoldings } from './fees';
 import { closeLost } from './models';
-import { chargeModels, chargeStocks, collectCredits, sealReceipts, sellStockFees, sendEarnings, sendStatements, sendTrades, settlePending } from './payments';
+import { chargeModels, chargeStocks, collectCredits, sealReceipts, sellStockFees, countAdded, sendEarnings, sendStatements, sendTrades, settlePending } from './payments';
 import { readPurchases } from './own';
 import { reconcileAccount, reconcileReserve } from './reconcile';
 import { sync } from './sync';
@@ -24,7 +24,7 @@ export async function runJobs() {
   await step('holders', () => recordHoldings());
   await step('models', async () => { await closeLost(); return chargeModels(); });
   await step('earnings', async () => { await deployEarn(); return sendEarnings(); });
-  await step('stocks', async () => { await deployShares(); return { charged: await chargeStocks(), feesSold: await sellStockFees() }; });
+  await step('stocks', async () => { await deployShares(); return { added: await countAdded(), charged: await chargeStocks(), feesSold: await sellStockFees() }; });
   await step('purchases', () => readPurchases());
   await step('receipts', () => sealReceipts());
   await step('statements', () => sendStatements());

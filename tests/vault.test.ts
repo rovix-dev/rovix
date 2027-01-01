@@ -3,8 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getAddress, toHex, zeroAddress, type Address } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 import { Rovix, RovixProvider, verifyReceipt } from '@rovix/sdk';
-import { RovixSharesAbi as H, RovixVaultAbi as K } from '../contracts/abi';
-import { RovixSharesBytecode } from '../contracts/abi/bytecode';
+import { H, K, SharesBytecode } from './shares-version';
 import { startChain, deployProtocol, openAccount, user, usd, type Chain, type Deployment, RovixAccountAbi as A, TestFeed, TestPool, TestStock, TestUSDC } from './chain';
 import { handle } from '@/server/api';
 import { openai } from '@/server/openai';
@@ -32,7 +31,7 @@ const honest = async () => { await (await db()).query('update accounts set recon
 beforeAll(async () => {
   model = createServer((req, res) => { let t = ''; req.on('data', (x) => (t += x)); req.on('end', () => { if (req.url === '/models') { res.end(JSON.stringify({ data: [{ id: 'good/two', name: 'two', context_length: 128000, pricing: { prompt: '0.0002', completion: '0.001' }, supported_parameters: ['tools'], architecture: { input_modalities: ['text'], output_modalities: ['text'] } }] })); return; } res.end(JSON.stringify({ id: 'x', object: 'chat.completion', model: 'good/two', choices: [{ index: 0, message: { role: 'assistant', content: 'Hello' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1000, completion_tokens: 500 } })); }); });
   const port = await new Promise<number>((ok) => model.listen(0, () => ok((model.address() as any).port)));
-  c = await startChain(); d = await deployProtocol(c); hub = await c.deploy(d.admin, H, RovixSharesBytecode, [d.protocol, [{ token: d.stock, pool: d.pool, feed: d.feed }]]);
+  c = await startChain(); d = await deployProtocol(c); hub = await c.deploy(d.admin, H, SharesBytecode, [d.protocol, [{ token: d.stock, pool: d.pool, feed: d.feed }]]);
   Object.assign(process.env, { NEXT_PUBLIC_ROVIX_CHAIN: '31337', NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_LOCAL_SHARES: hub, ROVIX_RPC_URL: c.rpcUrl, ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'memory:', ROVIX_MODELS_URL: `http://127.0.0.1:${port}`, ROVIX_MODELS_KEY: 'k', ROVIX_AI_TRUST: '20000000' });
   resetEnv(); resetChain(); forgetStocks(); forgetShares(); forgetModels();
   session = await signIn(owner); account = await openAccount(c, d, owner, usd(100)); await own('createAgent', [agentAddr, limits(20, 60, 200, 20), 0n, []]); // No USDC for the agent at all.

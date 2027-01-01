@@ -2,16 +2,16 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { encodeFunctionData, formatUnits, getAddress, isAddress, parseAbi, parseUnits, zeroAddress, type Address } from 'viem';
-import { RovixAccountAbi, RovixSharesAbi, RovixVaultAbi } from '@contracts/abi';
-import { formatCents } from '@/lib/money';
+import { RovixAccountAbi, RovixSharesV2Abi as RovixSharesAbi, RovixVaultV2Abi as RovixVaultAbi } from '@contracts/abi';
+import { formatCents, parseUsd } from '@/lib/money';
 import { QUADRA } from '@/lib/network';
 import { useAction, useLoad, useRovix, type Agent } from './state';
-import { at, shares, useStocks, type Holding, type Stocks } from './use-stocks';
+import { at, shares, useStocks, type Holding, type Left, type Stocks } from './use-stocks';
 import { useAsked, usd } from './ui';
 import { erc20 } from './funds';
 import { chainReader } from './signing';
 import { NETWORK } from './wallet';
-import { Busy, Copy, Dialog, Field, Fold, Skeleton } from './ui';
+import { Busy, Copy, Dialog, Field, Fold, Money, Skeleton } from './ui';
 
 export const parse = (v: string) => (/^\d{0,12}(\.\d{0,8})?$/.test(v) && /\d/.test(v) ? parseUnits(v, 8) : null);
 
@@ -35,16 +35,47 @@ function useVault() {
 }
 
 export function StockSection() {
-  const { data, tx } = useRovix(), s = useStocks(), { busy, error, run } = useAction(), [out, setOut] = useState<Holding | null>(null), [add, setAdd] = useAsked('stock');
+  const { data, tx } = useRovix(), s = useStocks(), { busy, error, run } = useAction(), [out, setOut] = useState<Holding | null>(null), [house, setHouse] = useState<Holding | null>(null), [add, setAdd] = useAsked('stock');
   if (!s) return null;
   return <section className="block" aria-labelledby="stocks"><div className="head"><h2 id="stocks" className="d d3">Stocks</h2><button type="button" className="btn small blue" onClick={() => setAdd(true)}>Add a stock</button></div>
-    {!s.holdings.length ? <p className="lede">Let your agents pay from stocks you hold. You keep the rest.</p> : <table className="rows acts"><tbody>{s.holdings.map((h) => <tr key={h.token}><th scope="row">{h.name}</th><td>{shares(h.units)} {h.symbol}{h.value !== null && `, about ${formatCents(h.value)}`}</td><td><button type="button" className="btn small quiet" onClick={() => setOut(h)}>Withdraw</button></td></tr>)}</tbody></table>}
+    {!s.holdings.length ? <p className="lede">Let your agents pay from stocks you hold. You keep the rest.</p> : <table className="rows acts"><tbody>{s.holdings.map((h) => <tr key={h.token}><th scope="row">{h.name}</th><td>{shares(h.units)} {h.symbol}{h.value !== null && `, about ${formatCents(h.value)}`}{h.line && <span className="hint" style={{ display: 'block' }}>{h.line.spare === '0' ? `Agents wait until it is worth more than ${formatCents(h.line.keep)}` : `Agents can spend ${formatCents(h.line.spare)}, its gain above ${formatCents(h.line.keep)}`}</span>}</td><td><div className="row">{s.canLine && h.price !== null && <button type="button" className="btn small quiet" onClick={() => setHouse(h)}>House Money</button>}<button type="button" className="btn small quiet" onClick={() => setOut(h)}>Withdraw</button></div></td></tr>)}</tbody></table>}
+    <Earned s={s} />
     {s.holdings.length > 0 && !s.budgets.length && <p style={{ marginTop: 16 }}>{data!.agents.some((x) => x.status !== 'disabled') ? <>Now <Link href="/app/agents">open an agent</Link> and choose what it may use.</> : <>Now <Link href="/app/agents?do=add">add an agent</Link> that pays with it.</>}</p>}
     {s.inAccount.map((x) => <p key={x.token} className="row" style={{ marginTop: 16 }}><span>{shares(x.units)} {x.symbol} is in your account, where agents cannot use it.</span><button type="button" className="btn small quiet" disabled={!!busy} onClick={() => run(x.token, () => tx({ address: data!.account.address, abi: RovixAccountAbi, functionName: 'withdrawToken', args: [x.token, s.vault, BigInt(x.units)] }), `${x.symbol} is ready to use`)}><Busy on={busy === x.token ? 'Confirm in your wallet' : null} busy="Confirm in your wallet">Move it</Busy></button></p>)}
+    {s.older.map((x) => <Older key={x.token} s={s} x={x} />)}
     {error && <p className="err" role="alert">{error}</p>}
     <QuadraFees s={s} />
-    {add && <AddStock s={s} onClose={() => setAdd(false)} />}{out && <WithdrawStock s={s} h={out} onClose={() => setOut(null)} />}
+    {add && <AddStock s={s} onClose={() => setAdd(false)} />}{out && <WithdrawStock s={s} h={out} onClose={() => setOut(null)} />}{house && <House s={s} h={house} onClose={() => setHouse(null)} />}
   </section>;
+}
+
+/** What gains have paid for, and what is left of them. */
+function Earned({ s }: { s: Stocks }) {
+  const on = s.holdings.filter((h) => h.line); if (!on.length) return null;
+  const left = on.reduce((n, h) => n + BigInt(h.line!.spare), 0n), spent = on.reduce((n, h) => n + BigInt(h.line!.spent), 0n);
+  return <p className="lede" style={{ marginTop: 18 }}>Your stocks have earned <b>{formatCents(left + spent)}</b> for your agents.{spent > 0n && ` ${formatCents(spent)} is spent.`}</p>;
+}
+
+/** Draws the line: agents spend what the stock is worth above it. */
+function House({ s, h, onClose }: { s: Stocks; h: Holding; onClose(): void }) {
+  const vault = useVault(), { busy, error, run } = useAction(), [step, setStep] = useState(''), worth = BigInt(h.value ?? 0), [v, set] = useState(() => formatUnits(h.line ? BigInt(h.line.keep) : worth, 6)), n = parseUsd(v), now = h.line ? BigInt(h.line.keep) : null;
+  const save = async (keep: bigint, key: string, done: string) => { if (await run(key, () => vault(s, 'setLine', [h.token, keep], setStep), done)) onClose(); };
+  return <Dialog title="House Money" onClose={onClose}><form onSubmit={(e) => { e.preventDefault(); void save(n!, 'go', `Agents spend only what ${h.symbol} gains`); }}>
+    <p>Agents spend only what {h.symbol} gains. Choose what to keep. When it is worth more than that, they can use the difference. When it is not, they stop.</p>
+    <Money label="Keep at least" value={v} set={set} hint={!n ? `It is worth ${formatCents(worth)} now.` : worth > n ? `It is worth ${formatCents(worth)} now, so agents could spend ${formatCents(worth - n)}.` : `It is worth ${formatCents(worth)} now, so agents wait for it to rise.`} />
+    <p className="hint" style={{ marginTop: 14 }}>This limits your agents. It does not stop the price from falling. Adding stock raises the line, and taking some out lowers it.</p>
+    {error && <p className="err" role="alert">{error}</p>}<div className="row end-row"><button className="btn blue" disabled={!!busy || !n || n === now}><Busy on={busy === 'go' ? step : null} busy={step}>{h.line ? 'Save' : 'Turn on'}</Busy></button>{h.line && <button type="button" className="btn quiet" disabled={!!busy} onClick={() => void save(0n, 'off', `Agents can use ${h.symbol} without a line`)}><Busy on={busy === 'off' ? step : null} busy={step}>Turn off</Busy></button>}</div></form></Dialog>;
+}
+
+/** A stock in a vault from before. It goes straight to the new one, and the agents that could use it still can. */
+function Older({ s, x }: { s: Stocks; x: Left }) {
+  const { data, tx } = useRovix(), { busy, error, run } = useAction(), [step, setStep] = useState('');
+  const move = async () => {
+    const give = x.budgets.filter((b) => { const a = data!.agents.find((y) => y.number === b.agent); return a && !s.budgets.some((y) => y.agentId === a.id && y.token === x.token); }), all = 1 + give.length; let opened = s.opened;
+    setStep(all > 1 ? `Confirm 1 of ${all}: move it` : 'Confirm in your wallet'); await tx({ address: x.vault, abi: RovixVaultAbi, functionName: 'withdraw', args: [x.token, s.vault, BigInt(x.units)] });
+    for (const [i, b] of give.entries()) { setStep(`Confirm ${i + 2} of ${all}: let an agent use it`); await tx({ ...budgetTx({ ...s, opened }, data!.account.address, b.agent, x.token, BigInt(b.units)), patient: !opened }); opened = true; }
+  };
+  return <div style={{ marginTop: 16 }}><p className="row"><span>{shares(x.units)} {x.symbol} is in your earlier vault, where agents cannot use it now.</span><button type="button" className="btn small blue" disabled={!!busy} onClick={() => run('move', move, `${x.symbol} is moved`)}><Busy on={busy && step} busy={step}>Move it</Busy></button></p>{error && <p className="err" role="alert">{error}</p>}</div>;
 }
 
 function AddStock({ s, onClose }: { s: Stocks; onClose(): void }) {
@@ -85,8 +116,8 @@ export function StockBudget({ a, onClose }: { a: Agent; onClose(): void }) {
 }
 // ------------------------------------------------------------------ Quadra
 
-interface Side { token: Address; symbol: string; decimals: number; amount: string }
-interface Coin { token: Address; symbol: string; name: string; pair: string; to: 'wallet' | 'vault' | 'elsewhere'; waiting: Side[]; page: string }
+interface Side { vault?: Address; token: Address; symbol: string; decimals: number; amount: string }
+interface Coin { token: Address; symbol: string; name: string; pair: string; to: 'wallet' | 'vault' | 'older' | 'elsewhere'; recipient: Address; waiting: Side[]; page: string }
 const quadraAbi = parseAbi(['function setCreatorRecipient(address token, address recipient)', 'function collect(address token) returns (uint256, uint256)']);
 const small = (x: Side) => { const n = Number(formatUnits(BigInt(x.amount), x.decimals)); return `${n >= 1000 ? Math.floor(n).toLocaleString('en-US') : n.toLocaleString('en-US', { maximumSignificantDigits: 4 })} ${x.symbol}`; };
 
@@ -101,14 +132,17 @@ function Coins({ s }: { s: Stocks }) {
   if (!q) return <Skeleton rows={2} />;
   const go = (key: string, work: () => Promise<unknown>, done: string) => run(key, async () => { setStep('Confirm in your wallet'); await work(); reload(); }, done), label = (key: string, t: string) => <Busy on={busy === key ? step : null} busy={step}>{t}</Busy>;
   const join = async (c: Coin) => { if (!s.opened) { setStep('Confirm 1 of 2: open your vault'); await tx({ address: s.hub, abi: RovixSharesAbi, functionName: 'open', args: [data!.account.address] }); setStep('Confirm 2 of 2: send the fees here'); } await tx({ address: QUADRA.factory, abi: quadraAbi, functionName: 'setCreatorRecipient', args: [c.token, s.vault], patient: !s.opened }); };
+  // Fees that still go to an earlier vault. That vault is the one that has to say where they go next.
+  const follow = async (c: Coin) => { await tx({ address: c.recipient, abi: RovixVaultAbi, functionName: 'act', args: [QUADRA.factory, 0n, encodeFunctionData({ abi: quadraAbi, functionName: 'setCreatorRecipient', args: [c.token, s.vault] })] }); };
   const leave = (c: Coin) => vault(s, 'act', [QUADRA.factory, 0n, encodeFunctionData({ abi: quadraAbi, functionName: 'setCreatorRecipient', args: [c.token, data!.account.owner] })], setStep);
   return <>
     <p style={{ maxWidth: '40em', marginBottom: 14 }}>Send your share of a coin&rsquo;s trading fees straight to your stocks here. Part arrives in the stock it is paired with and part in the coin itself. You can turn it off any time.</p>
-    {!q.coins.length ? <p className="hint">No coins found for your wallet.</p> : <table className="rows acts"><tbody>{q.coins.map((c) => { const w = c.waiting.filter((x) => BigInt(x.amount) > 0n); return <tr key={c.token}><th scope="row"><a href={c.page} target="_blank" rel="noreferrer">{c.symbol}</a></th><td>{w.length ? `${w.map(small).join(' and ')} waiting` : 'Nothing waiting'}{c.to === 'wallet' && '. Goes to your wallet'}{c.to === 'elsewhere' && '. Goes to another address'}</td><td><div className="row">
+    {!q.coins.length ? <p className="hint">No coins found for your wallet.</p> : <table className="rows acts"><tbody>{q.coins.map((c) => { const w = c.waiting.filter((x) => BigInt(x.amount) > 0n); return <tr key={c.token}><th scope="row"><a href={c.page} target="_blank" rel="noreferrer">{c.symbol}</a></th><td>{w.length ? `${w.map(small).join(' and ')} waiting` : 'Nothing waiting'}{c.to === 'wallet' && '. Goes to your wallet'}{c.to === 'older' && '. Goes to your earlier vault'}{c.to === 'elsewhere' && '. Goes to another address'}</td><td><div className="row">
       {c.to === 'vault' && w.length > 0 && <button type="button" className="btn small blue" disabled={!!busy} onClick={() => go(`c${c.token}`, () => tx({ address: QUADRA.factory, abi: quadraAbi, functionName: 'collect', args: [c.token] }), 'Collected')}>{label(`c${c.token}`, 'Collect')}</button>}
+      {c.to === 'older' && <button type="button" className="btn small blue" disabled={!!busy} onClick={() => go(`f${c.token}`, () => follow(c), 'Its fees come here now')}>{label(`f${c.token}`, 'Send fees here')}</button>}
       {c.to === 'wallet' && <button type="button" className="btn small blue" disabled={!!busy} onClick={() => go(`j${c.token}`, () => join(c), 'Its fees come here now')}>{label(`j${c.token}`, 'Send fees here')}</button>}
       {c.to === 'vault' && <button type="button" className="btn small quiet" disabled={!!busy} onClick={() => go(`l${c.token}`, () => leave(c), 'Its fees go to your wallet again')}>{label(`l${c.token}`, 'Turn off')}</button>}</div></td></tr>; })}</tbody></table>}
-    {q.other.length > 0 && <table className="rows acts" style={{ marginTop: 14 }}><tbody>{q.other.map((x) => <tr key={x.token}><th scope="row">{x.symbol}</th><td>{small(x)} here. Agents cannot pay with it.</td><td><button type="button" className="btn small quiet" disabled={!!busy} onClick={() => go(`w${x.token}`, () => vault(s, 'withdraw', [x.token ?? zeroAddress, data!.account.owner, BigInt(x.amount)], setStep), `${x.symbol} is in your wallet`)}>{label(`w${x.token}`, 'Withdraw')}</button></td></tr>)}</tbody></table>}
+    {q.other.length > 0 && <table className="rows acts" style={{ marginTop: 14 }}><tbody>{q.other.map((x) => <tr key={`${x.vault}${x.token}`}><th scope="row">{x.symbol}</th><td>{small(x)} here. Agents cannot pay with it.</td><td><button type="button" className="btn small quiet" disabled={!!busy} onClick={() => go(`w${x.vault}${x.token}`, () => (x.vault && x.vault !== s.vault ? tx({ address: x.vault, abi: RovixVaultAbi, functionName: 'withdraw', args: [x.token ?? zeroAddress, data!.account.owner, BigInt(x.amount)] }) : vault(s, 'withdraw', [x.token ?? zeroAddress, data!.account.owner, BigInt(x.amount)], setStep)), `${x.symbol} is in your wallet`)}>{label(`w${x.vault}${x.token}`, 'Withdraw')}</button></td></tr>)}</tbody></table>}
     {(error || why) && <p className="err" role="alert">{error || why}</p>}
     <form style={{ maxWidth: '34em' }} onSubmit={(e) => { e.preventDefault(); if (isAddress(typed.trim(), { strict: false })) setExtra(typed.trim()); }}><Field label="Coin missing?">{(p) => <div className="money"><input {...p} className="m" placeholder="Paste its address" spellCheck={false} autoComplete="off" value={typed} onChange={(e) => set(e.target.value)} /><button disabled={!isAddress(typed.trim(), { strict: false })}>Find it</button></div>}</Field></form>
   </>;
