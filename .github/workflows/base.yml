@@ -14,6 +14,4 @@ jobs:
       - run: npx tsx scripts/check-earn.ts
       - run: npx tsx scripts/check-desk.ts
       - run: npx tsx scripts/check-shares.ts
-      - run: npx tsx scripts/check-shares.ts
-        env: { CHECK_SHARES: '2' }
       - run: npx tsx scripts/verify-source.ts

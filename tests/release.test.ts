@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, expect, it } from 'vitest';
 import { closeDb, db } from '@/server/db';
 import { env, resetEnv } from '@/server/env';
-import { EARN, NETWORKS, RELEASE, SHARE_STOCKS, SHARES, SHARES_NEXT, STOCKS, TRADE } from '@/lib/network';
+import { EARN, NETWORKS, RELEASE, SHARE_STOCKS, SHARES, STOCKS, TRADE } from '@/lib/network';
 import { earnRelease, release, sharesRelease, tradeRelease } from '@/server/release';
 import { MIGRATIONS } from '@/server/schema';
 import { L, balance, post } from '@/server/ledger';
@@ -15,7 +15,7 @@ it('ships contracts that land at the address the site expects', () => {
   // If this fails, the contracts changed. They need a new address in RELEASE, and a plan for whoever has money in the old ones.
   expect(release(NETWORKS[8453].usdc!, RELEASE.admin, RELEASE.operator).address).toBe(RELEASE.current);
   expect(earnRelease(RELEASE.current, EARN.vault).address).toBe(EARN.address); expect(tradeRelease(RELEASE.current).address).toBe(TRADE.address); expect(new Set(STOCKS.map((s) => s.pool)).size).toBe(STOCKS.length);
-  expect(sharesRelease(RELEASE.current).address).toBe(SHARES.address); expect(sharesRelease(RELEASE.current, 2).address).toBe(SHARES_NEXT); for (const f of ['pool', 'token', 'symbol'] as const) expect(new Set(SHARE_STOCKS.map((s) => s[f].toLowerCase())).size).toBe(SHARE_STOCKS.length); for (const s of STOCKS) expect(SHARE_STOCKS).toContainEqual(expect.objectContaining({ token: s.token, pool: s.pool }));
+  expect(sharesRelease(RELEASE.current).address).toBe(SHARES.address); expect(sharesRelease(RELEASE.current, 1).address).toBe(SHARES.older[0]); for (const f of ['pool', 'token', 'symbol'] as const) expect(new Set(SHARE_STOCKS.map((s) => s[f].toLowerCase())).size).toBe(SHARE_STOCKS.length); for (const s of STOCKS) expect(SHARE_STOCKS).toContainEqual(expect.objectContaining({ token: s.token, pool: s.pool }));
 });
 
 it('starts new books for new contracts, and keeps the old ones', async () => {
