@@ -415,6 +415,8 @@ describe('charging for AI models', () => {
   });
 
   it('keeps to a daily limit of its own, whatever else the agent may spend', async () => {
+    // The next day has to be in the same 30 days, whatever today is.
+    if (((await c.pub.getBlock()).timestamp / 86_400n) % 30n === 29n) { await c.test.increaseTime({ seconds: 86_400 }); await c.test.mine({ blocks: 1 }); }
     const { acct } = await setup({ ...limits(50, 100, 300), modelsDaily: usd(3) }, usd(200)); expect(await outcome(charge(acct, usd(2)))).toBe('charged'); expect(await outcome(charge(acct, usd(1.01)))).toBe('OverModelsLimit'); expect(await outcome(charge(acct, usd(1)))).toBe('charged'); expect(await outcome(charge(acct, 1n))).toBe('OverModelsLimit');
     await c.test.increaseTime({ seconds: 86_400 }); await c.test.mine({ blocks: 1 }); expect(await outcome(charge(acct, usd(3)))).toBe('charged'); expect(await agentOf(acct, 1n)).toMatchObject({ modelsToday: usd(3), spentToday: usd(3), spentThisMonth: usd(6) });
   });
