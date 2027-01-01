@@ -1,14 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { encodeFunctionData, parseEther, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
-import { RovixSharesAbi as H, RovixVaultAbi as K } from '../contracts/abi';
-import { RovixSharesBytecode } from '../contracts/abi/bytecode';
+import { H, K, SharesBytecode } from './shares-version';
 import { startChain, deployProtocol, openAccount, user, usd, revertName, events, paymentTypes, TestFeed, TestPool, TestStock, TestUSDC, RovixAccountAbi as A, RovixProtocolAbi as P, RovixSettlementAbi, type Chain, type Deployment } from './chain';
 
 /** Paying from a vault of stocks, and everything someone might try against it. One share is $150. */
 let c: Chain, d: Deployment, hub: Address, snap: Hex;
 const owner = user(2), stranger = user(3), payee = user(4).address, UNIT = 10n ** 8n, ZERO = zeroAddress;
-beforeAll(async () => { c = await startChain(); d = await deployProtocol(c); hub = await c.deploy(d.admin, H, RovixSharesBytecode, [d.protocol, [{ token: d.stock, pool: d.pool, feed: d.feed }]]); snap = await c.test.snapshot(); });
+beforeAll(async () => { c = await startChain(); d = await deployProtocol(c); hub = await c.deploy(d.admin, H, SharesBytecode, [d.protocol, [{ token: d.stock, pool: d.pool, feed: d.feed }]]); snap = await c.test.snapshot(); });
 afterAll(() => c?.stop());
 beforeEach(async () => { await c.test.revert({ id: snap }); snap = await c.test.snapshot(); });
 

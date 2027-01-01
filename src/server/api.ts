@@ -15,9 +15,9 @@ import { holdingOf, standardFeeBps } from './fees';
 import { L, balance, post } from './ledger';
 import { callView, createAgentKey, modelKeyWorks, modelsReady, settleUsed } from './models';
 import { NAMES, ownerMayUseStocks, requireOffered, stocksOffered, stocksOverview } from './stocks';
-import { listedShares, shareOffer, sharesOpen, sharesOverview } from './shares';
+import { listedShares, olderVaults, shareOffer, sharesOpen, sharesOverview } from './shares';
 import { candidates, coinsOf, extras, pairsView } from './quadra';
-import { authorize, changeOf, collectCredits, quote, returnChange, topUps, waitForPayment } from './payments';
+import { authorize, changeOf, collectCredits, countAdded, quote, returnChange, topUps, waitForPayment } from './payments';
 import { receiptWithProof } from './receipts';
 import { PURCHASE_SELECT, notePurchase, purchaseView } from './own';
 import { link, publicAgent, registration, statement } from './identity';
@@ -173,6 +173,8 @@ on('POST', '/account/sync', 'session', async (c) => {
   } else result = await sync();
   const [a] = await (await db()).query('select *, reconciled_at is null or reconciled_at < now() - interval \'60 seconds\' as due from accounts where developer_id = $1 and owner = $2', [c.dev!.id, c.dev!.wallet]);
   const rec = a && (txHash || a.due) && result.behind < 250n ? await reconcileAccount(a.address) : null;
+  // Stock that was just added is counted in now, while its price is the one the owner saw. If that fails, it is done later.
+  if (a && txHash) await countAdded(a.address).catch((e) => console.error('counting added stock:', e));
   return { behind: result.behind, account: a ? getAddress(a.address) : null, reconciled: rec ? rec.ok : null };
 });
 
@@ -316,7 +318,7 @@ on('GET', '/stocks/pairs', 'public', () => pairsView());
 on('GET', '/quadra/coins', 'read', async (c) => {
   requireOffered(c.req.headers.get('x-vercel-ip-country')); await rateLimit(`quadra:${c.dev!.id}`, 20, 60);
   const a = await accountOf(c.dev!), add = c.url.searchParams.get('add') ?? undefined; if (add && !isAddress(add, { strict: false })) throw new ApiError(400, 'invalid_address', 'That is not an address.');
-  const s = await sharesOverview(a.address), coins = await coinsOf(a.owner, a.address, add); return { vault: s.vault, opened: s.opened, coins, other: await extras(s.vault, coins) };
+  const s = await sharesOverview(a.address), coins = await coinsOf(a.owner, a.address, add), all = [s.vault, ...(await olderVaults(a.address))]; return { vault: s.vault, opened: s.opened, coins, other: (await Promise.all(all.map(async (vault) => (await extras(vault, coins)).map((x) => ({ ...x, vault }))))).flat() };
 });
 
 on('GET', '/earn', 'read', async (c) => { const a = await accountOf(c.dev!); return earnView(a.address, a.owner); });

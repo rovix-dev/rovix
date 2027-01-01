@@ -24,7 +24,7 @@ export interface Env {
   /** Where desks with real money are opened, once that is open. */
   trade: { address: Address } | null;
   /** Where vaults of stocks are opened and paid from. */
-  shares: { address: Address } | null;
+  shares: { address: Address; /** Whether an owner can draw a line under a stock there. */ lines: boolean; /** Earlier ones, which are only emptied. */ older: Address[] } | null;
   /** Where idle USDC can earn, once it is open. */
   earn: { address: Address; vault: Address } | null;
   /** Where AI calls go. Any OpenAI-compatible service whose model list carries prices. */
@@ -83,7 +83,7 @@ export function env(): Env {
     token: token && tiers.length ? { address: token, tiers } : null,
     models: provider(),
     trade: network.id === TRADE.chain ? (TRADE.open ? { address: TRADE.address } : null) : addr('ROVIX_LOCAL_TRADE') ? { address: addr('ROVIX_LOCAL_TRADE')! } : null,
-    shares: network.id === SHARES.chain ? (SHARES.open ? { address: SHARES.address } : null) : addr('ROVIX_LOCAL_SHARES') ? { address: addr('ROVIX_LOCAL_SHARES')! } : null,
+    shares: network.id === SHARES.chain ? (SHARES.open ? { address: SHARES.address, lines: SHARES.version === 2, older: SHARES.older } : null) : addr('ROVIX_LOCAL_SHARES') ? { address: addr('ROVIX_LOCAL_SHARES')!, lines: process.env.ROVIX_LOCAL_SHARES_VERSION === '2', older: addr('ROVIX_LOCAL_SHARES_OLDER') ? [addr('ROVIX_LOCAL_SHARES_OLDER')!] : [] } : null,
     earn: network.id === EARN.chain ? (EARN.open ? { address: EARN.address, vault: EARN.vault } : null) : addr('ROVIX_LOCAL_EARN') ? { address: addr('ROVIX_LOCAL_EARN')!, vault: addr('ROVIX_LOCAL_VAULT')! } : null,
     registries: REGISTRIES[network.id] ?? (addr('ROVIX_LOCAL_IDENTITY') ? { identity: addr('ROVIX_LOCAL_IDENTITY')!, reputation: addr('ROVIX_LOCAL_REPUTATION')! } : null),
   });

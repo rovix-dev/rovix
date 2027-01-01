@@ -1,5 +1,5 @@
 import { decodeEventLog, encodeEventTopics, numberToHex, pad, parseAbi, type Address, type Hex } from 'viem';
-import { RovixAccountAbi, RovixEarnAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi, RovixSharesAbi } from '@contracts/abi';
+import { RovixAccountAbi, RovixEarnAbi, RovixProtocolAbi, RovixReserveAbi, RovixRevenueAbi, RovixSharesV2Abi as RovixSharesAbi } from '@contracts/abi';
 import { db, newId, withLease, type Query } from './db';
 import { env } from './env';
 import { ApiError } from './errors';
@@ -173,7 +173,7 @@ async function collect(c: Contracts, protocol: Address, src: Source, from: bigin
   const known = (await (await db()).query('select address from accounts')).map((r) => r.address as Address);
   const source = new Map<string, [any, Ev['source']]>([[lower(protocol), [RovixProtocolAbi, 'protocol']], [lower(c.reserve), [RovixReserveAbi, 'reserve']], [lower(c.revenue), [RovixRevenueAbi, 'revenue']]]);
   const earn = env().earn; if (earn) source.set(lower(earn.address), [RovixEarnAbi, 'earn']);
-  const shares = env().shares; if (shares) source.set(lower(shares.address), [RovixSharesAbi, 'shares']);
+  const shares = env().shares; if (shares) for (const a of [shares.address, ...shares.older]) source.set(lower(a), [RovixSharesAbi, 'shares']);
   const out: Ev[] = [];
   const add = (ls: RawLog[]) => { for (const l of ls) { const [abi, kind] = source.get(lower(l.address)) ?? [RovixAccountAbi, 'account' as const], e = decode(abi, l, kind); if (e) out.push(e); } };
   const deposits = async (accounts: Address[]) => { for (const l of await logs(src, from, to, c.usdc, [TRANSFER, null, accounts.map(topic)])) { const e = decode(erc20, l, 'usdc'); if (e) out.push(e); } };
@@ -293,6 +293,7 @@ async function apply(q: Query, e: Ev, all: Ev[], c: Contracts, touched: Set<stri
 
   if (e.source === 'shares') {
     if (e.name === 'FeesSold') { if (BigInt(a.usdcOut) > 0n) await post(q, { type: 'stock_fees', txHash: tx, memo: lower(a.stock), moves: [[L.revenue, L.incomePayments, a.usdcOut]] }); return; }
+    if (e.name === 'LineSet') { if (BigInt(a.keep) > 0n) await q('insert into stock_lines (account, stock) values ($1,$2) on conflict do nothing', [lower(a.account), lower(a.stock)]); else await q('delete from stock_lines where account = $1 and stock = $2', [lower(a.account), lower(a.stock)]); return; }
     if (!['Paid', 'ModelsPaid'].includes(e.name)) return;
     const account = lower(a.account); if (!(await known(account))) return; touched.add(account);
     const ag = await agentRow(q, account, a.agentId);

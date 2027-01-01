@@ -3,11 +3,11 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import { chromium, type Page } from 'playwright-core';
 import AxeBuilder from '@axe-core/playwright';
-import { createWalletClient, http, toHex, numberToHex } from 'viem';
+import { createWalletClient, http, toHex, numberToHex, type Address } from 'viem';
 import { Rovix, RovixProvider } from '../packages/sdk/src/index';
-import { startChain, deployProtocol, usd, user, TestStock, TestUSDC } from '../tests/chain';
-import { RovixEarnAbi, RovixSharesAbi, RovixTradeAbi } from '../contracts/abi';
-import { RovixEarnBytecode, RovixSharesBytecode, RovixTradeBytecode } from '../contracts/abi/bytecode';
+import { startChain, deployProtocol, usd, user, TestFeed, TestPool, TestStock, TestUSDC } from '../tests/chain';
+import { RovixEarnAbi, RovixSharesAbi, RovixSharesV2Abi, RovixTradeAbi } from '../contracts/abi';
+import { RovixEarnBytecode, RovixSharesBytecode, RovixSharesV2Bytecode, RovixTradeBytecode } from '../contracts/abi/bytecode';
 import { TestIdentity, TestReputation, TestVault } from '../contracts/abi/test';
 import { createServer } from 'node:http';
 
@@ -16,12 +16,13 @@ rmSync(OUT, { recursive: true, force: true }); mkdirSync(OUT, { recursive: true 
 const c = await startChain({ port: 8545, blockTime: 1 }), d = await deployProtocol(c), owner = user(2), seller = user(3);
 await c.write(d.admin, d.usdc, TestUSDC.abi, 'mint', [owner.address, usd(5000)]);
 const identity = await c.deploy(d.admin, TestIdentity.abi, TestIdentity.bytecode), reputation = await c.deploy(d.admin, TestReputation.abi, TestReputation.bytecode, [identity]);
-const shares = await c.deploy(d.admin, RovixSharesAbi, RovixSharesBytecode, [d.protocol, [{ token: d.stock, pool: d.pool, feed: d.feed }]]);
+// Runs on the next stock contract, with the live one as the earlier version. E2E_SHARES=1 runs on the live one alone.
+const NEXT = process.env.E2E_SHARES !== '1', stockList = [d.protocol, [{ token: d.stock, pool: d.pool, feed: d.feed }]] as const, older = await c.deploy(d.admin, RovixSharesAbi, RovixSharesBytecode, [...stockList]), shares = NEXT ? await c.deploy(d.admin, RovixSharesV2Abi, RovixSharesV2Bytecode, [...stockList]) : older;
 const vault = await c.deploy(d.admin, TestVault.abi, TestVault.bytecode, [d.usdc]), earn = await c.deploy(d.admin, RovixEarnAbi, RovixEarnBytecode, [d.protocol, vault]), trading = await c.deploy(d.admin, RovixTradeAbi, RovixTradeBytecode, [d.protocol, [{ token: d.stock, pool: d.pool, feed: d.feed, maxAge: 100_000 }], 2n ** 256n - 1n]), wave = (n: number) => Array.from({ length: 91 }, (_, i) => Math.round(n * (1 + 0.1 * Math.sin(i / 7) + i / 900)));
 rmSync('/tmp/rovix-e2e-db', { recursive: true, force: true });
 // A stand-in for the model service.
 const service = createServer((req, res) => { let t = ''; req.on('data', (x) => (t += x)); req.on('end', () => res.end(JSON.stringify(req.url === '/models' ? { data: [['acme/quick', 40, 0.2, 0.8], ['acme/deep', 70, 4, 20]].map(([id, s, i, o]: any) => ({ id, name: id, context_length: 128000, pricing: { prompt: String(i / 1e6), completion: String(o / 1e6) }, supported_parameters: ['tools'], architecture: { input_modalities: ['text'], output_modalities: ['text'] }, benchmarks: { artificial_analysis: { intelligence_index: s } } })) } : { choices: [{ index: 0, message: { role: 'assistant', content: 'Hello' }, finish_reason: 'stop' }], usage: { prompt_tokens: 900, completion_tokens: 400 } }))); }).listen(3299);
-const web = spawn('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(PORT)], { env: { ...process.env, NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_EMBEDDED_DB: '/tmp/rovix-e2e-db', DATABASE_URL: process.env.TEST_DATABASE_URL ?? '', ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), CRON_SECRET: 's3cret', ROVIX_MODELS_URL: 'http://127.0.0.1:3299', ROVIX_MODELS_KEY: 'test', ROVIX_LOCAL_IDENTITY: identity, ROVIX_LOCAL_REPUTATION: reputation, ROVIX_LOCAL_EARN: earn, ROVIX_LOCAL_VAULT: vault, ROVIX_LOCAL_PRICES: JSON.stringify({ ETH: wave(2000), cbBTC: wave(60_000), NVDAc: [...wave(150).slice(0, -1), 150] }), ROVIX_LOCAL_TRADE: trading, ROVIX_LOCAL_SHARES: shares } as any, stdio: ['ignore', 'inherit', 'inherit'] });
+const web = spawn('node', ['node_modules/next/dist/bin/next', 'start', '-p', String(PORT)], { env: { ...process.env, NEXT_PUBLIC_ROVIX_PROTOCOL: d.protocol, ROVIX_RPC_URL: c.rpcUrl, ROVIX_EMBEDDED_DB: '/tmp/rovix-e2e-db', DATABASE_URL: process.env.TEST_DATABASE_URL ?? '', ROVIX_OPERATOR_KEY: toHex(d.operator.getHdKey().privateKey!), CRON_SECRET: 's3cret', ROVIX_MODELS_URL: 'http://127.0.0.1:3299', ROVIX_MODELS_KEY: 'test', ROVIX_LOCAL_IDENTITY: identity, ROVIX_LOCAL_REPUTATION: reputation, ROVIX_LOCAL_EARN: earn, ROVIX_LOCAL_VAULT: vault, ROVIX_LOCAL_PRICES: JSON.stringify({ ETH: wave(2000), cbBTC: wave(60_000), NVDAc: [...wave(150).slice(0, -1), 150] }), ROVIX_LOCAL_TRADE: trading, ...(NEXT ? { ROVIX_LOCAL_SHARES_VERSION: '2', ROVIX_LOCAL_SHARES_OLDER: older } : {}), ROVIX_LOCAL_SHARES: shares } as any, stdio: ['ignore', 'inherit', 'inherit'] });
 const problems: string[] = [], ok = (m: string) => console.log('  ok', m), fail = (m: string) => { problems.push(m); console.log('  XX', m); };
 const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 const finish = async () => { await browser.close(); web.kill(); service.close(); c.stop(); };
@@ -162,6 +163,17 @@ try {
     await p.goto(`${URL_}/app/agents`); await p.getByText(/^\$5[67]\.\d\d$/).waitFor(); if (await p.getByText('Needs money').count()) fail('an agent with stock is said to need money'); await look(p, 'c19-fan-agents'); await p.goto(`${URL_}/app`); await p.getByRole('heading', { name: 'Latest payments' }).waitFor(); await look(p, 'c19-fan-paid'); await p.getByRole('heading', { name: /^Next/ }).count().then((x) => x && fail('still asks for a step after paying')); ok('someone with only a stock got an agent that pays'); await p.context().close(); }
   await page.goto(`${URL_}/app/payments`); await page.locator('.pays button', { hasText: '$12.00' }).first().click(); await dlg.getByText('Details').click(); await dlg.getByText(/0\.08\d* (NVDAc|Stock), sold for it/).waitFor(); await look(page, 'c19-stock-payment', false);
   await page.goto(`${URL_}/app/money`); await page.locator('tr', { hasText: 'NVDAc' }).getByRole('button', { name: 'Withdraw' }).click(); await dlg.getByLabel('Shares').fill('1'); await dlg.getByRole('button', { name: 'Withdraw', exact: true }).click(); await done('1 NVDAc withdrawn'); ok('withdrew a stock');
+  if (!NEXT) { if (await page.getByRole('button', { name: 'House Money' }).count()) fail('House Money is offered before it is there'); } else {
+    const price = async (n: number) => { await c.write(d.admin, d.feed, TestFeed.abi, 'set', [BigInt(n * 1e8), (await c.pub.getBlock()).timestamp]); await c.write(d.admin, d.pool, TestPool.abi, 'set', [BigInt(n * 1e8), false]); }, row = page.locator('tr', { hasText: 'NVDAc' }).first(), pays = () => Rovix.fromEnv(agents.Coding).pay({ payee: user(5).address, amount: usd(5) }, { rail: 'stock' });
+    // The line starts at today's value, so there is nothing to spend until the stock rises.
+    await row.getByRole('button', { name: 'House Money' }).click(); await dlg.getByText('so agents wait for it to rise').waitFor(); await look(page, 'c20-house-new', false); await dlg.getByRole('button', { name: 'Turn on' }).click(); await done('Agents spend only what NVDAc gains'); await page.getByText('Agents wait until it is worth more than').waitFor(); await look(page, 'c20-house-waits');
+    const no = await pays().then(() => 'paid', (e) => e.code); if (no !== 'below_line') fail(`below the line: ${no}`);
+    await price(165); await page.reload(); await page.getByText(/Agents can spend \$13\.\d\d, its gain above/).waitFor(); if ((await pays()).status !== 'settled') fail('a gain could not be spent'); await page.reload(); await page.getByText('$5.07 is spent.').waitFor(); await look(page, 'c20-house-earned');
+    await page.setViewportSize({ width: 390, height: 844 }); await look(page, 'c20-house-phone'); await row.getByRole('button', { name: 'House Money' }).click(); await dlg.getByLabel('Keep at least').fill('100'); await dlg.getByText('so agents could spend').waitFor(); await look(page, 'c20-house-phone-change', false); await dlg.getByRole('button', { name: 'Turn off' }).click(); await done('Agents can use NVDAc without a line'); await page.setViewportSize({ width: 1440, height: 900 }); ok('House Money: waited, spent a gain, and was turned off');
+    // Someone who still has stocks in the earlier vault.
+    const account = Object.values(agents.Coding as Record<string, string>).find((x) => /^0x[0-9a-fA-F]{40}$/.test(x)) as Address, from = await c.read<Address>(older, RovixSharesAbi, 'vaultOf', [account]); await c.write(d.admin, older, RovixSharesAbi, 'open', [account]); await c.write(d.admin, d.stock, TestStock.abi, 'mint', [from, 5n * 10n ** 7n]);
+    await page.reload(); await page.getByText('0.5 NVDAc is in your earlier vault').waitFor(); await look(page, 'c20-older'); await page.getByRole('button', { name: 'Move it' }).click(); await done('NVDAc is moved'); if (await c.read<bigint>(d.stock, TestStock.abi, 'balanceOf', [from])) fail('the earlier vault is not empty'); ok('moved a stock out of the earlier vault'); await price(150);
+  }
 
   // An agent that makes its own key: it gives a link, the owner approves, nobody copies a key.
   const { connect } = await import('@rovix/sdk/node'), file = `/tmp/rovix-e2e/agent-${Date.now()}.json`; let link = '', shown = '';

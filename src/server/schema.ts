@@ -261,4 +261,8 @@ export const MIGRATIONS: string[] = [
   -- The agent a connected app pays as. Null means it can only look.
   alter table oauth_grants add column agent_id text references agents(id);
   `,
+  /* 12 */ `
+  -- Where an owner drew a line under a stock. The line itself is read from Base. This says where to look.
+  create table stock_lines (account text not null, stock text not null, created_at timestamptz not null default now(), primary key (account, stock));
+  `,
 ];

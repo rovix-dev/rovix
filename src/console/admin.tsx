@@ -1,7 +1,7 @@
 'use client';
 import { useState } from 'react';
 import { getAddress, isAddress, type Address } from 'viem';
-import { RovixProtocolAbi, RovixRevenueAbi, RovixSharesAbi } from '@contracts/abi';
+import { RovixProtocolAbi, RovixRevenueAbi, RovixSharesV2Abi as RovixSharesAbi } from '@contracts/abi';
 import { parseUsd } from '@/lib/money';
 import { call, useAction, useLoad, useRovix } from './state';
 import { Addr, Busy, Dialog, Empty, Field, Money, Skeleton, usd, when } from './ui';
